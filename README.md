@@ -18,7 +18,7 @@ Centralized Identity, Authentication, Authorization, User Directory, Organizatio
   - `packages/proto`: Versioned gRPC/Protobuf contracts (`lokoon.iam.user.v1`).
   - `packages/event-contracts`: Versioned Pydantic v2 event schemas & RabbitMQ publisher/consumer helpers with DLQ/retry and idempotency.
   - `packages/python-auth-sdk` (`lokoon-auth-sdk`): JWKS caching & rotation, strict JWT validation, FastAPI auth dependencies, M2M token provider, gRPC interceptors.
-  - `packages/typescript-auth-sdk` (`@lokoon/auth-sdk`): OIDC PKCE client, session/silent-refresh helpers, role/permission guards, authenticated fetch client.
+  - `packages/typescript-auth-sdk` (`@himalo-org/auth-sdk`): OIDC PKCE client, session/silent-refresh helpers, role/permission guards, authenticated fetch client.
 - **Portals (`apps/`):**
   - `apps/admin-portal`: Enterprise IAM administration console (Next.js, TypeScript, Tailwind, shadcn/ui, TanStack Query, RHF + Zod).
   - `apps/account-portal`: Self-service user account, security, passkey/MFA, session, and privacy portal.

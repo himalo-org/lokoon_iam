@@ -1,7 +1,7 @@
 import React from "react";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError } from "@lokoon/auth-sdk";
+import { ApiError } from "@himalo-org/auth-sdk";
 import { parseOptimisticLockConflict } from "@/lib/api-client";
 import { getPortalAuthConfig } from "@/lib/auth-config";
 import {

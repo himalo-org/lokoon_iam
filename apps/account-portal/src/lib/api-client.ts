@@ -1,4 +1,4 @@
-import { ApiError, LokoonApiClient, LokoonAuthClient } from "@lokoon/auth-sdk";
+import { ApiError, LokoonApiClient, LokoonAuthClient } from "@himalo-org/auth-sdk";
 import { getPortalAuthConfig } from "./auth-config";
 import type {
   ConsentRecord,

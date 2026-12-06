@@ -1,0 +1,48 @@
+# Lokoon auth SDKs: using them from another repo
+
+Services outside this repo install the SDKs as versioned packages. They don't need a clone.
+Releases are cut by pushing a tag `sdk-vX.Y.Z` (see `.github/workflows/release-sdk.yml`).
+
+The repo is private, so consumers need a GitHub token with `read:packages` (npm) and repo
+read access (Python release assets). In GitHub Actions of another `himalo-org` repo, grant that repo
+access under the package's settings → *Manage Actions access*, then use `secrets.GITHUB_TOKEN`.
+Elsewhere, use a fine-grained PAT stored as a secret.
+
+## TypeScript / Next.js: `@himalo-org/auth-sdk`
+
+`.npmrc` in the consuming project:
+
+```
+@himalo-org:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
+
+```sh
+pnpm add @himalo-org/auth-sdk@^0.1.0
+```
+
+```ts
+import { LokoonAuthClient } from "@himalo-org/auth-sdk";
+```
+
+## Python: `lokoon-auth-sdk` (+ its dependency `lokoon-iam-proto`)
+
+Wheels are attached to the GitHub Release. Download both, then install:
+
+```sh
+gh release download sdk-v0.1.0 -R himalo-org/lokoon_iam -p '*.whl' -D wheels
+pip install wheels/*.whl            # or: uv add wheels/lokoon_auth_sdk-0.1.0-py3-none-any.whl
+```
+
+```python
+from lokoon_auth import AuthConfig, JWTValidator, LokoonFastAPIAuth
+```
+
+## Releasing a new version
+
+1. Bump the same version in `typescript-auth-sdk/package.json`, `python-auth-sdk/pyproject.toml`
+   and `proto/pyproject.toml` (CI refuses a tag that doesn't match all three).
+2. Merge to `main`, then `git tag sdk-vX.Y.Z && git push origin sdk-vX.Y.Z`.
+
+Inside this repo, apps keep using the local path dependencies, so SDK changes are tested
+against the IAM services before they're released.

@@ -1,0 +1,70 @@
+# Publishes the auth SDKs on a tag `sdk-vX.Y.Z` (all three package versions must equal X.Y.Z):
+#   npm    -> GitHub Packages: @himalo-org/auth-sdk
+#   Python -> GitHub Release assets: lokoon-auth-sdk + lokoon-iam-proto (wheel + sdist)
+# Release: bump the versions, merge, then `git tag sdk-v0.2.0 && git push origin sdk-v0.2.0`.
+name: Release SDKs
+
+on:
+  push:
+    tags: ["sdk-v*"]
+
+permissions:
+  contents: write   # create the GitHub Release
+  packages: write   # publish to GitHub Packages (npm)
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match every package version
+        run: |
+          v="${GITHUB_REF_NAME#sdk-v}"
+          ts=$(jq -r .version packages/typescript-auth-sdk/package.json)
+          py=$(grep -m1 '^version' packages/python-auth-sdk/pyproject.toml | cut -d'"' -f2)
+          pr=$(grep -m1 '^version' packages/proto/pyproject.toml | cut -d'"' -f2)
+          echo "tag=$v ts=$ts python=$py proto=$pr"
+          [ "$v" = "$ts" ] && [ "$v" = "$py" ] && [ "$v" = "$pr" ]
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Test Python SDK
+        working-directory: packages/python-auth-sdk
+        run: uv sync && uv run pytest -q
+      - name: Build Python wheels + sdists
+        run: |
+          uv build --out-dir dist packages/proto
+          uv build --out-dir dist packages/python-auth-sdk
+      - name: Smoke-install wheels in a clean venv (no repo paths)
+        run: |
+          uv venv /tmp/consumer
+          uv pip install --python /tmp/consumer/bin/python dist/*.whl
+          cd /tmp && /tmp/consumer/bin/python -c "from lokoon_auth import JWTValidator, UserServiceClient; print('ok')"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://npm.pkg.github.com
+          scope: "@himalo-org"
+      - name: Test, build and publish @himalo-org/auth-sdk
+        working-directory: packages/typescript-auth-sdk
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+          npm publish
+
+      - name: Create GitHub Release with Python artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Auth SDKs ${GITHUB_REF_NAME#sdk-v}" \
+            --notes "npm: \`@himalo-org/auth-sdk@${GITHUB_REF_NAME#sdk-v}\` (GitHub Packages). Python: install both wheels below. See packages/README.md."

@@ -1,7 +1,15 @@
 {
-  "name": "@lokoon/auth-sdk",
+  "name": "@himalo-org/auth-sdk",
   "version": "0.1.0",
   "description": "OIDC Authorization Code + PKCE, RBAC/permissions UI helpers, route guards, and authenticated fetch SDK for Lokoon.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/himalo-org/lokoon_iam.git",
+    "directory": "packages/typescript-auth-sdk"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

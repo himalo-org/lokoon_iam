@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   reactStrictMode: true,
-  transpilePackages: ["@lokoon/auth-sdk"],
+  transpilePackages: ["@himalo-org/auth-sdk"],
   poweredByHeader: false,
   async headers() {
     return [

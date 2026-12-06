@@ -3,7 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
-import { type AuthSession, LokoonAuthClient, WebAuthStorage } from "@lokoon/auth-sdk";
+import { type AuthSession, LokoonAuthClient, WebAuthStorage } from "@himalo-org/auth-sdk";
 import { AccountPortalApi } from "@/lib/api-client";
 import { buildOidcClientConfig } from "@/lib/auth-config";
 

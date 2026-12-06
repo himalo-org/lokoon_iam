@@ -1,4 +1,4 @@
-import { OidcConfig } from "@lokoon/auth-sdk";
+import { OidcConfig } from "@himalo-org/auth-sdk";
 
 export interface PortalAuthConfig {
   portalUrl: string;

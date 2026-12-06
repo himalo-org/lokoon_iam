@@ -2,7 +2,7 @@
   "name": "@lokoon/admin-console",
   "version": "0.1.0",
   "private": true,
-  "description": "Lokoon Enterprise IAM Admin Console (Next.js 16 + BFF OIDC + @lokoon/auth-sdk)",
+  "description": "Lokoon Enterprise IAM Admin Console (Next.js 16 + BFF OIDC + @himalo-org/auth-sdk)",
   "scripts": {
     "dev": "next dev -p 3102",
     "build": "next build",
@@ -13,7 +13,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@lokoon/auth-sdk": "file:../../packages/typescript-auth-sdk",
+    "@himalo-org/auth-sdk": "file:../../packages/typescript-auth-sdk",
     "@tanstack/react-query": "^5.66.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.475.0",

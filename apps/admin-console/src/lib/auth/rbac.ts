@@ -3,7 +3,7 @@ import {
   checkRouteAccess,
   hasAnyRole,
   type RouteAccessResult,
-} from "@lokoon/auth-sdk";
+} from "@himalo-org/auth-sdk";
 import {
   ADMIN_ALLOWED_ROLES,
   DEFAULT_STEP_UP_MAX_AGE_SECONDS,

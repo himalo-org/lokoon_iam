@@ -4,7 +4,7 @@ const nextConfig: NextConfig = {
   output: "standalone",
   reactStrictMode: true,
   poweredByHeader: false,
-  transpilePackages: ["@lokoon/auth-sdk"],
+  transpilePackages: ["@himalo-org/auth-sdk"],
   async headers() {
     return [
       {

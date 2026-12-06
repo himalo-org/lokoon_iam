@@ -2,7 +2,7 @@
   "name": "@lokoon/account-portal",
   "version": "0.1.0",
   "private": true,
-  "description": "Lokoon Enterprise IAM Self-Service Account Portal (Next.js 16 + @lokoon/auth-sdk)",
+  "description": "Lokoon Enterprise IAM Self-Service Account Portal (Next.js 16 + @himalo-org/auth-sdk)",
   "scripts": {
     "dev": "next dev -p 3101",
     "build": "next build",
@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.12",
-    "@lokoon/auth-sdk": "file:../../packages/typescript-auth-sdk",
+    "@himalo-org/auth-sdk": "file:../../packages/typescript-auth-sdk",
     "@tanstack/react-query": "^5.66.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

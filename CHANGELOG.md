@@ -4,6 +4,9 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Changed
+- npm package renamed `@lokoon/auth-sdk` → `@himalo-org/auth-sdk` (GitHub Packages requires the scope to match the org).
+
 ### Fixed
 - Security: the IAM API's Keycloak client escalated to the master-realm bootstrap admin on any 401/403 and kept using it. The bootstrap admin is now used only for explicit cross-realm calls and is never cached.
 - The IAM API service account couldn't call the admin API at all (no realm-management roles, the realm's `lokoon-roles` scope never applied to it, and KC 26.8 requires the `kc-admin-api` audience). Fixed in the realm template and `scripts/keycloak_patch_existing_realm.py` (renamed from `keycloak_apply_admin_mfa_flow.py`).
@@ -18,6 +21,7 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 - All four services: DB connect/query/pool timeouts; readiness checks capped at 3s and no longer return exception text.
 
 ### Added
+- SDK publishing: tag `sdk-vX.Y.Z` → `@himalo-org/auth-sdk` on GitHub Packages (npm) and `lokoon-auth-sdk` + `lokoon-iam-proto` wheels on the GitHub Release. Consumer guide: `packages/README.md`.
 - Production K8s manifests (see DEPLOYMENT.md §4): all workloads, realm import, NetworkPolicies, ExternalSecrets, backup CronJob, config-driven hosts.
 - Gateway config is an env-rendered template shared by Compose and K8s. It runs non-root (`nginx-unprivileged`), and its CORS allowlist is a per-environment regex.
 - Production fail-fast on dev placeholder secrets/URLs (Postgres init, Keycloak entrypoint, all Python services).

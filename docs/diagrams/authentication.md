@@ -5,7 +5,7 @@
 ```mermaid
 sequenceDiagram
     actor User
-    participant App as "Web / Flutter Mobile\n(@lokoon/auth-sdk)"
+    participant App as "Web / Flutter Mobile\n(@himalo-org/auth-sdk)"
     participant KC as "Keycloak 26\n(Realm: lokoon)"
     participant GW as "NGINX Gateway"
     participant API as "Product / IAM API\n(lokoon-auth-sdk)"

@@ -4,7 +4,7 @@ import {
   buildSessionFromTokens,
   LokoonAuthClient,
   type OidcEndpoints,
-} from "@lokoon/auth-sdk";
+} from "@himalo-org/auth-sdk";
 import type { ReadonlyRequestCookies } from "next/dist/server/web/spec-extension/adapters/request-cookies";
 import type { NextResponse } from "next/server";
 import {

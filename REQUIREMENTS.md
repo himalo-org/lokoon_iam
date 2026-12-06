@@ -60,7 +60,7 @@ This document tracks every functional, security, integration, infrastructure, an
 | `REQ-PKG-02` | Versioned Pydantic v2 event contracts (`iam.events`) | `packages/event-contracts/` | Envelope (`event_id`, `event_type`, `schema_version`, `aggregate_id`, `aggregate_version`, `timestamp`, `correlation_id`, `causation_id`, `producer`, `payload`); all 23+ required event types; RabbitMQ pub/sub + DLQ + deduplication; unit tests pass | `Tested` | `pytest -q`: 6 passed |
 | `REQ-PKG-03` | Python Auth SDK (`lokoon-auth-sdk`) | `packages/python-auth-sdk/` | JWKS async/thread-safe cache + rotation, strict JWT validator (RS256/ES256 allowlist, reject `alg=none`/HS256, `iss`/`aud`/`exp`/`nbf`/token-type checks), FastAPI deps (`require_auth`, `require_roles`, `require_permissions`, `require_scopes`), M2M + token exchange, gRPC interceptors & client wrapper | `Tested` | `pytest -q`: 7 passed |
 | `REQ-PKG-04` | Python Auth SDK security tests | `packages/python-auth-sdk/tests/` | Pytest passes for invalid sig, expired, wrong `iss`, wrong `aud`, ID token rejected as access token, `alg=none` rejected, key rotation | `Tested` | Verified in `python-auth-sdk` & live E2E |
-| `REQ-PKG-05` | TypeScript Auth SDK (`@lokoon/auth-sdk`) | `packages/typescript-auth-sdk/` | OIDC Authorization Code + PKCE, session/expiration/silent-refresh, role/permission/scope UI helpers, route guards, authenticated fetch wrapper, Vitest suite passes | `Tested` | `pnpm test`: 10 passed |
+| `REQ-PKG-05` | TypeScript Auth SDK (`@himalo-org/auth-sdk`) | `packages/typescript-auth-sdk/` | OIDC Authorization Code + PKCE, session/expiration/silent-refresh, role/permission/scope UI helpers, route guards, authenticated fetch wrapper, Vitest suite passes | `Tested` | `pnpm test`: 10 passed |
 
 ---
 
