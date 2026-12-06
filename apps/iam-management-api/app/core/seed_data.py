@@ -47,19 +47,16 @@ LOKOON_APPLICATIONS: list[dict[str, Any]] = [
         "description": "Public web client for Lokoon Events (PKCE S256)",
         "client_type": "public",
         "allowed_redirect_uris": [
-            "http://localhost:3001/auth/callback",
             "http://localhost:3103/auth/callback",
             "http://localhost:8080/events/auth/callback",
             "https://events.lokoon.local/auth/callback",
         ],
         "allowed_origins": [
-            "http://localhost:3001",
             "http://localhost:3103",
             "http://localhost:8080",
             "https://events.lokoon.local",
         ],
         "logout_redirect_uris": [
-            "http://localhost:3001/*",
             "http://localhost:3103/*",
             "http://localhost:8080/*",
             "https://events.lokoon.local/*",

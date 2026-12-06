@@ -11,6 +11,12 @@ server {
     # DNS for lazy upstream resolution: Docker 127.0.0.11, K8s kube-dns FQDN (set via GW_RESOLVER)
     resolver ${GW_RESOLVER} valid=30s ipv6=off;
 
+    # Real client IP for rate/conn limits: X-Forwarded-For is trusted only from the proxy in front
+    # (GW_TRUSTED_PROXY_CIDR). Without this every user behind an ingress shares one bucket.
+    set_real_ip_from ${GW_TRUSTED_PROXY_CIDR};
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
     # Connection cap per IP
     limit_conn conn_limit 50;
 

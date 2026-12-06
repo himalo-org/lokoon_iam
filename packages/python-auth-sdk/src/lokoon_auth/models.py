@@ -83,7 +83,9 @@ class AuthenticatedPrincipal:
     def has_role(self, role: str, client_id: str | None = None) -> bool:
         if client_id is not None:
             return role in self.client_roles.get(client_id, frozenset())
-        return role in self.all_roles or role in self.organization_roles
+        # Without client_id only realm/org roles count: a client role that happens to be named
+        # "super_admin" in some other client must not satisfy a platform-role check.
+        return role in self.realm_roles or role in self.organization_roles
 
     def has_any_role(self, *roles: str, client_id: str | None = None) -> bool:
         return any(self.has_role(r, client_id=client_id) for r in roles)

@@ -11,6 +11,7 @@ Because **Lokoon Places** (`D:\lokoon_places`) and **Lokoon Events** (`D:\lokoon
 - Reserved / existing ports avoided:
   - `3000` (`lokoon_places` `web/admin`), `8443` (`lokoon_places` `gateway`), `8025` (`lokoon_places` `mailpit`), `27017` (MongoDB)
   - `8000` (`lokoon_events` `api-gateway`), `50051`–`50054` (`lokoon_events` gRPC services when running)
+  - `3000`, `3001`, `3002`, `7998`, `7999`: reserved by the owner. IAM never binds them. `3000` appears only as Places' web origin that IAM trusts for login. Lokoon Events web dev runs on `3103`.
 - Allocated host ports in [`.env.example`](file:///D:/lokoon_iam/.env.example):
   - PostgreSQL: `5433` (`POSTGRES_HOST_PORT`)
   - Redis 7: `6380` (`REDIS_HOST_PORT`)

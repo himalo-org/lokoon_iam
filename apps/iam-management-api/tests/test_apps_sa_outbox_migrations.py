@@ -353,3 +353,64 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
         headers=headers,
     )
     assert bad_iso.status_code == 422
+
+
+async def test_application_changes_are_synced_to_keycloak(api_client: AsyncClient, token_factory, kc_mock) -> None:
+    headers = {"Authorization": f"Bearer {token_factory(roles=['iam_admin'], amr=['webauthn'])}"}
+    apps = (await api_client.get("/api/v1/applications", headers=headers)).json()
+    web = next(a for a in apps if a["client_id"] == "lokoon-places-web")
+    kc_client = next(c for c in kc_mock.clients.values() if c["clientId"] == "lokoon-places-web")
+
+    async def patch(body: dict) -> dict:
+        cur = (await api_client.get(f"/api/v1/applications/{web['id']}", headers=headers)).json()
+        resp = await api_client.patch(
+            f"/api/v1/applications/{web['id']}", json={"version": cur["version"], **body}, headers=headers
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    await patch({"status": "suspended"})
+    assert kc_client["enabled"] is False  # suspended app can no longer log users in
+    await patch({"status": "active", "allowed_redirect_uris": ["https://places.example.org/cb"]})
+    assert kc_client["enabled"] is True
+    assert kc_client["redirectUris"] == ["https://places.example.org/cb"]
+
+    await patch({"auth_mode": "external_independent"})
+    assert kc_client["enabled"] is False  # central login switched off
+    assert (await patch({"auth_mode": "shared_sso"}))["keycloak_realm"] == "lokoon"
+    assert kc_client["enabled"] is True
+
+
+async def test_service_admin_can_switch_only_its_own_sso(api_client: AsyncClient, token_factory) -> None:
+    admin = {"Authorization": f"Bearer {token_factory(roles=['iam_admin'], amr=['webauthn'])}"}
+    apps = {a["client_id"]: a for a in (await api_client.get("/api/v1/applications", headers=admin)).json()}
+
+    def svc_headers(amr: list[str] | None) -> dict:
+        tok = token_factory(
+            roles=[],
+            amr=amr,
+            permissions=["iam:applications:read"],
+            extra_claims={"resource_access": {"lokoon-places-api": {"roles": ["places.admin"]}}},
+        )
+        return {"Authorization": f"Bearer {tok}"}
+
+    places_web, events_web = apps["lokoon-places-web"], apps["lokoon-events-web"]
+    url = f"/api/v1/applications/{places_web['id']}"
+    body = {"version": places_web["version"], "auth_mode": "external_independent"}
+
+    no_mfa = await api_client.patch(url, json=body, headers=svc_headers(None))
+    assert no_mfa.status_code == 403 and "step" in no_mfa.json()["error"]  # step-up MFA required
+    ok = await api_client.patch(url, json=body, headers=svc_headers(["webauthn"]))
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["auth_mode"] == "external_independent"
+
+    other = await api_client.patch(
+        f"/api/v1/applications/{events_web['id']}",
+        json={"version": events_web["version"], "auth_mode": "external_independent"},
+        headers=svc_headers(["webauthn"]),
+    )
+    assert other.status_code == 403  # not their service
+    rename = await api_client.patch(
+        url, json={"version": ok.json()["version"], "name": "Hijacked"}, headers=svc_headers(["webauthn"])
+    )
+    assert rename.status_code == 403  # only the login-mode switch is delegated

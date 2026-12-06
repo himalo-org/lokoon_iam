@@ -415,3 +415,16 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
     );
   });
 });
+
+describe("safeReturnPath", () => {
+  it("keeps same-origin paths and rejects everything that resolves elsewhere", async () => {
+    const { safeReturnPath } = await import("../src/index.js");
+    expect(safeReturnPath("/users?page=2#top")).toBe("/users?page=2#top");
+    expect(safeReturnPath(undefined)).toBe("/");
+    for (const bad of ["//evil.com", "/\\evil.com", "/\t/evil.com", "https://evil.com/x", "javascript:alert(1)"]) {
+      expect(safeReturnPath(bad)).toBe("/");
+    }
+    // dot-segment normalisation must not yield a protocol-relative "//host" path
+    expect(safeReturnPath("/.//evil.com")).toBe("/evil.com");
+  });
+});

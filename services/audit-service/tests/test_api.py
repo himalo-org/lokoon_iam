@@ -134,3 +134,23 @@ async def test_rbac_enforcement_on_audit_endpoints(audit_app, jwt_factory) -> No
         metrics_resp = await client.get("/metrics")
         assert metrics_resp.status_code == 200
         assert "lokoon_audit_events_recorded_total" in metrics_resp.text
+
+
+async def test_human_ingest_cannot_forge_actor(audit_app, jwt_factory) -> None:
+    token = jwt_factory(sub="admin-real", roles=["iam_admin"])
+    transport = httpx.ASGITransport(app=audit_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/audit/events",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "actor_id": "someone-else",
+                "actor_type": "service",
+                "resource": "user",
+                "action": "iam.user.deleted",
+                "correlation_id": "cid-forge",
+            },
+        )
+        assert resp.status_code == 201
+        log = resp.json()["log"]
+        assert (log["actor_id"], log["actor_type"]) == ("admin-real", "user")

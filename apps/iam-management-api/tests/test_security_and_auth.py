@@ -345,3 +345,52 @@ async def test_org_admin_and_manager_tenant_and_escalation_boundaries(
         headers=mgr_headers,
     )
     assert invite_owner.status_code == 403
+
+
+async def test_client_role_named_like_platform_role_grants_nothing(
+    api_client: AsyncClient, token_factory
+) -> None:
+    # A client role that merely shares a platform role's name must not confer platform admin.
+    tok = token_factory(
+        roles=[],
+        amr=["webauthn"],
+        extra_claims={"resource_access": {"some-app": {"roles": ["super_admin", "platform_admin"]}}},
+    )
+    resp = await api_client.post(
+        "/api/v1/organizations",
+        json={"slug": "confused-deputy", "name": "Should not exist"},
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert resp.status_code == 403
+
+
+async def test_org_role_rank_is_scoped_to_target_org(api_client: AsyncClient, token_factory) -> None:
+    super_headers = {"Authorization": f"Bearer {token_factory(roles=['super_admin'], amr=['webauthn'])}"}
+    created = await api_client.post(
+        "/api/v1/organizations", json={"slug": "org-rank-b", "name": "Org Rank B"}, headers=super_headers
+    )
+    assert created.status_code == 201, created.text
+    org_b = created.json()
+    user_id = str(uuid.uuid4())
+    await api_client.put(
+        f"/api/v1/organizations/{org_b['id']}/members",
+        json={"user_id": user_id, "roles": ["organization.viewer"], "status": "active"},
+        headers=super_headers,
+    )
+    org_admin_role = next(
+        r for r in (await api_client.get("/api/v1/roles", headers=super_headers)).json()
+        if r["name"] == "organization.admin"
+    )
+    # Owner somewhere (unscoped org_roles claim), but only a viewer in org B.
+    tok = token_factory(sub=user_id, roles=[], org_roles=["organization.owner"], amr=["webauthn"])
+    resp = await api_client.post(
+        "/api/v1/assignments",
+        json={
+            "user_id": str(uuid.uuid4()),
+            "role_id": org_admin_role["id"],
+            "scope_type": "organization",
+            "scope_id": org_b["id"],
+        },
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert resp.status_code == 403

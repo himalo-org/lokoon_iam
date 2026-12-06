@@ -17,9 +17,8 @@ export default function AuthCallbackPage() {
       try {
         const result = await client.handleCallback(window.location.href);
         if (!active) return;
-        const target =
-          result.returnTo && result.returnTo.startsWith("/") ? result.returnTo : "/";
-        router.replace(target);
+        // handleCallback already reduces returnTo to a same-origin path (safeReturnPath).
+        router.replace(result.returnTo);
       } catch (err) {
         if (!active) return;
         setError(extractErrorMessage(err, "Authentication callback failed"));

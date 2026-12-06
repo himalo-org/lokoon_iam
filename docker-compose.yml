@@ -185,7 +185,9 @@ services:
       NGINX_ENVSUBST_FILTER: "^GW_"
       GW_RESOLVER: 127.0.0.11
       GW_SVC_SUFFIX: ""
-      GW_CORS_ORIGIN_REGEX: ${GW_CORS_ORIGIN_REGEX:-^http://localhost:(3000|3001|3101|3102|3103|8080)$$}
+      # Nothing proxies in front locally, so trust no one's X-Forwarded-For.
+      GW_TRUSTED_PROXY_CIDR: ${GW_TRUSTED_PROXY_CIDR:-127.0.0.1/32}
+      GW_CORS_ORIGIN_REGEX: ${GW_CORS_ORIGIN_REGEX:-^http://localhost:(3000|3101|3102|3103|8080)$$}
       GW_EVENTS_UPSTREAM: ${GW_EVENTS_UPSTREAM:-host.docker.internal:8000}
       GW_PLACES_UPSTREAM: ${GW_PLACES_UPSTREAM:-host.docker.internal:8443}
     volumes:

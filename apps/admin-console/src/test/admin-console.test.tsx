@@ -126,3 +126,18 @@ describe("Admin Console RBAC, Step-Up MFA & Shell", () => {
     expect(screen.getByText(/External Independent \(no SSO\)/i)).toBeInTheDocument();
   });
 });
+
+describe("BFF proxy guards", () => {
+  it("rejects cross-origin mutations and path escapes", async () => {
+    const { isSameOriginMutation, safeSubPath } = await import("@/lib/server/proxy-guard");
+    const app = "https://admin.lokoon.example.com";
+    expect(isSameOriginMutation("GET", null, app)).toBe(true);
+    expect(isSameOriginMutation("POST", app, app)).toBe(true);
+    expect(isSameOriginMutation("POST", null, app)).toBe(false);
+    expect(isSameOriginMutation("DELETE", "https://places.lokoon.example.com", app)).toBe(false);
+    expect(safeSubPath(["users", "123"])).toBe("users/123");
+    expect(safeSubPath(["..", "metrics"])).toBeNull();
+    expect(safeSubPath(["a/../../x"])).toBeNull();
+    expect(safeSubPath(["a b"])).toBe("a%20b");
+  });
+});

@@ -118,10 +118,14 @@ async def ingest_audit_event(
     payload: AuditEventIngestRequest,
     request: Request,
     response: Response,
-    _principal: AuthenticatedPrincipal = Depends(require_audit_ingest),
+    principal: AuthenticatedPrincipal = Depends(require_audit_ingest),
     session: AsyncSession = Depends(get_db_session),
 ) -> AuditLogIngestResponse:
     settings: Settings = request.app.state.settings
+    # Only service credentials may record events on behalf of another actor; a human caller's
+    # events are always attributed to that human, so admins cannot forge the audit trail.
+    if not (principal.has_scope("audit:write") or principal.has_role("iam_service")):
+        payload = payload.model_copy(update={"actor_id": principal.subject, "actor_type": "user"})
     outcome = await append_audit_event(
         session,
         payload,

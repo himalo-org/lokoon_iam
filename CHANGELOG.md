@@ -4,6 +4,19 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Added
+- Per-service login mode: editing an application now syncs Keycloak (status, auth mode, realm, redirect/origin/logout URIs) before commit, so suspending an app or switching it to `external_independent` really stops central login. The old-realm client is disabled, not deleted, so switches can be undone.
+- A service's own admin (`<svc>.admin` on `lokoon-<svc>-api`) can switch `auth_mode` for its `lokoon-<svc>-web|api` apps (nothing else); any login-mode change requires step-up MFA.
+
+### Security
+- IAM API: platform/admin roles are read only from realm roles; a client role named `super_admin` in any client no longer grants platform admin. Organization roles count only on org-scoped tokens (no "owner somewhere = owner everywhere").
+- Python SDK: `has_role()` without `client_id` checks realm and organization roles only (same confused-deputy bug, affected every service).
+- Open redirect after login (`/<TAB>/evil.com`, `/\evil.com`): new SDK `safeReturnPath`, applied in `handleCallback` and the admin login route.
+- Admin console BFF proxy: same-origin check on mutating requests (sibling subdomains are same-site) and rejection of `..` path segments.
+- Audit service: human callers can no longer set `actor_id`; events are attributed to the caller unless it holds a service credential.
+- Gateway: real client IP from `X-Forwarded-For` only via `GW_TRUSTED_PROXY_CIDR`; behind an ingress all users previously shared one rate-limit bucket.
+- Portals: Content-Security-Policy (connect-src limited to self + Keycloak).
+
 ### Changed
 - npm package renamed `@lokoon/auth-sdk` → `@himalo-org/auth-sdk` (GitHub Packages requires the scope to match the org).
 

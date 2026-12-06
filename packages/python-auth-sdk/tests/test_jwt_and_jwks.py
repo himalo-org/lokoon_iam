@@ -347,3 +347,17 @@ async def test_auth_config_for_realm_isolates_issuers_and_multi_issuer_validator
     )
     with pytest.raises(InvalidIssuerError):
         await multi.validate_token(unknown_tok)
+
+
+def test_has_role_ignores_client_roles_without_client_id() -> None:
+    from lokoon_auth.models import AuthenticatedPrincipal
+
+    p = AuthenticatedPrincipal(
+        subject="u",
+        issuer="i",
+        audiences=("a",),
+        client_roles={"rogue-app": frozenset({"super_admin"})},
+        all_roles=frozenset({"super_admin"}),
+    )
+    assert not p.has_role("super_admin")
+    assert p.has_role("super_admin", client_id="rogue-app")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -20,12 +21,14 @@ from app.clients.keycloak_admin import KeycloakAdminProtocol
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import assert_expected_version, get_keycloak_admin
-from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.security import (
     enforce_step_up_mfa,
     get_caller_uuid,
+    has_permission,
     hash_secret_fingerprint,
     require_iam_permissions,
+    trusted_roles,
 )
 from app.models.iam import Application, CredentialMetadata
 from app.schemas.iam import (
@@ -40,6 +43,83 @@ from app.schemas.iam import (
 from app.services.outbox_service import enqueue_outbox_event
 
 router = APIRouter(prefix="/api/v1/applications", tags=["applications"])
+
+
+_KC_SYNC_FIELDS = {"auth_mode", "keycloak_realm", "status", "allowed_redirect_uris", "allowed_origins", "logout_redirect_uris"}
+# Apps owned by a product service ("lokoon-<svc>-web|api"); IAM's own apps stay IAM-admin only.
+_SERVICE_APP = re.compile(r"lokoon-([a-z]+)-(?:web|api)")
+_IAM_OWNED_SERVICES = {"admin", "account", "iam", "user"}
+_SERVICE_DELEGATED_FIELDS = {"auth_mode", "keycloak_realm"}
+
+
+def _kc_client_payload(app: ApplicationCreate | Application) -> dict[str, object]:
+    is_public = app.client_type == "public"
+    attributes: dict[str, str] = {"pkce.code.challenge.method": "S256"} if is_public else {}
+    if app.logout_redirect_uris:
+        attributes["post.logout.redirect.uris"] = "##".join(app.logout_redirect_uris)
+    return {
+        "clientId": app.client_id,
+        "name": app.name,
+        "description": app.description or "",
+        "enabled": True,
+        "protocol": "openid-connect",
+        "publicClient": is_public,
+        "standardFlowEnabled": True,
+        "implicitFlowEnabled": False,
+        "directAccessGrantsEnabled": False,
+        "serviceAccountsEnabled": not is_public,
+        "redirectUris": app.allowed_redirect_uris,
+        "webOrigins": app.allowed_origins or ["+"],
+        "attributes": attributes,
+    }
+
+
+async def _find_kc_client(kc: KeycloakAdminProtocol, client_id: str, realm: str) -> str | None:
+    found = await kc.list_clients(client_id=client_id, realm=realm)
+    return str(found[0]["id"]) if found and found[0].get("id") else None
+
+
+async def _sync_keycloak_client(kc: KeycloakAdminProtocol, app: Application, old_realm: str | None) -> None:
+    """Make Keycloak match the registry: one enabled client in the app's realm, disabled elsewhere."""
+    # Disable rather than delete so a mode switch can be undone without losing client config.
+    if (
+        old_realm
+        and old_realm != app.keycloak_realm
+        and (old_uuid := await _find_kc_client(kc, app.client_id, old_realm))
+    ):
+        await kc.update_client(old_uuid, {"enabled": False}, realm=old_realm)
+    if app.auth_mode == "external_independent" or not app.keycloak_realm:
+        return
+    realm = app.keycloak_realm
+    if app.auth_mode == "isolated_realm":
+        await kc.ensure_realm(realm, display_name=f"{app.name} (Isolated Auth)")
+    kc_uuid = await _find_kc_client(kc, app.client_id, realm)
+    if kc_uuid is None:
+        kc_uuid = await kc.create_client(_kc_client_payload(app), realm=realm) or None
+    if kc_uuid:
+        payload = {
+            "enabled": app.status == "active",
+            "redirectUris": app.allowed_redirect_uris,
+            "webOrigins": app.allowed_origins or ["+"],
+        }
+        if app.logout_redirect_uris:
+            payload["attributes"] = {"post.logout.redirect.uris": "##".join(app.logout_redirect_uris)}
+        await kc.update_client(kc_uuid, payload, realm=realm)
+    app.keycloak_client_uuid = kc_uuid
+
+
+def _authorize_application_update(principal: AuthenticatedPrincipal, app: Application, fields: set[str]) -> None:
+    """IAM admins may change anything; a service's own admin may only switch its login mode."""
+    if has_permission(principal, "iam:applications:write"):
+        return
+    m = _SERVICE_APP.fullmatch(app.client_id)
+    svc = m.group(1) if m and m.group(1) not in _IAM_OWNED_SERVICES else None
+    if svc and f"{svc}.admin" in trusted_roles(principal) and fields <= _SERVICE_DELEGATED_FIELDS:
+        return
+    raise ForbiddenError(
+        "Caller may not modify this application",
+        details={"required_permissions": ["iam:applications:write"], "or_service_admin_fields": sorted(_SERVICE_DELEGATED_FIELDS)},
+    )
 
 
 @router.get("", response_model=list[ApplicationResponse])
@@ -95,31 +175,7 @@ async def create_application(
         if existing_clients and existing_clients[0].get("id"):
             kc_client_uuid = str(existing_clients[0]["id"])
         else:
-            is_public = body.client_type == "public"
-            kc_payload: dict[str, object] = {
-                "clientId": body.client_id,
-                "name": body.name,
-                "description": body.description or "",
-                "enabled": True,
-                "protocol": "openid-connect",
-                "publicClient": is_public,
-                "standardFlowEnabled": True,
-                "implicitFlowEnabled": False,
-                "directAccessGrantsEnabled": False,
-                "serviceAccountsEnabled": not is_public,
-                "redirectUris": body.allowed_redirect_uris,
-                "webOrigins": body.allowed_origins or ["+"],
-                "attributes": (
-                    {"pkce.code.challenge.method": "S256"}
-                    if is_public
-                    else {}
-                ),
-            }
-            if body.logout_redirect_uris:
-                kc_payload["attributes"] = {
-                    **dict(kc_payload["attributes"]),  # type: ignore[arg-type]
-                    "post.logout.redirect.uris": "##".join(body.logout_redirect_uris),
-                }
+            kc_payload = _kc_client_payload(body)
             kc_client_uuid = await kc.create_client(kc_payload, realm=target_realm) or None
 
     app = Application(
@@ -223,16 +279,21 @@ async def get_application_oidc_config(
 async def update_application(
     application_id: uuid.UUID,
     body: ApplicationUpdate,
-    principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:applications:write")),
+    principal: AuthenticatedPrincipal = Depends(require_iam_permissions()),
     session: AsyncSession = Depends(get_db),
+    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
 ) -> Application:
     app = (await session.execute(select(Application).where(Application.id == application_id))).scalar_one_or_none()
     if app is None:
         raise NotFoundError(f"Application {application_id} not found")
+    updates = body.model_dump(exclude_unset=True, exclude={"version"})
+    _authorize_application_update(principal, app, set(updates))
+    if "auth_mode" in updates or "keycloak_realm" in updates:
+        enforce_step_up_mfa(principal)  # switching login mode can lock every user out of the app
     assert_expected_version(app, body.version)
 
     caller_id = get_caller_uuid(principal)
-    updates = body.model_dump(exclude_unset=True, exclude={"version"})
+    old_realm = app.keycloak_realm
     next_mode = updates.get("auth_mode", app.auth_mode)
     next_realm = updates.get("keycloak_realm", app.keycloak_realm)
     if next_mode == "shared_sso":
@@ -252,6 +313,9 @@ async def update_application(
     if body.status == "deleted" and app.deleted_at is None:
         app.deleted_at = datetime.now(UTC)
     app.updated_by = caller_id
+    if _KC_SYNC_FIELDS & set(updates):
+        # Before commit: if Keycloak rejects the change, the registry change is rolled back too.
+        await _sync_keycloak_client(kc, app, old_realm)
     await session.flush()
 
     if body.status in {"suspended", "deleted"}:

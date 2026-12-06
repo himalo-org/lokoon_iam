@@ -17,11 +17,8 @@ export async function GET(req: NextRequest) {
       return res;
     }
 
-    const safeTarget =
-      result.returnTo && result.returnTo.startsWith("/") && !result.returnTo.startsWith("//")
-        ? result.returnTo
-        : "/";
-    const res = NextResponse.redirect(new URL(safeTarget, config.appUrl));
+    // handleCallback already reduces returnTo to a same-origin path (safeReturnPath).
+    const res = NextResponse.redirect(new URL(result.returnTo, config.appUrl));
     storage.flushToResponse(res);
     return res;
   } catch (err) {

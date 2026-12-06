@@ -171,7 +171,7 @@ export class LokoonAuthClient {
     return { url: url.toString(), state };
   }
 
-  async handleCallback(callbackUrl: string | URL): Promise<{ session: AuthSession; returnTo?: string }> {
+  async handleCallback(callbackUrl: string | URL): Promise<{ session: AuthSession; returnTo: string }> {
     const parsed = typeof callbackUrl === "string" ? new URL(callbackUrl) : callbackUrl;
     const error = parsed.searchParams.get("error");
     if (error) {
@@ -237,7 +237,7 @@ export class LokoonAuthClient {
 
     const session = buildSessionFromTokens(tokens);
     this.saveSession(session);
-    return { session, returnTo: pkce.returnTo };
+    return { session, returnTo: safeReturnPath(pkce.returnTo) };
   }
 
   getSession(): AuthSession | null {
@@ -431,4 +431,20 @@ export function createKeycloakRealmConfig(options: CreateRealmConfigOptions): Oi
       jwksUri: `${oidcBase}/certs`,
     },
   };
+}
+
+/**
+ * Reduce a post-login return target to a same-origin path ("/" if it points anywhere else).
+ * Resolves like a browser does, so `/\evil.com`, `/<TAB>/evil.com` and `//evil.com` are rejected.
+ */
+export function safeReturnPath(raw: string | undefined | null): string {
+  if (!raw) return "/";
+  const base = "https://return-path.invalid";
+  try {
+    const url = new URL(raw, base);
+    if (url.origin !== base) return "/";
+    return `/${url.pathname.replace(/^\/+/, "")}${url.search}${url.hash}`;
+  } catch {
+    return "/";
+  }
 }

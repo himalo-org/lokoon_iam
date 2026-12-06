@@ -244,15 +244,31 @@ def get_caller_uuid(principal: AuthenticatedPrincipal) -> uuid.UUID:
         return uuid.uuid5(uuid.NAMESPACE_OID, str(raw))
 
 
+def trusted_roles(principal: AuthenticatedPrincipal) -> frozenset[str]:
+    """Roles taken only from the namespace that owns them (never the flattened ``all_roles``).
+
+    - platform roles: realm roles only (a client role named ``super_admin`` grants nothing);
+    - service roles: ``<svc>.*`` only from client ``lokoon-<svc>-api``;
+    - organization roles: only when the token is scoped to one org (``org_id``), because
+      tenant isolation then pins every org operation to that org.
+    """
+    roles: set[str] = set(principal.realm_roles)
+    for client, client_roles in principal.client_roles.items():
+        for role in client_roles:
+            prefix, dot, _ = role.partition(".")
+            if dot and client == f"lokoon-{prefix}-api":
+                roles.add(role)
+    if principal.organization_id:
+        raw_org_roles = principal.raw_claims.get("org_roles")
+        roles.update(principal.organization_roles)
+        if isinstance(raw_org_roles, list):
+            roles.update(str(r) for r in raw_org_roles if isinstance(r, str))
+    return frozenset(roles)
+
+
 def get_caller_effective_permissions(principal: AuthenticatedPrincipal) -> set[str]:
     perms: set[str] = set(principal.permissions)
-    raw_org_roles = principal.raw_claims.get("org_roles")
-    extra_org_roles = (
-        {str(r) for r in raw_org_roles if isinstance(r, str)}
-        if isinstance(raw_org_roles, list)
-        else set()
-    )
-    for role in principal.all_roles | principal.organization_roles | extra_org_roles:
+    for role in trusted_roles(principal):
         perms.update(ROLE_PERMISSIONS_MAP.get(role, frozenset()))
     return perms
 
@@ -266,13 +282,7 @@ def has_permission(principal: AuthenticatedPrincipal, permission: str) -> bool:
 
 
 def get_caller_max_hierarchy_level(principal: AuthenticatedPrincipal) -> int:
-    raw_org_roles = principal.raw_claims.get("org_roles")
-    extra_org_roles = (
-        {str(r) for r in raw_org_roles if isinstance(r, str)}
-        if isinstance(raw_org_roles, list)
-        else set()
-    )
-    roles = principal.all_roles | principal.organization_roles | extra_org_roles
+    roles = trusted_roles(principal)
     if not roles:
         return 0
     return max((ROLE_HIERARCHY_RANK.get(r, 10) for r in roles), default=0)
@@ -280,7 +290,7 @@ def get_caller_max_hierarchy_level(principal: AuthenticatedPrincipal) -> int:
 
 def is_platform_admin(principal: AuthenticatedPrincipal, *, read_only: bool = False) -> bool:
     allowed = PLATFORM_READ_ALL_ROLES if read_only else PLATFORM_WIDE_ADMIN_ROLES
-    return bool(principal.all_roles & allowed)
+    return bool(principal.realm_roles & allowed)
 
 
 def require_iam_permissions(*permissions: str, require_all: bool = True) -> Callable[..., Any]:
@@ -468,7 +478,7 @@ def enforce_privilege_escalation_guard(
     requested_permissions: list[str] | None = None,
 ) -> None:
     """Prevent callers from granting roles/permissions higher than their own privilege level."""
-    if "super_admin" in principal.all_roles:
+    if "super_admin" in principal.realm_roles:
         return
 
     if target_role.name == "super_admin":

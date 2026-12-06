@@ -75,7 +75,7 @@ async def create_role(
         await enforce_org_resource_access(principal, body.organization_id, session)
 
     caller_rank = get_caller_max_hierarchy_level(principal)
-    if "super_admin" not in principal.all_roles and body.hierarchy_level > caller_rank:
+    if "super_admin" not in principal.realm_roles and body.hierarchy_level > caller_rank:
         from app.core.exceptions import PrivilegeEscalationError
 
         raise PrivilegeEscalationError(
@@ -134,7 +134,7 @@ async def update_role(
     await enforce_org_resource_access(principal, role.organization_id, session)
 
     enforce_privilege_escalation_guard(principal, role)
-    if body.hierarchy_level is not None and "super_admin" not in principal.all_roles:
+    if body.hierarchy_level is not None and "super_admin" not in principal.realm_roles:
         caller_rank = get_caller_max_hierarchy_level(principal)
         if body.hierarchy_level > caller_rank:
             from app.core.exceptions import PrivilegeEscalationError

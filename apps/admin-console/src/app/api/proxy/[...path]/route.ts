@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { hasAdminConsoleAccess } from "@/lib/auth/rbac";
 import { createServerBffAuth } from "@/lib/server/bff-auth";
 import type { AdminServerConfig } from "@/lib/server/env";
+import { isSameOriginMutation, safeSubPath } from "@/lib/server/proxy-guard";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -24,7 +25,8 @@ function resolveUpstreamUrl(
 ): string | null {
   if (pathParts.length === 0) return null;
   const [prefix, ...rest] = pathParts;
-  const subPath = rest.join("/");
+  const subPath = safeSubPath(rest);
+  if (subPath === null) return null;
 
   switch (prefix) {
     case "iam":
@@ -47,6 +49,10 @@ async function handleProxy(
   const { path } = await context.params;
   const cookieStore = await cookies();
   const { client, storage, config } = createServerBffAuth(cookieStore);
+
+  if (!isSameOriginMutation(req.method, req.headers.get("origin"), config.appUrl)) {
+    return NextResponse.json({ error: "forbidden", message: "Cross-origin request rejected" }, { status: 403 });
+  }
 
   const session = client.getSession();
   if (!session || !hasAdminConsoleAccess(session)) {
