@@ -1,4 +1,4 @@
-"""Async SMTP email provider (aiosmtplib / Mailpit) and SSRF-safe webhook dispatcher."""
+"""Async SMTP email provider (aiosmtplib) and SSRF-safe webhook dispatcher."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class EmailProvider(Protocol):
 
 
 class SmtpEmailProvider:
-    """Async SMTP sender built on aiosmtplib (Mailpit locally or in Docker)."""
+    """Async SMTP sender built on aiosmtplib."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings

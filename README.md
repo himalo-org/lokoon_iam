@@ -13,7 +13,7 @@ Centralized Identity, Authentication, Authorization, User Directory, Organizatio
 - **Central User Service (`services/user-service`):** Authoritative global user profile (`global_user_id`), preferences, demographics, verification status, account lifecycle (suspend/reactivate/soft-delete/merge), and gRPC + REST APIs.
 - **IAM Management API (`services/iam-management-api`):** Fine-grained platform, product, and organization roles/permissions, organization & membership management, service accounts / OAuth client governance, and delegation/step-up policy enforcement.
 - **Immutable Audit & Security Logging (`services/audit-service`):** Hash-chained, append-only security and administrative audit trail with correlation IDs and compliance export.
-- **Notification Service (`services/notification-service`):** Transactional identity emails/alerts (verification, password reset, security alerts, MFA changes) driven by domain events via RabbitMQ (`iam.events`) and SMTP/Mailpit.
+- **Notification Service (`services/notification-service`):** Transactional identity emails/alerts (verification, password reset, security alerts, MFA changes) driven by domain events via RabbitMQ (`iam.events`) and SMTP.
 - **Reusable Auth SDKs & Contracts (`packages/`):**
   - `packages/proto`: Versioned gRPC/Protobuf contracts (`lokoon.iam.user.v1`).
   - `packages/event-contracts`: Versioned Pydantic v2 event schemas & RabbitMQ publisher/consumer helpers with DLQ/retry and idempotency.
@@ -81,9 +81,9 @@ D:\lokoon_iam\
 > See [DEPLOYMENT.md](file:///D:/lokoon_iam/DEPLOYMENT.md) and `.env.example` for exact non-conflicting host ports chosen so the stack runs alongside `lokoon_places` (ports 3000, 8443, 8025) and `lokoon_events`.
 
 1. Copy `.env.example` to `.env` and populate non-default development secrets.
-2. Start core infrastructure (`postgres`, `redis`, `rabbitmq`, `mailpit`, `keycloak`):
+2. Set `SMTP_*` in `.env` (your mail server), then start core infrastructure (`postgres`, `redis`, `rabbitmq`, `keycloak`):
    ```bash
-   docker compose up -d postgres redis rabbitmq mailpit keycloak
+   docker compose up -d postgres redis rabbitmq keycloak
    ```
 3. Verify Keycloak OIDC discovery and JWKS endpoints return HTTP 200 JSON.
 4. Run migrations, tests, and application services as documented in [DEPLOYMENT.md](file:///D:/lokoon_iam/DEPLOYMENT.md) and [IMPLEMENTATION_PLAN.md](file:///D:/lokoon_iam/IMPLEMENTATION_PLAN.md).

@@ -16,7 +16,7 @@ Because **Lokoon Places** (`D:\lokoon_places`) and **Lokoon Events** (`D:\lokoon
   - PostgreSQL: `5433` (`POSTGRES_HOST_PORT`)
   - Redis 7: `6380` (`REDIS_HOST_PORT`)
   - RabbitMQ: `5673` AMQP (`RABBITMQ_AMQP_HOST_PORT`), `15673` Mgmt localhost-only (`RABBITMQ_MGMT_HOST_PORT`)
-  - Mailpit: `1026` SMTP (`MAILPIT_SMTP_HOST_PORT`), `8026` UI (`MAILPIT_UI_HOST_PORT`)
+  - Email: no local mail server. Keycloak and notification-service use the real SMTP server set by `SMTP_*` in `.env`.
   - Keycloak 26: `8180` HTTP (`KEYCLOAK_HTTP_HOST_PORT`), `9100` Mgmt (`KEYCLOAK_MGMT_HOST_PORT`)
   - NGINX Gateway: `8080` HTTP (`GATEWAY_HTTP_HOST_PORT`), `8444` HTTPS (`GATEWAY_HTTPS_HOST_PORT`)
   - Observability: `9090` Prometheus, `3100` Grafana, `4317`/`4318` OTel Collector
@@ -35,14 +35,14 @@ Because **Lokoon Places** (`D:\lokoon_places`) and **Lokoon Events** (`D:\lokoon
 ```bash
 cp .env.example .env
 # Populate non-default secrets in .env before starting
-docker compose up -d postgres redis rabbitmq mailpit keycloak
+docker compose up -d postgres redis rabbitmq keycloak
 ```
 
 ### Infrastructure Health Verification Checklist
 - [ ] PostgreSQL healthy; isolated databases initialized (`keycloak`, `lokoon_iam`, `lokoon_user_service`, `lokoon_audit`, `lokoon_notifications`).
 - [ ] Keycloak 26 realm `lokoon` imported; `GET /.well-known/openid-configuration` and JWKS endpoint return HTTP `200` JSON.
 - [ ] RabbitMQ healthy; topic exchange `iam.events` and retry/DLQ topology declared.
-- [ ] Redis 7 healthy; Mailpit UI & SMTP reachable on non-conflicting ports.
+- [ ] Redis 7 healthy; `SMTP_*` set in `.env` (existing realm: `python scripts/keycloak_patch_existing_realm.py` applies them to Keycloak).
 - [ ] NGINX API Gateway routes `/api/auth/*`, `/api/iam/*`, `/api/users/*`, `/api/events/*`, `/api/places/*`, `/api/admin/*` and strips untrusted `X-User-*` / `X-Identity-*` headers.
 
 ---

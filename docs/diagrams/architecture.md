@@ -31,7 +31,7 @@ flowchart TB
         DB_NOT[("PostgreSQL: lokoon_notifications")]
         REDIS[("Redis 7")]
         RMQ[["RabbitMQ: iam.events"]]
-        MAIL["Mailpit / SMTP"]
+        MAIL["SMTP server"]
     end
 
     WEB --> NGX

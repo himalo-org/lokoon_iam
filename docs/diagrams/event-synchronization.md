@@ -26,7 +26,7 @@ flowchart LR
 
     subgraph Consumers["Idempotent Consumers"]
         C_AUD["audit-service\n(inbox dedup + hash chain)"]
-        C_NOT["notification-service\n(inbox dedup + SMTP/Mailpit)"]
+        C_NOT["notification-service\n(inbox dedup + SMTP)"]
         C_PLC["places-adapter\n(inbox dedup + projection)"]
         C_EVT["events-adapter\n(inbox dedup + projection)"]
     end

@@ -73,6 +73,29 @@ def grant_iam_api_admin_roles(c: httpx.Client) -> None:
     print(f"IAM API service account has {len(roles)} realm-management roles.")
 
 
+def apply_smtp(c: httpx.Client) -> None:
+    """Realm import runs once; push the SMTP server from env to an existing realm."""
+    host = os.getenv("SMTP_HOST", "")
+    if not host:
+        print("SMTP_HOST unset: realm SMTP left unchanged.")
+        return
+    user = os.getenv("SMTP_USERNAME", "")
+    smtp = {
+        "host": host,
+        "port": os.getenv("SMTP_PORT", "587"),
+        "from": os.environ["SMTP_FROM_ADDRESS"],
+        "fromDisplayName": os.getenv("SMTP_FROM_NAME", "Lokoon Identity"),
+        "replyTo": os.environ["SMTP_FROM_ADDRESS"],
+        "starttls": os.getenv("SMTP_START_TLS", "true"),
+        "ssl": os.getenv("SMTP_USE_TLS", "false"),
+        "auth": "true" if user else "false",
+        "user": user,
+        "password": os.getenv("SMTP_PASSWORD", ""),
+    }
+    c.put(f"{KC}/admin/realms/{REALM}", json={"smtpServer": smtp}).raise_for_status()
+    print(f"Realm SMTP set to {host}:{smtp['port']} (auth={smtp['auth']}).")
+
+
 def main() -> int:
     c = httpx.Client(headers={"Authorization": f"Bearer {_token()}"}, timeout=15)
 
@@ -103,6 +126,7 @@ def main() -> int:
                 c.post(f"{BASE}/executions/{new['id']}/raise-priority").raise_for_status()
 
     grant_iam_api_admin_roles(c)
+    apply_smtp(c)
 
     if any(e.get("displayName") == "lokoon-admin-mfa-enroll" for e in executions("lokoon-browser")):
         print("MFA flow already applied.")

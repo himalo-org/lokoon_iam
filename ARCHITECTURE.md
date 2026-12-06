@@ -64,7 +64,7 @@ flowchart TB
         PG_NOT[("PostgreSQL\nlokoon_notifications")]
         RED[("Redis 7\nJWKS/Session/Rate-Limit")]
         RMQ[["RabbitMQ\niam.events + Retry + DLQ"]]
-        SMTP["Mailpit / SMTP"]
+        SMTP["SMTP server"]
     end
 
     subgraph Ecosystem["Product Backends"]

@@ -88,21 +88,6 @@ services:
     networks:
       - lokoon-iam-net
 
-  mailpit:
-    image: axllent/mailpit:v1.33.1
-    container_name: lokoon-iam-mailpit
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:${MAILPIT_SMTP_HOST_PORT:-1026}:1025"
-      - "127.0.0.1:${MAILPIT_UI_HOST_PORT:-8026}:8025"
-    healthcheck:
-      test: ["CMD", "/mailpit", "readyz"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-    networks:
-      - lokoon-iam-net
-
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
     container_name: lokoon-iam-keycloak
@@ -121,8 +106,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      mailpit:
-        condition: service_healthy
     environment:
       KC_DB_URL: jdbc:postgresql://postgres:5432/${KC_DB_NAME:-keycloak}
       KC_DB_USERNAME: ${KC_DB_USER:-keycloak_user}
@@ -134,9 +117,13 @@ services:
       KC_CLIENT_EVENTS_API_SECRET: ${KC_CLIENT_EVENTS_API_SECRET:-dev_events_api_secret_change_me}
       KC_CLIENT_USER_SERVICE_SECRET: ${KC_CLIENT_USER_SERVICE_SECRET:-dev_user_service_secret_change_me}
       KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
-      SMTP_HOST: ${SMTP_HOST:-mailpit}
-      SMTP_PORT: ${SMTP_PORT:-1025}
-      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-no-reply@lokoon.local}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_START_TLS: ${SMTP_START_TLS:-true}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
+      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
       IDP_GOOGLE_ENABLED: ${IDP_GOOGLE_ENABLED:-false}
       IDP_GOOGLE_CLIENT_ID: ${IDP_GOOGLE_CLIENT_ID:-replace-with-google-client-id}
@@ -347,16 +334,20 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      mailpit:
-        condition: service_healthy
       keycloak:
         condition: service_healthy
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+asyncpg://${NOTIF_DB_USER:-lokoon_notifications_user}:${NOTIF_DB_PASSWORD:-dev_notif_db_pass_change_me}@postgres:5432/${NOTIF_DB_NAME:-lokoon_notifications}
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
-      SMTP_HOST: mailpit
-      SMTP_PORT: "1025"
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_START_TLS: ${SMTP_START_TLS:-true}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
+      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
       AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
       AUTH_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
       OTEL_ENABLED: "true"

@@ -5,6 +5,7 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 ## [Unreleased]
 
 ### Added
+- Real SMTP instead of Mailpit: the Mailpit container is gone; Keycloak and notification-service read `SMTP_HOST/PORT/USERNAME/PASSWORD/START_TLS/USE_TLS/FROM_*` from `.env` (credentials JSON-escaped into the realm). `scripts/keycloak_patch_existing_realm.py` pushes them to an existing realm.
 - Per-service login mode: editing an application now syncs Keycloak (status, auth mode, realm, redirect/origin/logout URIs) before commit, so suspending an app or switching it to `external_independent` really stops central login. The old-realm client is disabled, not deleted, so switches can be undone.
 - A service's own admin (`<svc>.admin` on `lokoon-<svc>-api`) can switch `auth_mode` for its `lokoon-<svc>-web|api` apps (nothing else); any login-mode change requires step-up MFA.
 

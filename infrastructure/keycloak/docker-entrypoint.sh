@@ -32,7 +32,8 @@ if [[ -f "${TEMPLATE_FILE}" ]]; then
     local var_name="$1"
     local default_val="$2"
     local val="${!var_name:-$default_val}"
-    content="${content//\$\{${var_name}\}/${val}}"
+    # Quoted replacement: bash >= 5.2 would otherwise expand '&' in values to the matched text.
+    content="${content//\$\{${var_name}\}/"${val}"}"
   }
 
   replace_var "KC_CLIENT_ADMIN_WEB_SECRET" "dev_admin_web_secret_change_me"
@@ -41,10 +42,23 @@ if [[ -f "${TEMPLATE_FILE}" ]]; then
   replace_var "KC_CLIENT_USER_SERVICE_SECRET" "dev_user_service_secret_change_me"
   replace_var "KC_CLIENT_IAM_MGMT_API_SECRET" "dev_iam_mgmt_api_secret_change_me"
 
-  replace_var "SMTP_HOST" "mailpit"
-  replace_var "SMTP_PORT" "1025"
-  replace_var "SMTP_FROM_ADDRESS" "no-reply@lokoon.local"
+  # Credentials may contain any character: escape them for the JSON string they land in.
+  replace_json_str() {
+    local val="${!1:-}"
+    val="${val//\\/\\\\}"
+    val="${val//\"/\\\"}"
+    content="${content//\$\{${1}\}/"${val}"}"
+  }
+  replace_var "SMTP_HOST" ""
+  replace_var "SMTP_PORT" "587"
+  replace_var "SMTP_FROM_ADDRESS" ""
   replace_var "SMTP_FROM_NAME" "Lokoon Identity"
+  replace_var "SMTP_START_TLS" "true"
+  replace_var "SMTP_USE_TLS" "false"
+  if [[ -n "${SMTP_USERNAME:-}" ]]; then SMTP_AUTH=true; else SMTP_AUTH=false; fi
+  replace_var "SMTP_AUTH" "false"
+  replace_json_str "SMTP_USERNAME"
+  replace_json_str "SMTP_PASSWORD"
 
   replace_var "IDP_GOOGLE_ENABLED" "false"
   replace_var "IDP_GOOGLE_CLIENT_ID" "replace-with-google-client-id"

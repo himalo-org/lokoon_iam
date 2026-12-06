@@ -1,15 +1,11 @@
-"""REST API, BOLA/IDOR, SSRF endpoint, and real Mailpit SMTP delivery tests."""
+"""REST API, BOLA/IDOR, SSRF endpoint, and SMTP provider tests."""
 
 from __future__ import annotations
-
-import os
-from uuid import uuid4
 
 import httpx
 import pytest
 from notification_service.config import Settings
 from notification_service.providers import SmtpEmailProvider
-from notification_service.templates import NotificationTemplateRenderer
 
 
 async def test_notification_rest_api_and_bola_protection(notif_app, jwt_factory, monkeypatch) -> None:
@@ -126,52 +122,27 @@ async def test_notification_rest_api_and_bola_protection(notif_app, jwt_factory,
         assert "lokoon_notifications_sent_total" in metrics_resp.text
 
 
-async def test_real_mailpit_smtp_delivery() -> None:
-    smtp_host = os.getenv("TEST_MAILPIT_SMTP_HOST", "127.0.0.1")
-    smtp_port = int(os.getenv("TEST_MAILPIT_SMTP_PORT", "1026"))
-    mailpit_ui_url = os.getenv("TEST_MAILPIT_UI_URL", "http://127.0.0.1:8026")
+async def test_smtp_provider_uses_configured_server_credentials_and_tls(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: dict = {}
 
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            probe = await client.get(f"{mailpit_ui_url}/api/v1/messages")
-            probe.raise_for_status()
-    except Exception as exc:
-        pytest.skip(f"Mailpit not reachable at {mailpit_ui_url}: {exc}")
+    async def fake_send(msg, **kwargs):
+        sent.update(kwargs, msg=msg)
 
+    monkeypatch.setattr("notification_service.providers.aiosmtplib.send", fake_send)
     settings = Settings(
-        smtp_host=smtp_host,
-        smtp_port=smtp_port,
-        smtp_from_address="no-reply@lokoon.local",
-        smtp_from_name="Lokoon Identity",
-        smtp_use_tls=False,
-        smtp_start_tls=False,
+        SMTP_HOST="smtp.provider.test",
+        SMTP_PORT=587,
+        SMTP_USERNAME="mailer",
+        SMTP_PASSWORD="test-only-smtp-pass",
+        SMTP_START_TLS=True,
+        SMTP_FROM_ADDRESS="no-reply@lokoon.test",
     )
-    provider = SmtpEmailProvider(settings)
-    renderer = NotificationTemplateRenderer()
-    unique_tag = str(uuid4())
-    recipient = f"verify-{unique_tag[:8]}@lokoon.test"
-    rendered = renderer.render(
-        "email_verification",
-        locale="en",
-        context={
-            "recipient_name": "Mailpit Tester",
-            "code": f"CODE-{unique_tag[:6]}",
-            "action_url": f"http://localhost:3101/verify?token={unique_tag}",
-        },
+    await SmtpEmailProvider(settings).send_email(
+        to_address="user@lokoon.test", subject="Hi", text_body="t", html_body="<p>h</p>", correlation_id="cid-1"
     )
-
-    await provider.send_email(
-        to_address=recipient,
-        subject=rendered.subject,
-        text_body=rendered.text_body,
-        html_body=rendered.html_body,
-        correlation_id=f"cid-mailpit-{unique_tag}",
+    assert (sent["hostname"], sent["port"], sent["username"], sent["password"]) == (
+        "smtp.provider.test", 587, "mailer", "test-only-smtp-pass"
     )
-
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        resp = await client.get(f"{mailpit_ui_url}/api/v1/search?query=to:{recipient}")
-        resp.raise_for_status()
-        payload = resp.json()
-        messages = payload.get("messages", [])
-        assert len(messages) >= 1
-        assert messages[0]["Subject"] == rendered.subject
+    assert sent["start_tls"] is True and sent["use_tls"] is False
+    assert sent["msg"]["From"].endswith("<no-reply@lokoon.test>")
+    assert sent["msg"]["X-Correlation-ID"] == "cid-1"

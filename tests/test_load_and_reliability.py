@@ -215,8 +215,8 @@ async def test_live_rabbitmq_to_audit_and_notification_pipeline() -> None:
             "INSERT INTO user_notification_preferences_cache "
             "(user_id, email, preferred_language, email_enabled, in_app_enabled, "
             "security_alerts_enabled, marketing_enabled, preferences, updated_at) "
-            f"VALUES ('{subject_id}', '{recipient_email}', 'en', true, true, true, false, '{{}}'::jsonb, NOW()) "
-            "ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email, email_enabled = true;"
+            f"VALUES ('{subject_id}', '{recipient_email}', 'en', false, true, true, false, '{{}}'::jsonb, NOW()) "
+            "ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email, email_enabled = false;"
         ),
     )
 
@@ -247,40 +247,29 @@ async def test_live_rabbitmq_to_audit_and_notification_pipeline() -> None:
     deadline = time.monotonic() + 15.0
     audit_count = 0
     in_app_count = 0
-    mail_found = False
 
+    # Email is off for this synthetic user: with a real SMTP server configured, mail to a
+    # .test address would bounce. SMTP delivery is covered by notification-service tests.
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            while time.monotonic() < deadline:
-                audit_count = int(
-                    _psql_exec(
-                        "lokoon_audit",
-                        f"SELECT count(*) FROM audit_logs WHERE event_id = '{event.event_id}' AND correlation_id = '{correlation_id}';",
-                    )
+        while time.monotonic() < deadline:
+            audit_count = int(
+                _psql_exec(
+                    "lokoon_audit",
+                    f"SELECT count(*) FROM audit_logs WHERE event_id = '{event.event_id}' AND correlation_id = '{correlation_id}';",
                 )
-                in_app_count = int(
-                    _psql_exec(
-                        "lokoon_notifications",
-                        f"SELECT count(*) FROM in_app_notifications WHERE user_id = '{subject_id}' AND correlation_id = '{correlation_id}';",
-                    )
+            )
+            in_app_count = int(
+                _psql_exec(
+                    "lokoon_notifications",
+                    f"SELECT count(*) FROM in_app_notifications WHERE user_id = '{subject_id}' AND correlation_id = '{correlation_id}';",
                 )
-                resp = await client.get("http://127.0.0.1:8026/api/v1/messages")
-                if resp.status_code == 200:
-                    messages = resp.json().get("messages", [])
-                    mail_found = any(
-                        any(
-                            addr.get("Address") == recipient_email
-                            for addr in msg.get("To", [])
-                        )
-                        for msg in messages
-                    )
-                if audit_count >= 1 and in_app_count >= 1 and mail_found:
-                    break
-                await asyncio.sleep(0.3)
+            )
+            if audit_count >= 1 and in_app_count >= 1:
+                break
+            await asyncio.sleep(0.3)
 
         assert audit_count >= 1, "Event was not recorded by audit-service consumer"
         assert in_app_count >= 1, "In-app notification was not created by notification-service consumer"
-        assert mail_found, "Email notification was not delivered to Mailpit via SMTP"
     finally:
         _psql_exec(
             "lokoon_notifications",

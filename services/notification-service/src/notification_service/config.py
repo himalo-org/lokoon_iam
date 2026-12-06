@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     rabbitmq_retry_delay_ms: int = Field(default=15000)
 
     smtp_host: str = Field(default="127.0.0.1", alias="SMTP_HOST")
-    smtp_port: int = Field(default=1026, alias="SMTP_PORT")
+    smtp_port: int = Field(default=587, alias="SMTP_PORT")
     smtp_from_address: str = Field(default="no-reply@lokoon.local", alias="SMTP_FROM_ADDRESS")
     smtp_from_name: str = Field(default="Lokoon Identity", alias="SMTP_FROM_NAME")
     smtp_username: str | None = Field(default=None, alias="SMTP_USERNAME")
