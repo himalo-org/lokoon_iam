@@ -1,0 +1,340 @@
+{
+  "rabbit_version": "4.0.0",
+  "vhosts": [
+    {
+      "name": "/"
+    },
+    {
+      "name": "/lokoon"
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "iam.events",
+      "vhost": "/lokoon",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iam.events.retry",
+      "vhost": "/lokoon",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iam.events.dlx",
+      "vhost": "/lokoon",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "queues": [
+    {
+      "name": "iam.audit.events",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "iam.events.dlx",
+        "x-dead-letter-routing-key": "iam.audit.events"
+      }
+    },
+    {
+      "name": "iam.audit.events.retry",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 5000,
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "iam.audit.events"
+      }
+    },
+    {
+      "name": "iam.audit.events.dlq",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iam.notifications.events",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "iam.events.dlx",
+        "x-dead-letter-routing-key": "iam.notifications.events"
+      }
+    },
+    {
+      "name": "iam.notifications.events.retry",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 5000,
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "iam.notifications.events"
+      }
+    },
+    {
+      "name": "iam.notifications.events.dlq",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iam.places.sync",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "iam.events.dlx",
+        "x-dead-letter-routing-key": "iam.places.sync"
+      }
+    },
+    {
+      "name": "iam.places.sync.retry",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 5000,
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "iam.places.sync"
+      }
+    },
+    {
+      "name": "iam.places.sync.dlq",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iam.events.sync",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "iam.events.dlx",
+        "x-dead-letter-routing-key": "iam.events.sync"
+      }
+    },
+    {
+      "name": "iam.events.sync.retry",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 5000,
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "iam.events.sync"
+      }
+    },
+    {
+      "name": "iam.events.sync.dlq",
+      "vhost": "/lokoon",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "bindings": [
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.audit.events",
+      "destination_type": "queue",
+      "routing_key": "iam.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events.retry",
+      "vhost": "/lokoon",
+      "destination": "iam.audit.events.retry",
+      "destination_type": "queue",
+      "routing_key": "iam.audit.events",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events.dlx",
+      "vhost": "/lokoon",
+      "destination": "iam.audit.events.dlq",
+      "destination_type": "queue",
+      "routing_key": "iam.audit.events",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.notifications.events",
+      "destination_type": "queue",
+      "routing_key": "iam.user.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.notifications.events",
+      "destination_type": "queue",
+      "routing_key": "iam.credentials.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.notifications.events",
+      "destination_type": "queue",
+      "routing_key": "iam.security.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.notifications.events",
+      "destination_type": "queue",
+      "routing_key": "iam.organization.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events.retry",
+      "vhost": "/lokoon",
+      "destination": "iam.notifications.events.retry",
+      "destination_type": "queue",
+      "routing_key": "iam.notifications.events",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events.dlx",
+      "vhost": "/lokoon",
+      "destination": "iam.notifications.events.dlq",
+      "destination_type": "queue",
+      "routing_key": "iam.notifications.events",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.places.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.user.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.places.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.role.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.places.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.permission.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.places.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.organization.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.places.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.session.revoked",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events.retry",
+      "vhost": "/lokoon",
+      "destination": "iam.places.sync.retry",
+      "destination_type": "queue",
+      "routing_key": "iam.places.sync",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events.dlx",
+      "vhost": "/lokoon",
+      "destination": "iam.places.sync.dlq",
+      "destination_type": "queue",
+      "routing_key": "iam.places.sync",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.events.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.user.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.events.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.role.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.events.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.permission.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.events.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.organization.#",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events",
+      "vhost": "/lokoon",
+      "destination": "iam.events.sync",
+      "destination_type": "queue",
+      "routing_key": "iam.session.revoked",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events.retry",
+      "vhost": "/lokoon",
+      "destination": "iam.events.sync.retry",
+      "destination_type": "queue",
+      "routing_key": "iam.events.sync",
+      "arguments": {}
+    },
+    {
+      "source": "iam.events.dlx",
+      "vhost": "/lokoon",
+      "destination": "iam.events.sync.dlq",
+      "destination_type": "queue",
+      "routing_key": "iam.events.sync",
+      "arguments": {}
+    }
+  ]
+}

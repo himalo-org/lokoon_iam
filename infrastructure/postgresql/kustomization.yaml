@@ -1,0 +1,8 @@
+# First-boot role/database provisioning script for Kubernetes (same file Docker Compose mounts).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: lokoon-data
+configMapGenerator:
+  - name: postgres-init
+    files:
+      - 01-init-databases.sh=init/01-init-databases.sh

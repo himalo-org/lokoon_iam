@@ -1,0 +1,1355 @@
+{
+  "id": "lokoon",
+  "realm": "lokoon",
+  "displayName": "Lokoon Identity",
+  "displayNameHtml": "<div class=\"kc-logo-text\"><span>Lokoon Identity</span></div>",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": false,
+  "rememberMe": true,
+  "verifyEmail": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "maxTemporaryLockouts": 0,
+  "maxFailureWaitSeconds": 900,
+  "minimumQuickLoginWaitSeconds": 60,
+  "waitIncrementSeconds": 60,
+  "quickLoginCheckMilliSeconds": 1000,
+  "maxDeltaTimeSeconds": 43200,
+  "failureFactor": 5,
+  "passwordPolicy": "length(12) and maxLength(128) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1) and notUsername(undefined) and notEmail(undefined) and passwordHistory(5)",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyInitialCounter": 0,
+  "otpPolicyDigits": 6,
+  "otpPolicyLookAheadWindow": 1,
+  "otpPolicyPeriod": 30,
+  "otpPolicyCodeReusable": false,
+  "otpSupportedApplications": [
+    "totpAppFreeOTPName",
+    "totpAppGoogleName",
+    "totpAppMicrosoftAuthenticatorName"
+  ],
+  "webAuthnPolicyRpEntityName": "Lokoon",
+  "webAuthnPolicySignatureAlgorithms": [
+    "ES256",
+    "RS256"
+  ],
+  "webAuthnPolicyRpId": "",
+  "webAuthnPolicyAttestationConveyancePreference": "none",
+  "webAuthnPolicyAuthenticatorAttachment": "not specified",
+  "webAuthnPolicyResidentKey": "No",
+  "webAuthnPolicyUserVerificationRequirement": "preferred",
+  "webAuthnPolicyCreateTimeout": 60,
+  "webAuthnPolicyAvoidSameAuthenticatorRegister": true,
+  "webAuthnPolicyPasswordlessRpEntityName": "Lokoon",
+  "webAuthnPolicyPasswordlessSignatureAlgorithms": [
+    "ES256",
+    "RS256"
+  ],
+  "webAuthnPolicyPasswordlessRpId": "",
+  "webAuthnPolicyPasswordlessAttestationConveyancePreference": "none",
+  "webAuthnPolicyPasswordlessAuthenticatorAttachment": "not specified",
+  "webAuthnPolicyPasswordlessResidentKey": "Yes",
+  "webAuthnPolicyPasswordlessUserVerificationRequirement": "required",
+  "webAuthnPolicyPasswordlessCreateTimeout": 60,
+  "webAuthnPolicyPasswordlessAvoidSameAuthenticatorRegister": true,
+  "webAuthnPolicyPasswordlessPasskeysEnabled": true,
+  "accessTokenLifespan": 300,
+  "accessTokenLifespanForImplicitFlow": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "ssoSessionIdleTimeoutRememberMe": 86400,
+  "ssoSessionMaxLifespanRememberMe": 604800,
+  "offlineSessionIdleTimeout": 2592000,
+  "offlineSessionMaxLifespanEnabled": true,
+  "offlineSessionMaxLifespan": 5184000,
+  "accessCodeLifespan": 60,
+  "accessCodeLifespanUserAction": 300,
+  "accessCodeLifespanLogin": 1800,
+  "actionTokenGeneratedByAdminLifespan": 43200,
+  "actionTokenGeneratedByUserLifespan": 300,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "defaultSignatureAlgorithm": "RS256",
+  "eventsEnabled": true,
+  "eventsExpiration": 604800,
+  "eventsListeners": [
+    "jboss-logging"
+  ],
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": true,
+  "internationalizationEnabled": true,
+  "supportedLocales": [
+    "en"
+  ],
+  "defaultLocale": "en",
+  "smtpServer": {
+    "host": "${SMTP_HOST}",
+    "port": "${SMTP_PORT}",
+    "from": "${SMTP_FROM_ADDRESS}",
+    "fromDisplayName": "${SMTP_FROM_NAME}",
+    "replyTo": "support@lokoon.local",
+    "ssl": "false",
+    "starttls": "false",
+    "auth": "false"
+  },
+  "defaultRole": {
+    "name": "default-roles-lokoon",
+    "description": "${role_default-roles}",
+    "composite": true,
+    "composites": {
+      "realm": [
+        "user"
+      ]
+    }
+  },
+  "roles": {
+    "realm": [
+      {
+        "name": "mfa_required",
+        "description": "Internal policy role requiring MFA/OTP/WebAuthn enrollment on login"
+      },
+      {
+        "name": "super_admin",
+        "description": "Full Lokoon platform super administrator (mandatory MFA)",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mfa_required"
+          ]
+        }
+      },
+      {
+        "name": "platform_admin",
+        "description": "Platform-wide operations and infrastructure administrator (mandatory MFA)",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mfa_required"
+          ]
+        }
+      },
+      {
+        "name": "security_admin",
+        "description": "Security policy, incident response, and key management admin (mandatory MFA)",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mfa_required"
+          ]
+        }
+      },
+      {
+        "name": "iam_admin",
+        "description": "IAM users, roles, clients, and organization administrator (mandatory MFA)",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mfa_required"
+          ]
+        }
+      },
+      {
+        "name": "support_admin",
+        "description": "Customer support and account recovery administrator (mandatory MFA)",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mfa_required"
+          ]
+        }
+      },
+      {
+        "name": "auditor",
+        "description": "Read-only compliance and security audit role (mandatory MFA)",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "mfa_required"
+          ]
+        }
+      },
+      {
+        "name": "developer",
+        "description": "Developer portal and API integration role"
+      },
+      {
+        "name": "user",
+        "description": "Standard Lokoon end-user role"
+      }
+    ],
+    "client": {
+      "lokoon-places-api": [
+        { "name": "places.admin", "description": "Places platform administrator" },
+        { "name": "places.manager", "description": "Places regional/category manager" },
+        { "name": "places.editor", "description": "Places content editor" },
+        { "name": "places.moderator", "description": "Places review/content moderator" },
+        { "name": "places.owner", "description": "Verified place business owner" },
+        { "name": "places.contributor", "description": "Places community contributor" },
+        { "name": "places.traveler", "description": "Standard Lokoon Places traveler" }
+      ],
+      "lokoon-events-api": [
+        { "name": "events.admin", "description": "Events platform administrator" },
+        { "name": "events.manager", "description": "Events operations manager" },
+        { "name": "events.moderator", "description": "Events content moderator" },
+        { "name": "events.organizer", "description": "Event organizer" },
+        { "name": "events.finance", "description": "Events payouts and finance operator" },
+        { "name": "events.checkin_staff", "description": "On-site ticket check-in staff" },
+        { "name": "events.support", "description": "Events attendee support" },
+        { "name": "events.attendee", "description": "Standard Lokoon Events attendee" }
+      ]
+    }
+  },
+  "requiredActions": [
+    {
+      "alias": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "providerId": "CONFIGURE_TOTP",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 10
+    },
+    {
+      "alias": "VERIFY_EMAIL",
+      "name": "Verify Email",
+      "providerId": "VERIFY_EMAIL",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 50
+    },
+    {
+      "alias": "UPDATE_PASSWORD",
+      "name": "Update Password",
+      "providerId": "UPDATE_PASSWORD",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 30
+    },
+    {
+      "alias": "UPDATE_PROFILE",
+      "name": "Update Profile",
+      "providerId": "UPDATE_PROFILE",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 40
+    },
+    {
+      "alias": "webauthn-register",
+      "name": "Webauthn Register",
+      "providerId": "webauthn-register",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 70
+    },
+    {
+      "alias": "webauthn-register-passwordless",
+      "name": "Webauthn Register Passwordless",
+      "providerId": "webauthn-register-passwordless",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 80
+    },
+    {
+      "alias": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "name": "Recovery Authentication Codes",
+      "providerId": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 90
+    }
+  ],
+  "browserFlow": "lokoon-browser",
+  "authenticationFlows": [
+    {
+      "alias": "lokoon-browser",
+      "description": "Lokoon browser flow with WebAuthn passkeys and mandatory MFA for admin roles",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-cookie",
+          "requirement": "ALTERNATIVE",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "authenticator": "identity-provider-redirector",
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "flowAlias": "lokoon-browser-forms",
+          "requirement": "ALTERNATIVE",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "autheticatorFlow": true
+        }
+      ]
+    },
+    {
+      "alias": "lokoon-browser-forms",
+      "description": "Username/Password + Conditional User MFA + Mandatory Admin MFA",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-username-password-form",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "flowAlias": "lokoon-admin-mandatory-mfa",
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "autheticatorFlow": true
+        },
+        {
+          "flowAlias": "lokoon-user-optional-mfa",
+          "requirement": "CONDITIONAL",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "autheticatorFlow": true
+        }
+      ]
+    },
+    {
+      "alias": "lokoon-admin-mandatory-mfa",
+      "description": "Enforces TOTP or WebAuthn MFA for users holding mfa_required (all admin roles)",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-role",
+          "authenticatorConfig": "lokoon-cond-admin-mfa-role",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "flowAlias": "lokoon-mfa-methods",
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "autheticatorFlow": true
+        },
+        {
+          "flowAlias": "lokoon-admin-mfa-enroll",
+          "requirement": "CONDITIONAL",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "autheticatorFlow": true
+        }
+      ]
+    },
+    {
+      "alias": "lokoon-admin-mfa-enroll",
+      "description": "Admins with no second factor yet: force TOTP enrollment (never password-only)",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-sub-flow-executed",
+          "authenticatorConfig": "lokoon-cond-mfa-methods-not-executed",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": true,
+          "autheticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "lokoon-user-optional-mfa",
+      "description": "Prompts TOTP or WebAuthn MFA if the non-admin user has enrolled a second factor",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-role",
+          "authenticatorConfig": "lokoon-cond-not-admin-mfa-role",
+          "requirement": "REQUIRED",
+          "priority": 5,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "authenticator": "conditional-user-configured",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "authenticator": "webauthn-authenticator",
+          "requirement": "ALTERNATIVE",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "lokoon-mfa-methods",
+      "description": "Admin MFA challenge (TOTP or WebAuthn) when the admin has a second factor configured",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-configured",
+          "requirement": "REQUIRED",
+          "priority": 5,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "requirement": "ALTERNATIVE",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        },
+        {
+          "authenticator": "webauthn-authenticator",
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "autheticatorFlow": false
+        }
+      ]
+    }
+  ],
+  "authenticatorConfig": [
+    {
+      "alias": "lokoon-cond-admin-mfa-role",
+      "config": {
+        "condUserRole": "mfa_required",
+        "negate": "false"
+      }
+    },
+    {
+      "alias": "lokoon-cond-not-admin-mfa-role",
+      "config": {
+        "condUserRole": "mfa_required",
+        "negate": "true"
+      }
+    },
+    {
+      "alias": "lokoon-cond-mfa-methods-not-executed",
+      "config": {
+        "flow_to_check": "lokoon-mfa-methods",
+        "check_result": "not-executed"
+      }
+    }
+  ],
+  "clientScopes": [
+    {
+      "name": "kc-admin-api",
+      "description": "Keycloak built-in admin REST API audience; declared here so clients can reference it at import",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" },
+      "protocolMappers": [
+        {
+          "name": "admin-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-admin-api-audience-mapper",
+          "config": { "lightweight.claim": "true", "introspection.token.claim": "true", "access.token.claim": "true" }
+        }
+      ]
+    },
+    {
+      "name": "profile",
+      "description": "OpenID Connect built-in scope: profile",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "${profileScopeConsentText}"
+      },
+      "protocolMappers": [
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "username",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "full name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-full-name-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "given name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "firstName",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "given_name",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "family name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "lastName",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "family_name",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "locale",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "locale",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "locale",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "updated at",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "updatedAt",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "updated_at",
+            "jsonType.label": "long"
+          }
+        }
+      ]
+    },
+    {
+      "name": "email",
+      "description": "OpenID Connect built-in scope: email",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "${emailScopeConsentText}"
+      },
+      "protocolMappers": [
+        {
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "email",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "email",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "email verified",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "emailVerified",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "email_verified",
+            "jsonType.label": "boolean"
+          }
+        }
+      ]
+    },
+    {
+      "name": "web-origins",
+      "description": "OpenID Connect scope for add allowed web origins to the access token",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "allowed web origins",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-allowed-origins-mapper",
+          "consentRequired": false,
+          "config": {}
+        }
+      ]
+    },
+    {
+      "name": "offline_access",
+      "description": "OpenID Connect built-in scope: offline_access",
+      "protocol": "openid-connect",
+      "attributes": {
+        "consent.screen.text": "${offlineAccessScopeConsentText}",
+        "display.on.consent.screen": "true"
+      }
+    },
+    {
+      "name": "aud-places",
+      "description": "Audience claim for Lokoon Places API",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience-lokoon-places-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "lokoon-places-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "aud-events",
+      "description": "Audience claim for Lokoon Events API",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience-lokoon-events-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "lokoon-events-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "aud-users",
+      "description": "Audience claim for Lokoon User Service",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience-lokoon-user-service",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "lokoon-user-service",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "aud-iam",
+      "description": "Audience claim for Lokoon IAM Management API",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience-lokoon-iam-management-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "lokoon-iam-management-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "lokoon-roles",
+      "description": "Realm and client role claims for Lokoon RBAC",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "lokoon-realm-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "user.attribute": "foo",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "lokoon-client-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "claim.name": "resource_access.${client_id}.roles",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "lokoon-identity",
+      "description": "Global user ID and organization context claims (no secrets)",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "global-user-id-mapper",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "global_user_id",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "global_user_id",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "org-id-mapper",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "org_id",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "org_id",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "org-roles-mapper",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "multivalued": "true",
+            "user.attribute": "org_roles",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "claim.name": "org_roles",
+            "jsonType.label": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "places:read",
+      "description": "Read access to Lokoon Places resources",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
+    },
+    {
+      "name": "places:write",
+      "description": "Write access to Lokoon Places resources",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
+    },
+    {
+      "name": "events:read",
+      "description": "Read access to Lokoon Events resources",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
+    },
+    {
+      "name": "events:write",
+      "description": "Write access to Lokoon Events resources",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
+    },
+    {
+      "name": "users:read",
+      "description": "Read access to Lokoon User Service",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
+    },
+    {
+      "name": "users:write",
+      "description": "Write access to Lokoon User Service",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
+    },
+    {
+      "name": "iam:read",
+      "description": "Read access to Lokoon IAM Management API",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
+    },
+    {
+      "name": "iam:write",
+      "description": "Write access to Lokoon IAM Management API",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
+    }
+  ],
+  "defaultDefaultClientScopes": [
+    "profile",
+    "email",
+    "web-origins",
+    "lokoon-roles",
+    "lokoon-identity"
+  ],
+  "defaultOptionalClientScopes": [
+    "offline_access",
+    "places:read",
+    "places:write",
+    "events:read",
+    "events:write",
+    "users:read",
+    "users:write",
+    "iam:read",
+    "iam:write"
+  ],
+  "users": [
+    {
+      "username": "service-account-lokoon-iam-management-api",
+      "enabled": true,
+      "serviceAccountClientId": "lokoon-iam-management-api",
+      "clientRoles": {
+        "realm-management": [
+          "view-realm", "manage-realm", "view-users", "query-users", "manage-users",
+          "query-groups", "view-clients", "query-clients", "manage-clients", "view-events"
+        ]
+      }
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "lokoon-places-web",
+      "name": "Lokoon Places Web",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ${KC_LOKOON_PLACES_WEB_REDIRECT_URIS},
+      "webOrigins": ${KC_LOKOON_PLACES_WEB_WEB_ORIGINS},
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${KC_LOKOON_PLACES_WEB_POST_LOGOUT_URIS}"
+      },
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "web-origins",
+        "aud-places",
+        "aud-users",
+        "lokoon-roles",
+        "lokoon-identity",
+        "places:read",
+        "places:write"
+      ]
+    },
+    {
+      "clientId": "lokoon-events-web",
+      "name": "Lokoon Events Web",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ${KC_LOKOON_EVENTS_WEB_REDIRECT_URIS},
+      "webOrigins": ${KC_LOKOON_EVENTS_WEB_WEB_ORIGINS},
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${KC_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS}"
+      },
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "web-origins",
+        "aud-events",
+        "aud-users",
+        "lokoon-roles",
+        "lokoon-identity",
+        "events:read",
+        "events:write"
+      ]
+    },
+    {
+      "clientId": "lokoon-mobile",
+      "name": "Lokoon Mobile App",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ${KC_LOKOON_MOBILE_REDIRECT_URIS},
+      "webOrigins": ${KC_LOKOON_MOBILE_WEB_ORIGINS},
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${KC_LOKOON_MOBILE_POST_LOGOUT_URIS}"
+      },
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "aud-places",
+        "aud-events",
+        "aud-users",
+        "lokoon-roles",
+        "lokoon-identity",
+        "places:read",
+        "events:read"
+      ],
+      "optionalClientScopes": [
+        "offline_access",
+        "places:write",
+        "events:write",
+        "users:read",
+        "users:write"
+      ]
+    },
+    {
+      "clientId": "lokoon-admin-web",
+      "name": "Lokoon Admin Console (BFF)",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${KC_CLIENT_ADMIN_WEB_SECRET}",
+      "clientAuthenticatorType": "client-secret",
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ${KC_LOKOON_ADMIN_WEB_REDIRECT_URIS},
+      "webOrigins": ${KC_LOKOON_ADMIN_WEB_WEB_ORIGINS},
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS}"
+      },
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "web-origins",
+        "aud-places",
+        "aud-events",
+        "aud-users",
+        "aud-iam",
+        "lokoon-roles",
+        "lokoon-identity",
+        "iam:read",
+        "iam:write",
+        "users:read",
+        "users:write",
+        "places:read",
+        "events:read"
+      ]
+    },
+    {
+      "clientId": "lokoon-account-portal",
+      "name": "Lokoon Account Portal",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ${KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS},
+      "webOrigins": ${KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS},
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS}"
+      },
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "web-origins",
+        "aud-users",
+        "lokoon-roles",
+        "lokoon-identity",
+        "users:read",
+        "users:write"
+      ]
+    },
+    {
+      "clientId": "lokoon-places-api",
+      "name": "Lokoon Places API Resource Server",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${KC_CLIENT_PLACES_API_SECRET}",
+      "clientAuthenticatorType": "client-secret",
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "aud-places",
+        "aud-users",
+        "lokoon-roles",
+        "lokoon-identity",
+        "places:read",
+        "places:write",
+        "users:read"
+      ]
+    },
+    {
+      "clientId": "lokoon-events-api",
+      "name": "Lokoon Events API Resource Server",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${KC_CLIENT_EVENTS_API_SECRET}",
+      "clientAuthenticatorType": "client-secret",
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "aud-events",
+        "aud-users",
+        "lokoon-roles",
+        "lokoon-identity",
+        "events:read",
+        "events:write",
+        "users:read"
+      ]
+    },
+    {
+      "clientId": "lokoon-user-service",
+      "name": "Lokoon User Service",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${KC_CLIENT_USER_SERVICE_SECRET}",
+      "clientAuthenticatorType": "client-secret",
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "aud-users",
+        "lokoon-roles",
+        "lokoon-identity",
+        "users:read",
+        "users:write"
+      ]
+    },
+    {
+      "clientId": "lokoon-iam-management-api",
+      "name": "Lokoon IAM Management API",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${KC_CLIENT_IAM_MGMT_API_SECRET}",
+      "clientAuthenticatorType": "client-secret",
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "protocolMappers": [
+        {
+          "name": "sa-client-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": {
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "claim.name": "resource_access.${client_id}.roles",
+            "jsonType.label": "String"
+          }
+        }
+      ],
+      "defaultClientScopes": [
+        "aud-iam",
+        "aud-users",
+        "lokoon-roles",
+        "lokoon-identity",
+        "iam:read",
+        "iam:write",
+        "users:read",
+        "kc-admin-api"
+      ]
+    }
+  ],
+  "scopeMappings": [
+    {
+      "clientScope": "lokoon-roles",
+      "roles": [
+        "super_admin",
+        "platform_admin",
+        "security_admin",
+        "iam_admin",
+        "support_admin",
+        "auditor",
+        "developer",
+        "user"
+      ]
+    }
+  ],
+  "clientScopeMappings": {
+    "realm-management": [
+      {
+        "client": "lokoon-iam-management-api",
+        "roles": [
+          "view-realm", "manage-realm", "view-users", "query-users", "manage-users",
+          "query-groups", "view-clients", "query-clients", "manage-clients", "view-events"
+        ]
+      }
+    ],
+    "lokoon-places-api": [
+      {
+        "client": "lokoon-places-web",
+        "roles": [
+          "places.admin",
+          "places.manager",
+          "places.editor",
+          "places.moderator",
+          "places.owner",
+          "places.contributor",
+          "places.traveler"
+        ]
+      },
+      {
+        "client": "lokoon-mobile",
+        "roles": [
+          "places.owner",
+          "places.contributor",
+          "places.traveler"
+        ]
+      },
+      {
+        "client": "lokoon-admin-web",
+        "roles": [
+          "places.admin",
+          "places.manager",
+          "places.editor",
+          "places.moderator",
+          "places.owner",
+          "places.contributor",
+          "places.traveler"
+        ]
+      }
+    ],
+    "lokoon-events-api": [
+      {
+        "client": "lokoon-events-web",
+        "roles": [
+          "events.admin",
+          "events.manager",
+          "events.moderator",
+          "events.organizer",
+          "events.finance",
+          "events.checkin_staff",
+          "events.support",
+          "events.attendee"
+        ]
+      },
+      {
+        "client": "lokoon-mobile",
+        "roles": [
+          "events.organizer",
+          "events.checkin_staff",
+          "events.attendee"
+        ]
+      },
+      {
+        "client": "lokoon-admin-web",
+        "roles": [
+          "events.admin",
+          "events.manager",
+          "events.moderator",
+          "events.organizer",
+          "events.finance",
+          "events.checkin_staff",
+          "events.support",
+          "events.attendee"
+        ]
+      }
+    ]
+  },
+  "identityProviders": [
+    {
+      "alias": "google",
+      "displayName": "Google",
+      "providerId": "google",
+      "enabled": ${IDP_GOOGLE_ENABLED},
+      "trustEmail": true,
+      "storeToken": false,
+      "addReadTokenRoleOnCreate": false,
+      "authenticateByDefault": false,
+      "linkOnly": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "config": {
+        "clientId": "${IDP_GOOGLE_CLIENT_ID}",
+        "clientSecret": "${IDP_GOOGLE_CLIENT_SECRET}",
+        "useJwksUrl": "true",
+        "defaultScope": "openid profile email"
+      }
+    },
+    {
+      "alias": "microsoft",
+      "displayName": "Microsoft",
+      "providerId": "microsoft",
+      "enabled": ${IDP_MICROSOFT_ENABLED},
+      "trustEmail": true,
+      "storeToken": false,
+      "addReadTokenRoleOnCreate": false,
+      "authenticateByDefault": false,
+      "linkOnly": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "config": {
+        "clientId": "${IDP_MICROSOFT_CLIENT_ID}",
+        "clientSecret": "${IDP_MICROSOFT_CLIENT_SECRET}",
+        "useJwksUrl": "true",
+        "defaultScope": "openid profile email"
+      }
+    },
+    {
+      "alias": "apple",
+      "displayName": "Apple",
+      "providerId": "oidc",
+      "enabled": ${IDP_APPLE_ENABLED},
+      "trustEmail": false,
+      "storeToken": false,
+      "addReadTokenRoleOnCreate": false,
+      "authenticateByDefault": false,
+      "linkOnly": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "config": {
+        "clientId": "${IDP_APPLE_CLIENT_ID}",
+        "clientSecret": "${IDP_APPLE_CLIENT_SECRET}",
+        "authorizationUrl": "https://appleid.apple.com/auth/authorize?response_mode=form_post",
+        "tokenUrl": "https://appleid.apple.com/auth/token",
+        "jwksUrl": "https://appleid.apple.com/auth/keys",
+        "issuer": "https://appleid.apple.com",
+        "useJwksUrl": "true",
+        "validateSignature": "true",
+        "defaultScope": "openid name email"
+      }
+    },
+    {
+      "alias": "github",
+      "displayName": "GitHub",
+      "providerId": "github",
+      "enabled": ${IDP_GITHUB_ENABLED},
+      "trustEmail": false,
+      "storeToken": false,
+      "addReadTokenRoleOnCreate": false,
+      "authenticateByDefault": false,
+      "linkOnly": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "config": {
+        "clientId": "${IDP_GITHUB_CLIENT_ID}",
+        "clientSecret": "${IDP_GITHUB_CLIENT_SECRET}",
+        "useJwksUrl": "true",
+        "defaultScope": "user:email read:user"
+      }
+    }
+  ]
+}

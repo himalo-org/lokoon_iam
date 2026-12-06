@@ -1,0 +1,111 @@
+# Hostnames are filled from lokoon-iam-config (config.env) by kustomize replacements.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    email: platform-ops@lokoon.example.com
+    privateKeySecretRef:
+      name: letsencrypt-staging-account-key
+    solvers:
+    - http01:
+        ingress:
+          class: traefik
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: platform-ops@lokoon.example.com
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+    - http01:
+        ingress:
+          class: traefik
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: lokoon-iam-tls
+  namespace: lokoon-iam
+spec:
+  secretName: lokoon-iam-tls-cert
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+  - AUTH_HOST
+  - API_HOST
+  - ACCOUNT_HOST
+  - ADMIN_HOST
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: lokoon-iam-ingress
+  namespace: lokoon-iam
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: traefik
+  tls:
+  - hosts:
+    - AUTH_HOST
+    - API_HOST
+    - ACCOUNT_HOST
+    - ADMIN_HOST
+    secretName: lokoon-iam-tls-cert
+  rules:
+  - host: AUTH_HOST
+    http:
+      paths:
+      - path: /realms
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+      - path: /resources
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+  - host: API_HOST
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: nginx-gateway
+            port:
+              number: 80
+  - host: ACCOUNT_HOST
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: account-portal
+            port:
+              number: 3101
+  - host: ADMIN_HOST
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: admin-console
+            port:
+              number: 3102

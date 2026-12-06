@@ -1,0 +1,35 @@
+# Reusable multi-stage Dockerfile template for Lokoon Python FastAPI/gRPC services
+FROM python:3.12-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir uv==0.5.14
+
+ARG SERVICE_PATH=services/iam-service
+COPY ${SERVICE_PATH}/pyproject.toml ${SERVICE_PATH}/uv.lock* ./
+RUN uv sync --frozen --no-dev --no-install-project || uv sync --no-dev --no-install-project
+
+COPY packages /app/packages
+COPY ${SERVICE_PATH} /app/service
+
+FROM python:3.12-slim AS runtime
+
+RUN groupadd --gid 10001 lokoon && \
+    useradd --uid 10001 --gid lokoon --shell /bin/false --create-home lokoon
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app/service
+COPY --from=builder --chown=lokoon:lokoon /app /app
+
+USER lokoon
+EXPOSE 8000 50051
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

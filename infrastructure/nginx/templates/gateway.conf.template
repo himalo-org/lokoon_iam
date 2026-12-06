@@ -1,0 +1,199 @@
+# Strict CORS allowlist from GW_CORS_ORIGIN_REGEX (never '*' with credentials, never reflect arbitrary origins)
+map $http_origin $cors_allow_origin {
+    default "";
+    "~${GW_CORS_ORIGIN_REGEX}" $http_origin;
+}
+
+server {
+    listen 8080;
+    server_name localhost _;
+
+    # DNS for lazy upstream resolution: Docker 127.0.0.11, K8s kube-dns FQDN (set via GW_RESOLVER)
+    resolver ${GW_RESOLVER} valid=30s ipv6=off;
+
+    # Connection cap per IP
+    limit_conn conn_limit 50;
+
+    # Structured JSON error pages & preflight handler
+    error_page 413 = @err_payload_too_large;
+    error_page 418 = @cors_preflight;
+    error_page 429 = @err_rate_limited;
+    error_page 502 503 504 = @err_upstream_unavailable;
+
+    location @cors_preflight {
+        include /etc/nginx/snippets/security-cors.conf;
+        add_header Content-Length 0;
+        add_header Content-Type text/plain;
+        return 204;
+    }
+
+    location @err_payload_too_large {
+        default_type application/json;
+        include /etc/nginx/snippets/security-cors.conf;
+        return 413 '{"error":"payload_too_large","message":"Request body exceeds gateway limit","correlation_id":"$correlation_id"}';
+    }
+
+    location @err_rate_limited {
+        default_type application/json;
+        include /etc/nginx/snippets/security-cors.conf;
+        return 429 '{"error":"rate_limit_exceeded","message":"Too many requests","correlation_id":"$correlation_id"}';
+    }
+
+    location @err_upstream_unavailable {
+        default_type application/json;
+        include /etc/nginx/snippets/security-cors.conf;
+        return 503 '{"error":"service_unavailable","message":"Upstream service unavailable","correlation_id":"$correlation_id"}';
+    }
+
+    # Gateway root index & liveness/readiness probe
+    location = / {
+        access_log off;
+        default_type application/json;
+        include /etc/nginx/snippets/security-cors.conf;
+        return 200 '{"status":"ok","service":"lokoon-api-gateway","routes":["/healthz","/api/auth/","/api/iam/","/api/users/","/api/notifications/","/api/audit/","/api/events/","/api/places/","/api/admin/"],"portals":{"account":"http://localhost:3101","admin":"http://localhost:3102","keycloak":"http://localhost:8180"}}';
+    }
+
+    location = /healthz {
+        access_log off;
+        default_type application/json;
+        return 200 '{"status":"ok","service":"lokoon-api-gateway"}';
+    }
+
+    # Block direct exposure of internal metrics/actuator paths
+    location ~* ^/(metrics|actuator|realms/.*/metrics) {
+        return 404;
+    }
+
+    # OIDC / Auth endpoints -> Keycloak
+    # Strict rate limit and small body limit on authentication routes
+    location /api/auth/ {
+        if ($request_method = OPTIONS) {
+            return 418;
+        }
+        limit_req zone=auth_limit burst=20 nodelay;
+        client_max_body_size 64k;
+
+        include /etc/nginx/snippets/security-cors.conf;
+        include /etc/nginx/snippets/proxy-headers.conf;
+        proxy_set_header X-Forwarded-Prefix /api/auth;
+
+        set $keycloak_upstream "http://keycloak${GW_SVC_SUFFIX}:8080";
+        rewrite ^/api/auth/(.*)$ /$1 break;
+        proxy_pass $keycloak_upstream;
+    }
+
+    # IAM Management API
+    location /api/iam/ {
+        if ($request_method = OPTIONS) {
+            return 418;
+        }
+        limit_req zone=api_limit burst=100 nodelay;
+
+        include /etc/nginx/snippets/security-cors.conf;
+        include /etc/nginx/snippets/proxy-headers.conf;
+
+        set $iam_upstream "http://iam-management-api${GW_SVC_SUFFIX}:8001";
+        rewrite ^/api/iam/(healthz|readyz)$ /$1 break;
+        rewrite ^/api/iam/(.*)$ /api/v1/$1 break;
+        proxy_pass $iam_upstream;
+    }
+
+    # User Profile & Directory Service
+    location /api/users/ {
+        if ($request_method = OPTIONS) {
+            return 418;
+        }
+        limit_req zone=api_limit burst=100 nodelay;
+
+        include /etc/nginx/snippets/security-cors.conf;
+        include /etc/nginx/snippets/proxy-headers.conf;
+
+        set $user_upstream "http://user-service${GW_SVC_SUFFIX}:8002";
+        rewrite ^/api/users/(healthz|health/live|health/ready)$ /$1 break;
+        rewrite ^/api/users/(.*)$ /api/v1/users/$1 break;
+        proxy_pass $user_upstream;
+    }
+
+    # Notifications Service
+    location /api/notifications/ {
+        if ($request_method = OPTIONS) {
+            return 418;
+        }
+        limit_req zone=api_limit burst=50 nodelay;
+
+        include /etc/nginx/snippets/security-cors.conf;
+        include /etc/nginx/snippets/proxy-headers.conf;
+
+        set $notif_upstream "http://notification-service${GW_SVC_SUFFIX}:8003";
+        rewrite ^/api/notifications/(healthz|readyz)$ /$1 break;
+        rewrite ^/api/notifications/(.*)$ /api/v1/notifications/$1 break;
+        proxy_pass $notif_upstream;
+    }
+
+    # Audit Log Service
+    location /api/audit/ {
+        if ($request_method = OPTIONS) {
+            return 418;
+        }
+        limit_req zone=admin_limit burst=30 nodelay;
+
+        include /etc/nginx/snippets/security-cors.conf;
+        include /etc/nginx/snippets/proxy-headers.conf;
+
+        set $audit_upstream "http://audit-service${GW_SVC_SUFFIX}:8004";
+        rewrite ^/api/audit/(healthz|readyz)$ /$1 break;
+        rewrite ^/api/audit/(.*)$ /api/v1/audit/$1 break;
+        proxy_pass $audit_upstream;
+    }
+
+    # Lokoon Events API
+    location /api/events/ {
+        if ($request_method = OPTIONS) {
+            return 418;
+        }
+        limit_req zone=api_limit burst=100 nodelay;
+
+        include /etc/nginx/snippets/security-cors.conf;
+        include /etc/nginx/snippets/proxy-headers.conf;
+
+        set $events_upstream "http://${GW_EVENTS_UPSTREAM}";
+        proxy_pass $events_upstream;
+    }
+
+    # Lokoon Places API (existing stack on host port 8443 or compose service)
+    location /api/places/ {
+        if ($request_method = OPTIONS) {
+            return 418;
+        }
+        limit_req zone=api_limit burst=100 nodelay;
+
+        include /etc/nginx/snippets/security-cors.conf;
+        include /etc/nginx/snippets/proxy-headers.conf;
+
+        set $places_upstream "http://${GW_PLACES_UPSTREAM}";
+        proxy_pass $places_upstream;
+    }
+
+    # Admin API (strictly rate limited)
+    location /api/admin/ {
+        if ($request_method = OPTIONS) {
+            return 418;
+        }
+        limit_req zone=admin_limit burst=30 nodelay;
+        client_max_body_size 512k;
+
+        include /etc/nginx/snippets/security-cors.conf;
+        include /etc/nginx/snippets/proxy-headers.conf;
+
+        set $admin_upstream "http://iam-management-api${GW_SVC_SUFFIX}:8001";
+        rewrite ^/api/admin/(.*)$ /api/v1/$1 break;
+        proxy_pass $admin_upstream;
+    }
+
+    # Default deny unknown paths
+    location / {
+        default_type application/json;
+        include /etc/nginx/snippets/security-cors.conf;
+        return 404 '{"error":"not_found","message":"Route not found on API gateway","correlation_id":"$correlation_id"}';
+    }
+}

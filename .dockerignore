@@ -1,0 +1,14 @@
+**/.venv/
+**/node_modules/
+**/.next/
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+# Never ship env files (incl. apps/*/.env with client secrets) into images.
+**/.env
+**/.env.*
+!**/.env.example
+*.log
+*.db
+*.sqlite

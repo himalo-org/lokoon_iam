@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lokoon-auth-sdk"
+version = "0.1.0"
+description = "Enterprise IAM authentication, JWT/JWKS validation, FastAPI, M2M, and gRPC SDK for Lokoon services."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.111.0",
+    "grpcio>=1.62.0",
+    "httpx>=0.27.0",
+    "lokoon-iam-proto",
+    "pydantic>=2.7.0",
+    "pyjwt[crypto]>=2.8.0",
+]
+
+[tool.uv.sources]
+lokoon-iam-proto = { path = "../proto", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lokoon_auth"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

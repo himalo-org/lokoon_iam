@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lokoon-iam
+  labels:
+    app.kubernetes.io/part-of: lokoon-iam
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lokoon-data
+  labels:
+    app.kubernetes.io/part-of: lokoon-iam
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lokoon-monitoring
+  labels:
+    app.kubernetes.io/part-of: lokoon-iam

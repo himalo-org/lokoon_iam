@@ -1,0 +1,434 @@
+import { buildSessionFromTokens, decodeJwtPayload, isTokenExpired } from "./jwt.js";
+import {
+  generateCodeChallenge,
+  generateCodeVerifier,
+  generateRandomToken,
+} from "./pkce.js";
+import { MemoryAuthStorage } from "./storage.js";
+import {
+  AuthEvent,
+  AuthEventListener,
+  AuthSdkError,
+  AuthSession,
+  AuthStorage,
+  OidcConfig,
+  OidcEndpoints,
+  PkceState,
+  TokenResponsePayload,
+} from "./types.js";
+
+const DEFAULT_SCOPES = ["openid", "profile", "email"];
+const SESSION_KEY = "session";
+const PKCE_KEY = "pkce_state";
+
+export interface LoginUrlOptions {
+  scopes?: string[];
+  prompt?: "none" | "login" | "consent" | "select_account";
+  loginHint?: string;
+  acrValues?: string;
+  returnTo?: string;
+  extraParams?: Record<string, string>;
+}
+
+export interface LogoutUrlOptions {
+  postLogoutRedirectUri?: string;
+  state?: string;
+}
+
+export class LokoonAuthClient {
+  private readonly config: OidcConfig;
+  private readonly storage: AuthStorage;
+  private readonly fetchFn: typeof fetch;
+  private readonly refreshSkewSeconds: number;
+  private readonly listeners = new Set<AuthEventListener>();
+  private endpointsCache: OidcEndpoints | null = null;
+  private refreshInFlight: Promise<AuthSession> | null = null;
+
+  constructor(config: OidcConfig) {
+    if (!config.issuer || !config.clientId || !config.redirectUri) {
+      throw new AuthSdkError(
+        "invalid_config",
+        "OidcConfig requires issuer, clientId, and redirectUri"
+      );
+    }
+    this.config = config;
+    this.storage = config.storage ?? new MemoryAuthStorage();
+    this.fetchFn = config.fetchFn ?? globalThis.fetch.bind(globalThis);
+    this.refreshSkewSeconds = config.refreshSkewSeconds ?? 30;
+  }
+
+  subscribe(listener: AuthEventListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(event: AuthEvent): void {
+    for (const listener of this.listeners) {
+      listener(event);
+    }
+  }
+
+  async getEndpoints(): Promise<OidcEndpoints> {
+    if (this.endpointsCache) {
+      return this.endpointsCache;
+    }
+    const explicit = this.config.endpoints;
+    if (explicit?.authorizationEndpoint && explicit?.tokenEndpoint) {
+      this.endpointsCache = {
+        issuer: explicit.issuer ?? this.config.issuer,
+        authorizationEndpoint: explicit.authorizationEndpoint,
+        tokenEndpoint: explicit.tokenEndpoint,
+        endSessionEndpoint: explicit.endSessionEndpoint,
+        revocationEndpoint: explicit.revocationEndpoint,
+        userinfoEndpoint: explicit.userinfoEndpoint,
+        jwksUri: explicit.jwksUri,
+      };
+      return this.endpointsCache;
+    }
+
+    const issuerBase = this.config.issuer.replace(/\/+$/, "");
+    const discoveryUrl = `${issuerBase}/.well-known/openid-configuration`;
+    const res = await this.fetchFn(discoveryUrl, {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      throw new AuthSdkError(
+        "discovery_failed",
+        `OIDC discovery failed with status ${res.status}`,
+        res.status
+      );
+    }
+    const doc = (await res.json()) as Record<string, unknown>;
+    if (
+      typeof doc.authorization_endpoint !== "string" ||
+      typeof doc.token_endpoint !== "string"
+    ) {
+      throw new AuthSdkError(
+        "discovery_invalid",
+        "OIDC discovery document missing authorization_endpoint or token_endpoint"
+      );
+    }
+    this.endpointsCache = {
+      issuer: typeof doc.issuer === "string" ? doc.issuer : this.config.issuer,
+      authorizationEndpoint: doc.authorization_endpoint,
+      tokenEndpoint: doc.token_endpoint,
+      endSessionEndpoint:
+        explicit?.endSessionEndpoint ??
+        (typeof doc.end_session_endpoint === "string" ? doc.end_session_endpoint : undefined),
+      revocationEndpoint:
+        explicit?.revocationEndpoint ??
+        (typeof doc.revocation_endpoint === "string" ? doc.revocation_endpoint : undefined),
+      userinfoEndpoint:
+        explicit?.userinfoEndpoint ??
+        (typeof doc.userinfo_endpoint === "string" ? doc.userinfo_endpoint : undefined),
+      jwksUri:
+        explicit?.jwksUri ??
+        (typeof doc.jwks_uri === "string" ? doc.jwks_uri : undefined),
+    };
+    return this.endpointsCache;
+  }
+
+  async buildLoginUrl(options?: LoginUrlOptions): Promise<{ url: string; state: string }> {
+    const endpoints = await this.getEndpoints();
+    const codeVerifier = generateCodeVerifier();
+    const codeChallenge = await generateCodeChallenge(codeVerifier);
+    const state = generateRandomToken(24);
+    const nonce = generateRandomToken(24);
+
+    const pkceState: PkceState = {
+      state,
+      nonce,
+      codeVerifier,
+      redirectUri: this.config.redirectUri,
+      returnTo: options?.returnTo,
+      createdAt: Date.now(),
+    };
+    this.storage.setItem(PKCE_KEY, JSON.stringify(pkceState));
+
+    const scopes = options?.scopes ?? this.config.scopes ?? DEFAULT_SCOPES;
+    const url = new URL(endpoints.authorizationEndpoint);
+    url.searchParams.set("response_type", "code");
+    url.searchParams.set("client_id", this.config.clientId);
+    url.searchParams.set("redirect_uri", this.config.redirectUri);
+    url.searchParams.set("scope", scopes.join(" "));
+    url.searchParams.set("state", state);
+    url.searchParams.set("nonce", nonce);
+    url.searchParams.set("code_challenge", codeChallenge);
+    url.searchParams.set("code_challenge_method", "S256");
+    if (this.config.audience) {
+      url.searchParams.set("audience", this.config.audience);
+    }
+    if (options?.prompt) url.searchParams.set("prompt", options.prompt);
+    if (options?.loginHint) url.searchParams.set("login_hint", options.loginHint);
+    if (options?.acrValues) url.searchParams.set("acr_values", options.acrValues);
+    if (options?.extraParams) {
+      for (const [k, v] of Object.entries(options.extraParams)) {
+        url.searchParams.set(k, v);
+      }
+    }
+    return { url: url.toString(), state };
+  }
+
+  async handleCallback(callbackUrl: string | URL): Promise<{ session: AuthSession; returnTo?: string }> {
+    const parsed = typeof callbackUrl === "string" ? new URL(callbackUrl) : callbackUrl;
+    const error = parsed.searchParams.get("error");
+    if (error) {
+      const desc = parsed.searchParams.get("error_description") ?? error;
+      throw new AuthSdkError("oidc_callback_error", desc);
+    }
+
+    const code = parsed.searchParams.get("code");
+    const state = parsed.searchParams.get("state");
+    if (!code || !state) {
+      throw new AuthSdkError("invalid_callback", "Callback URL missing code or state parameter");
+    }
+
+    const rawPkce = this.storage.getItem(PKCE_KEY);
+    this.storage.removeItem(PKCE_KEY);
+    if (!rawPkce) {
+      throw new AuthSdkError("missing_pkce_state", "PKCE transaction state not found");
+    }
+    const pkce = JSON.parse(rawPkce) as PkceState;
+    if (pkce.state !== state) {
+      throw new AuthSdkError("state_mismatch", "OIDC state mismatch (possible CSRF)");
+    }
+
+    const endpoints = await this.getEndpoints();
+    const form = new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: this.config.clientId,
+      code,
+      redirect_uri: pkce.redirectUri,
+      code_verifier: pkce.codeVerifier,
+    });
+
+    const res = await this.fetchFn(endpoints.tokenEndpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: form.toString(),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new AuthSdkError(
+        "token_exchange_failed",
+        `Authorization code exchange failed (${res.status}): ${errText}`,
+        res.status
+      );
+    }
+    const tokens = (await res.json()) as TokenResponsePayload;
+    if (!tokens.access_token) {
+      throw new AuthSdkError("invalid_token_response", "Token response missing access_token");
+    }
+
+    if (tokens.id_token) {
+      const idClaims = decodeJwtPayload(tokens.id_token);
+      if (idClaims.nonce !== pkce.nonce) {
+        throw new AuthSdkError("nonce_mismatch", "ID token nonce is missing or does not match transaction");
+      }
+      if (idClaims.iss !== endpoints.issuer) {
+        throw new AuthSdkError("issuer_mismatch", "ID token issuer mismatch");
+      }
+    }
+
+    const session = buildSessionFromTokens(tokens);
+    this.saveSession(session);
+    return { session, returnTo: pkce.returnTo };
+  }
+
+  getSession(): AuthSession | null {
+    const raw = this.storage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as AuthSession;
+    } catch {
+      this.storage.removeItem(SESSION_KEY);
+      return null;
+    }
+  }
+
+  saveSession(session: AuthSession): void {
+    this.storage.setItem(SESSION_KEY, JSON.stringify(session));
+    this.emit({ type: "session_updated", session });
+  }
+
+  clearSession(): void {
+    this.storage.removeItem(SESSION_KEY);
+    this.storage.removeItem(PKCE_KEY);
+  }
+
+  isAuthenticated(nowMs = Date.now()): boolean {
+    const session = this.getSession();
+    if (!session) return false;
+    return !isTokenExpired(session.expiresAt, this.refreshSkewSeconds, nowMs);
+  }
+
+  async getValidAccessToken(): Promise<string> {
+    const session = this.getSession();
+    if (!session) {
+      throw new AuthSdkError("unauthenticated", "No active authentication session");
+    }
+    if (!isTokenExpired(session.expiresAt, this.refreshSkewSeconds)) {
+      return session.accessToken;
+    }
+    const refreshed = await this.silentRefresh();
+    return refreshed.accessToken;
+  }
+
+  /** Single-flight silent refresh using refresh_token rotation. */
+  async silentRefresh(): Promise<AuthSession> {
+    if (this.refreshInFlight) {
+      return this.refreshInFlight;
+    }
+    this.refreshInFlight = this.performRefresh().finally(() => {
+      this.refreshInFlight = null;
+    });
+    return this.refreshInFlight;
+  }
+
+  private async performRefresh(): Promise<AuthSession> {
+    const session = this.getSession();
+    if (!session?.refreshToken) {
+      this.clearSession();
+      const err = new AuthSdkError("refresh_unavailable", "No refresh token available");
+      this.emit({ type: "session_expired", session: null, error: err });
+      throw err;
+    }
+    if (session.refreshExpiresAt && Date.now() >= session.refreshExpiresAt) {
+      this.clearSession();
+      const err = new AuthSdkError("refresh_expired", "Refresh token has expired");
+      this.emit({ type: "session_expired", session: null, error: err });
+      throw err;
+    }
+
+    const endpoints = await this.getEndpoints();
+    const form = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: this.config.clientId,
+      refresh_token: session.refreshToken,
+    });
+
+    const res = await this.fetchFn(endpoints.tokenEndpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: form.toString(),
+    });
+    if (!res.ok) {
+      this.clearSession();
+      const err = new AuthSdkError(
+        "refresh_failed",
+        `Silent refresh failed with status ${res.status}`,
+        res.status
+      );
+      this.emit({ type: "refresh_failed", session: null, error: err });
+      throw err;
+    }
+
+    const payload = (await res.json()) as TokenResponsePayload;
+    const updated = buildSessionFromTokens({
+      ...payload,
+      refresh_token: payload.refresh_token ?? session.refreshToken,
+      id_token: payload.id_token ?? session.idToken,
+    });
+    this.saveSession(updated);
+    return updated;
+  }
+
+  async buildLogoutUrl(options?: LogoutUrlOptions): Promise<string> {
+    const endpoints = await this.getEndpoints();
+    const session = this.getSession();
+    const endSession = endpoints.endSessionEndpoint ?? `${this.config.issuer.replace(/\/+$/, "")}/protocol/openid-connect/logout`;
+    const url = new URL(endSession);
+    url.searchParams.set("client_id", this.config.clientId);
+    if (session?.idToken) {
+      url.searchParams.set("id_token_hint", session.idToken);
+    }
+    const postLogout = options?.postLogoutRedirectUri ?? this.config.postLogoutRedirectUri;
+    if (postLogout) {
+      url.searchParams.set("post_logout_redirect_uri", postLogout);
+    }
+    if (options?.state) {
+      url.searchParams.set("state", options.state);
+    }
+    return url.toString();
+  }
+
+  async logout(options?: LogoutUrlOptions): Promise<string> {
+    const session = this.getSession();
+    const logoutUrl = await this.buildLogoutUrl(options);
+    const endpoints = await this.getEndpoints();
+
+    if (session?.refreshToken && endpoints.revocationEndpoint) {
+      try {
+        const form = new URLSearchParams({
+          client_id: this.config.clientId,
+          token: session.refreshToken,
+          token_type_hint: "refresh_token",
+        });
+        await this.fetchFn(endpoints.revocationEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        });
+      } catch {
+        // Best-effort revocation; local session is always cleared
+      }
+    }
+
+    this.clearSession();
+    this.emit({ type: "logged_out", session: null });
+    return logoutUrl;
+  }
+}
+
+export interface CreateRealmConfigOptions {
+  baseUrl: string;
+  realm: string;
+  clientId: string;
+  redirectUri: string;
+  postLogoutRedirectUri?: string;
+  scopes?: string[];
+  audience?: string;
+  storage?: AuthStorage;
+  fetchFn?: typeof fetch;
+}
+
+/**
+ * Create an OidcConfig bound to a specific Keycloak realm ('lokoon' for shared SSO,
+ * or an app-dedicated realm for isolated credentials and sessions).
+ */
+export function createKeycloakRealmConfig(options: CreateRealmConfigOptions): OidcConfig {
+  const base = options.baseUrl.replace(/\/+$/, "");
+  const cleanRealm = options.realm.replace(/^\/+|\/+$/g, "");
+  if (!base || !cleanRealm) {
+    throw new AuthSdkError("invalid_config", "baseUrl and realm must be non-empty");
+  }
+  const issuer = `${base}/realms/${cleanRealm}`;
+  const oidcBase = `${issuer}/protocol/openid-connect`;
+  return {
+    issuer,
+    clientId: options.clientId,
+    redirectUri: options.redirectUri,
+    postLogoutRedirectUri: options.postLogoutRedirectUri,
+    scopes: options.scopes,
+    audience: options.audience,
+    storage: options.storage,
+    fetchFn: options.fetchFn,
+    endpoints: {
+      issuer,
+      authorizationEndpoint: `${oidcBase}/auth`,
+      tokenEndpoint: `${oidcBase}/token`,
+      endSessionEndpoint: `${oidcBase}/logout`,
+      revocationEndpoint: `${oidcBase}/revoke`,
+      userinfoEndpoint: `${oidcBase}/userinfo`,
+      jwksUri: `${oidcBase}/certs`,
+    },
+  };
+}

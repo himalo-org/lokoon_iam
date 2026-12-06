@@ -1,0 +1,427 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { adminFetch } from "@/lib/api-client";
+
+type AuthMode = "shared_sso" | "isolated_realm" | "external_independent";
+
+interface AppRow {
+  id: string;
+  client_id: string;
+  name: string;
+  client_type?: string;
+  auth_mode?: AuthMode;
+  keycloak_realm?: string | null;
+  enabled?: boolean;
+}
+
+interface OidcConfigInfo {
+  application_id: string;
+  client_id: string;
+  auth_mode: AuthMode;
+  sso_enabled: boolean;
+  keycloak_realm: string | null;
+  issuer_url: string | null;
+  jwks_url: string | null;
+  discovery_url: string | null;
+  notes: string;
+}
+
+interface ServiceAccountRow {
+  id: string;
+  name: string;
+  client_id: string;
+  status?: string;
+}
+
+export default function ApplicationsPage() {
+  const queryClient = useQueryClient();
+  const [clientId, setClientId] = useState("");
+  const [appName, setAppName] = useState("");
+  const [clientType, setClientType] = useState<"public" | "confidential">("confidential");
+  const [authMode, setAuthMode] = useState<AuthMode>("shared_sso");
+  const [keycloakRealm, setKeycloakRealm] = useState("");
+  const [redirectUri, setRedirectUri] = useState("");
+
+  const [saAppId, setSaAppId] = useState("");
+  const [saClientId, setSaClientId] = useState("");
+  const [saName, setSaName] = useState("");
+
+  const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
+  const [selectedOidcConfig, setSelectedOidcConfig] = useState<OidcConfigInfo | null>(null);
+  const [confirmRotateAppId, setConfirmRotateAppId] = useState<string | null>(null);
+  const [confirmRevokeSaId, setConfirmRevokeSaId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const appsQuery = useQuery({
+    queryKey: ["admin", "applications"],
+    queryFn: () => adminFetch<AppRow[]>("/iam/applications"),
+  });
+
+  const saQuery = useQuery({
+    queryKey: ["admin", "service-accounts"],
+    queryFn: () => adminFetch<ServiceAccountRow[]>("/iam/service-accounts"),
+  });
+
+  const createAppMutation = useMutation({
+    mutationFn: () =>
+      adminFetch<AppRow & { client_secret?: string }>("/iam/applications", {
+        method: "POST",
+        body: JSON.stringify({
+          client_id: clientId,
+          name: appName,
+          client_type: clientType,
+          auth_mode: authMode,
+          ...(authMode === "isolated_realm" && keycloakRealm.trim()
+            ? { keycloak_realm: keycloakRealm.trim() }
+            : {}),
+          allowed_redirect_uris: redirectUri ? [redirectUri] : [],
+        }),
+      }),
+    onSuccess: (res) => {
+      setClientId("");
+      setAppName("");
+      setKeycloakRealm("");
+      setRedirectUri("");
+      setError(null);
+      if (res.client_secret) {
+        setRotatedSecret(res.client_secret);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["admin", "applications"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : "Failed to register app"),
+  });
+
+  const inspectOidcMutation = useMutation({
+    mutationFn: (appId: string) =>
+      adminFetch<OidcConfigInfo>(`/iam/applications/${encodeURIComponent(appId)}/oidc-config`),
+    onSuccess: (res) => {
+      setError(null);
+      setSelectedOidcConfig(res);
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : "Failed to load OIDC config"),
+  });
+
+  const createSaMutation = useMutation({
+    mutationFn: () =>
+      adminFetch<ServiceAccountRow & { client_secret?: string }>("/iam/service-accounts", {
+        method: "POST",
+        body: JSON.stringify({
+          application_id: saAppId,
+          client_id: saClientId,
+          name: saName,
+          allowed_scopes: ["users:read"],
+        }),
+      }),
+    onSuccess: (res) => {
+      setSaClientId("");
+      setSaName("");
+      setError(null);
+      if (res.client_secret) {
+        setRotatedSecret(res.client_secret);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["admin", "service-accounts"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : "Failed to create service account"),
+  });
+
+  const rotateMutation = useMutation({
+    mutationFn: (appId: string) =>
+      adminFetch<{ client_secret?: string }>(
+        `/iam/applications/${encodeURIComponent(appId)}/rotate-secret`,
+        { method: "POST" }
+      ),
+    onSuccess: (res) => {
+      setError(null);
+      setRotatedSecret(res.client_secret ?? "Secret rotated");
+      void queryClient.invalidateQueries({ queryKey: ["admin", "applications"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : "Failed to rotate secret"),
+  });
+
+  const revokeSaMutation = useMutation({
+    mutationFn: (saId: string) =>
+      adminFetch(`/iam/service-accounts/${encodeURIComponent(saId)}/revoke`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "revoked_via_admin_console" }),
+      }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["admin", "service-accounts"] }),
+    onError: (err) => setError(err instanceof Error ? err.message : "Failed to revoke service account"),
+  });
+
+  const apps = appsQuery.data ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+        <h1 className="text-lg font-semibold text-slate-900">
+          OAuth Clients &amp; Service Accounts
+        </h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Onboard Lokoon apps with Shared SSO (centralized <code>lokoon</code> realm), Isolated Auth
+          (dedicated realm &amp; separate credentials), or External/Independent mode.
+        </p>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createAppMutation.mutate();
+          }}
+          className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-6"
+        >
+          <input
+            required
+            placeholder="Client ID (e.g. partner-web)"
+            value={clientId}
+            onChange={(e) => setClientId(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono"
+          />
+          <input
+            required
+            placeholder="Application Name"
+            value={appName}
+            onChange={(e) => setAppName(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          />
+          <select
+            value={clientType}
+            onChange={(e) => setClientType(e.target.value as "public" | "confidential")}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <option value="confidential">confidential</option>
+            <option value="public">public</option>
+          </select>
+          <select
+            aria-label="Authentication Isolation Mode"
+            value={authMode}
+            onChange={(e) => setAuthMode(e.target.value as AuthMode)}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <option value="shared_sso">Shared SSO (lokoon)</option>
+            <option value="isolated_realm">Isolated Realm (separate logins)</option>
+            <option value="external_independent">External Independent (no SSO)</option>
+          </select>
+          {authMode === "isolated_realm" ? (
+            <input
+              placeholder="Realm slug (auto if blank)"
+              value={keycloakRealm}
+              onChange={(e) => setKeycloakRealm(e.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono"
+            />
+          ) : (
+            <input
+              placeholder="Redirect URI (optional)"
+              value={redirectUri}
+              onChange={(e) => setRedirectUri(e.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+            />
+          )}
+          <button
+            type="submit"
+            disabled={createAppMutation.isPending}
+            className="rounded-lg bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
+          >
+            Register Client
+          </button>
+        </form>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createSaMutation.mutate();
+          }}
+          className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4"
+        >
+          <select
+            required
+            value={saAppId}
+            onChange={(e) => setSaAppId(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <option value="">Parent Application...</option>
+            {apps.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.client_id}
+              </option>
+            ))}
+          </select>
+          <input
+            required
+            placeholder="SA Client ID"
+            value={saClientId}
+            onChange={(e) => setSaClientId(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono"
+          />
+          <input
+            required
+            placeholder="Service Account Name"
+            value={saName}
+            onChange={(e) => setSaName(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          />
+          <button
+            type="submit"
+            disabled={createSaMutation.isPending}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Create Service Account
+          </button>
+        </form>
+      </div>
+
+      {rotatedSecret && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <strong>Client Secret (shown once):</strong>{" "}
+          <code className="font-mono">{rotatedSecret}</code>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          {error}
+        </div>
+      )}
+
+      {selectedOidcConfig && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-950">
+          <div className="flex items-center justify-between">
+            <strong className="font-semibold">
+              OIDC Integration Config — {selectedOidcConfig.client_id} ({selectedOidcConfig.auth_mode})
+            </strong>
+            <button
+              type="button"
+              onClick={() => setSelectedOidcConfig(null)}
+              className="rounded border border-indigo-300 px-2 py-0.5 text-xs hover:bg-indigo-100"
+            >
+              Close
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-indigo-800">{selectedOidcConfig.notes}</p>
+          {selectedOidcConfig.issuer_url && (
+            <div className="mt-2 space-y-1 font-mono text-xs">
+              <div>Realm: {selectedOidcConfig.keycloak_realm} (SSO: {String(selectedOidcConfig.sso_enabled)})</div>
+              <div>Issuer: {selectedOidcConfig.issuer_url}</div>
+              <div>JWKS: {selectedOidcConfig.jwks_url}</div>
+              <div>Discovery: {selectedOidcConfig.discovery_url}</div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-900">
+          Registered Applications ({apps.length})
+        </div>
+        <table className="min-w-full divide-y divide-slate-200 text-sm">
+          <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
+            <tr>
+              <th className="px-4 py-3">Client ID</th>
+              <th className="px-4 py-3">Name</th>
+              <th className="px-4 py-3">Type</th>
+              <th className="px-4 py-3">Auth Mode</th>
+              <th className="px-4 py-3">Realm</th>
+              <th className="px-4 py-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {apps.map((app) => (
+              <tr key={app.id}>
+                <td className="px-4 py-3 font-mono text-xs text-slate-900">{app.client_id}</td>
+                <td className="px-4 py-3 text-slate-700">{app.name}</td>
+                <td className="px-4 py-3 text-slate-600">{app.client_type ?? "oidc"}</td>
+                <td className="px-4 py-3">
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                    {app.auth_mode ?? "shared_sso"}
+                  </span>
+                </td>
+                <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                  {app.keycloak_realm ?? "none"}
+                </td>
+                <td className="px-4 py-3 text-right space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => inspectOidcMutation.mutate(app.id)}
+                    className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    OIDC Config
+                  </button>
+                  {app.client_type === "confidential" && app.auth_mode !== "external_independent" && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRotateAppId(app.id)}
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Rotate Secret
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-900">
+          Service Accounts ({saQuery.data?.length ?? 0})
+        </div>
+        <table className="min-w-full divide-y divide-slate-200 text-sm">
+          <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
+            <tr>
+              <th className="px-4 py-3">Name</th>
+              <th className="px-4 py-3">Client ID</th>
+              <th className="px-4 py-3">Status</th>
+              <th className="px-4 py-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {(saQuery.data ?? []).map((sa) => (
+              <tr key={sa.id}>
+                <td className="px-4 py-3 font-medium text-slate-900">{sa.name}</td>
+                <td className="px-4 py-3 font-mono text-xs text-slate-600">{sa.client_id}</td>
+                <td className="px-4 py-3 text-slate-600">{sa.status ?? "active"}</td>
+                <td className="px-4 py-3 text-right">
+                  {sa.status !== "revoked" && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevokeSaId(sa.id)}
+                      className="rounded border border-rose-300 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      <ConfirmDialog
+        open={Boolean(confirmRotateAppId)}
+        title="Rotate OAuth Client Secret"
+        description="Rotating the confidential client secret invalidates the previous secret immediately."
+        confirmLabel="Rotate Secret"
+        onCancel={() => setConfirmRotateAppId(null)}
+        onConfirm={() => {
+          if (confirmRotateAppId) rotateMutation.mutate(confirmRotateAppId);
+          setConfirmRotateAppId(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmRevokeSaId)}
+        title="Revoke Service Account"
+        description="Revoking this service account blocks future M2M token issuance."
+        confirmLabel="Revoke Service Account"
+        onCancel={() => setConfirmRevokeSaId(null)}
+        onConfirm={() => {
+          if (confirmRevokeSaId) revokeSaMutation.mutate(confirmRevokeSaId);
+          setConfirmRevokeSaId(null);
+        }}
+      />
+    </div>
+  );
+}

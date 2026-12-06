@@ -1,0 +1,52 @@
+[project]
+name = "lokoon-iam-integrations"
+version = "0.1.0"
+description = "Account migration, service integrations, E2E tests, and benchmarks for Lokoon IAM."
+requires-python = ">=3.11"
+dependencies = [
+    "aio-pika>=9.4.0",
+    "argon2-cffi>=23.1.0",
+    "asyncpg>=0.29.0",
+    "cryptography>=42.0.0",
+    "fastapi>=0.111.0",
+    "grpcio>=1.62.0",
+    "grpcio-health-checking>=1.62.0",
+    "httpx>=0.27.0",
+    "lokoon-auth-sdk",
+    "lokoon-event-contracts",
+    "lokoon-iam-proto",
+    "prometheus-client>=0.20.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "pyjwt[crypto]>=2.8.0",
+    "redis>=5.0.0",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "uvicorn[standard]>=0.30.0",
+]
+
+[tool.uv.sources]
+lokoon-auth-sdk = { path = "packages/python-auth-sdk", editable = true }
+lokoon-event-contracts = { path = "packages/event-contracts", editable = true }
+lokoon-iam-proto = { path = "packages/proto", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.6.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "integrations/places-adapter", "integrations/events-adapter"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["*_pb2.py", "*_pb2.pyi", "*_pb2_grpc.py"]
+
+[tool.ruff.lint]
+# FastAPI's Depends()/Query() in defaults is the framework's idiom, not a bug.
+extend-ignore = ["B008"]

@@ -1,0 +1,56 @@
+groups:
+  - name: lokoon-iam-availability
+    rules:
+      - alert: KeycloakDown
+        expr: up{job="keycloak"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: keycloak
+        annotations:
+          summary: "Keycloak identity provider is down"
+          description: "Keycloak target {{ $labels.instance }} has been unreachable for 1 minute."
+
+      - alert: RabbitMQDown
+        expr: up{job="rabbitmq"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: rabbitmq
+        annotations:
+          summary: "RabbitMQ event broker is down"
+          description: "RabbitMQ target {{ $labels.instance }} has been unreachable for 1 minute."
+
+  - name: lokoon-iam-security
+    rules:
+      - alert: HighAuthFailureRate
+        expr: sum(rate(keycloak_login_attempts{error!=""}[5m])) > 10
+        for: 2m
+        labels:
+          severity: warning
+          service: keycloak
+        annotations:
+          summary: "Elevated Keycloak authentication failure rate"
+          description: "Failed login rate exceeded 10/sec over the last 5 minutes."
+
+      - alert: IamService5xxErrors
+        expr: sum(rate(http_requests_total{job=~"iam-service|user-service|audit-service",status=~"5.."}[5m])) > 1
+        for: 2m
+        labels:
+          severity: critical
+          service: iam
+        annotations:
+          summary: "High 5xx error rate in IAM backend services"
+          description: "5xx error rate exceeded 1 req/sec over 5 minutes."
+
+  - name: lokoon-iam-messaging
+    rules:
+      - alert: RabbitMQDeadLetterQueueNonEmpty
+        expr: rabbitmq_queue_messages_ready{queue=~".*\\.dlq$"} > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: rabbitmq
+        annotations:
+          summary: "Messages accumulated in IAM dead-letter queue"
+          description: "Queue {{ $labels.queue }} has {{ $value }} dead-lettered messages."

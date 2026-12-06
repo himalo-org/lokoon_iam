@@ -1,0 +1,865 @@
+# Application workloads. Secrets come from <name>-secrets (see secrets-templates.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iam-management-api
+  namespace: lokoon-iam
+  labels: &id001
+    app.kubernetes.io/name: iam-management-api
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iam-management-api
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: iam-management-api
+      containers:
+      - name: iam-management-api
+        image: ghcr.io/lokoon/iam-management-api
+        ports:
+        - containerPort: 8001
+          name: http
+        envFrom: &id002
+        - configMapRef:
+            name: lokoon-iam-config
+        - secretRef:
+            name: iam-management-api-secrets
+        env: &id003
+        - name: KC_PUBLIC_URL
+          value: https://$(AUTH_HOST)
+        - name: KC_INTERNAL_URL
+          value: http://keycloak:8080
+        - name: KC_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+        - name: KC_JWKS_URL
+          value: http://keycloak:8080/realms/$(KC_REALM)/protocol/openid-connect/certs
+        - name: RABBITMQ_ENABLED
+          value: 'true'
+        - name: CORS_ALLOWED_ORIGINS
+          value: https://$(ACCOUNT_HOST),https://$(ADMIN_HOST)
+        - name: OTEL_ENABLED
+          value: 'false'
+        securityContext: &id004
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 768Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 20
+          periodSeconds: 15
+          timeoutSeconds: 5
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      initContainers:
+      - name: migrate
+        image: ghcr.io/lokoon/iam-management-api
+        command:
+        - .venv/bin/alembic
+        - upgrade
+        - head
+        envFrom: *id002
+        env: *id003
+        securityContext: *id004
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: iam-management-api
+  namespace: lokoon-iam
+  labels:
+    app.kubernetes.io/name: iam-management-api
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  selector:
+    app.kubernetes.io/name: iam-management-api
+  ports:
+  - name: http
+    port: 8001
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user-service
+  namespace: lokoon-iam
+  labels: &id001
+    app.kubernetes.io/name: user-service
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: user-service
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: user-service
+      containers:
+      - name: user-service
+        image: ghcr.io/lokoon/user-service
+        ports:
+        - containerPort: 8002
+          name: http
+        - containerPort: 50052
+          name: grpc
+        envFrom: &id002
+        - configMapRef:
+            name: lokoon-iam-config
+        - secretRef:
+            name: user-service-secrets
+        env: &id003
+        - name: POSTGRES_HOST
+          value: postgres.lokoon-data.svc.cluster.local
+        - name: POSTGRES_HOST_PORT
+          value: '5432'
+        - name: USER_DB_NAME
+          value: lokoon_user_service
+        - name: USER_DB_USER
+          value: lokoon_user_service_user
+        - name: RABBITMQ_HOST
+          value: rabbitmq.lokoon-data.svc.cluster.local
+        - name: RABBITMQ_AMQP_HOST_PORT
+          value: '5672'
+        - name: RABBITMQ_VHOST
+          value: /lokoon
+        - name: KC_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+        - name: KC_JWKS_URL
+          value: http://keycloak:8080/realms/$(KC_REALM)/protocol/openid-connect/certs
+        - name: OTEL_ENABLED
+          value: 'false'
+        securityContext: &id004
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 768Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 20
+          periodSeconds: 15
+          timeoutSeconds: 5
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      initContainers:
+      - name: migrate
+        image: ghcr.io/lokoon/user-service
+        command:
+        - .venv/bin/alembic
+        - upgrade
+        - head
+        envFrom: *id002
+        env: *id003
+        securityContext: *id004
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: user-service
+  namespace: lokoon-iam
+  labels:
+    app.kubernetes.io/name: user-service
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  selector:
+    app.kubernetes.io/name: user-service
+  ports:
+  - name: http
+    port: 8002
+    targetPort: http
+  - name: grpc
+    port: 50052
+    targetPort: grpc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service
+  namespace: lokoon-iam
+  labels: &id001
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notification-service
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: notification-service
+      containers:
+      - name: notification-service
+        image: ghcr.io/lokoon/notification-service
+        ports:
+        - containerPort: 8003
+          name: http
+        envFrom: &id002
+        - configMapRef:
+            name: lokoon-iam-config
+        - secretRef:
+            name: notification-service-secrets
+        env: &id003
+        - name: AUTH_ISSUER
+          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+        - name: AUTH_JWKS_URL
+          value: http://keycloak:8080/realms/$(KC_REALM)/protocol/openid-connect/certs
+        - name: SMTP_START_TLS
+          value: 'true'
+        - name: OTEL_ENABLED
+          value: 'false'
+        securityContext: &id004
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 768Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 20
+          periodSeconds: 15
+          timeoutSeconds: 5
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      initContainers:
+      - name: migrate
+        image: ghcr.io/lokoon/notification-service
+        command:
+        - .venv/bin/alembic
+        - upgrade
+        - head
+        envFrom: *id002
+        env: *id003
+        securityContext: *id004
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-service
+  namespace: lokoon-iam
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  selector:
+    app.kubernetes.io/name: notification-service
+  ports:
+  - name: http
+    port: 8003
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: audit-service
+  namespace: lokoon-iam
+  labels: &id001
+    app.kubernetes.io/name: audit-service
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: audit-service
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: audit-service
+      containers:
+      - name: audit-service
+        image: ghcr.io/lokoon/audit-service
+        ports:
+        - containerPort: 8004
+          name: http
+        envFrom: &id002
+        - configMapRef:
+            name: lokoon-iam-config
+        - secretRef:
+            name: audit-service-secrets
+        env: &id003
+        - name: AUTH_ISSUER
+          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+        - name: AUTH_JWKS_URL
+          value: http://keycloak:8080/realms/$(KC_REALM)/protocol/openid-connect/certs
+        - name: OTEL_ENABLED
+          value: 'false'
+        securityContext: &id004
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 768Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 20
+          periodSeconds: 15
+          timeoutSeconds: 5
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      initContainers:
+      - name: migrate
+        image: ghcr.io/lokoon/audit-service
+        command:
+        - .venv/bin/alembic
+        - upgrade
+        - head
+        envFrom: *id002
+        env: *id003
+        securityContext: *id004
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: audit-service
+  namespace: lokoon-iam
+  labels:
+    app.kubernetes.io/name: audit-service
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  selector:
+    app.kubernetes.io/name: audit-service
+  ports:
+  - name: http
+    port: 8004
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: account-portal
+  namespace: lokoon-iam
+  labels: &id001
+    app.kubernetes.io/name: account-portal
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: account-portal
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: account-portal
+      containers:
+      - name: account-portal
+        image: ghcr.io/lokoon/account-portal
+        ports:
+        - containerPort: 3101
+          name: http
+        envFrom:
+        - configMapRef:
+            name: lokoon-iam-config
+        env:
+        - name: USER_SERVICE_URL
+          value: http://user-service:8002
+        - name: NOTIFICATION_SERVICE_URL
+          value: http://notification-service:8003
+        - name: IAM_MANAGEMENT_API_URL
+          value: http://iam-management-api:8001
+        - name: AUDIT_SERVICE_URL
+          value: http://audit-service:8004
+        - name: KEYCLOAK_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 768Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: next-cache
+          mountPath: /app/.next/cache
+        readinessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          timeoutSeconds: 5
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: next-cache
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: account-portal
+  namespace: lokoon-iam
+  labels:
+    app.kubernetes.io/name: account-portal
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  selector:
+    app.kubernetes.io/name: account-portal
+  ports:
+  - name: http
+    port: 3101
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin-console
+  namespace: lokoon-iam
+  labels: &id001
+    app.kubernetes.io/name: admin-console
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: admin-console
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: admin-console
+      containers:
+      - name: admin-console
+        image: ghcr.io/lokoon/admin-console
+        ports:
+        - containerPort: 3102
+          name: http
+        envFrom:
+        - configMapRef:
+            name: lokoon-iam-config
+        - secretRef:
+            name: admin-console-secrets
+        env:
+        - name: KC_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+        - name: KC_INTERNAL_URL
+          value: http://keycloak:8080
+        - name: KC_CLIENT_ID
+          value: lokoon-admin-web
+        - name: IAM_API_URL
+          value: http://iam-management-api:8001
+        - name: USER_SERVICE_URL
+          value: http://user-service:8002
+        - name: NOTIFICATION_SERVICE_URL
+          value: http://notification-service:8003
+        - name: AUDIT_SERVICE_URL
+          value: http://audit-service:8004
+        - name: GATEWAY_URL
+          value: http://nginx-gateway
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 768Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: next-cache
+          mountPath: /app/.next/cache
+        readinessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          timeoutSeconds: 5
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: next-cache
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: admin-console
+  namespace: lokoon-iam
+  labels:
+    app.kubernetes.io/name: admin-console
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  selector:
+    app.kubernetes.io/name: admin-console
+  ports:
+  - name: http
+    port: 3102
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-gateway
+  namespace: lokoon-iam
+  labels: &id001
+    app.kubernetes.io/name: nginx-gateway
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nginx-gateway
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      automountServiceAccountToken: false
+      containers:
+      - name: nginx
+        image: nginxinc/nginx-unprivileged:stable-alpine
+        ports:
+        - containerPort: 8080
+          name: http
+        envFrom:
+        - configMapRef:
+            name: lokoon-iam-config
+        env:
+        - name: NGINX_ENVSUBST_FILTER
+          value: ^GW_
+        - name: GW_RESOLVER
+          value: kube-dns.kube-system.svc.cluster.local
+        - name: GW_SVC_SUFFIX
+          value: .lokoon-iam.svc.cluster.local
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 3
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        volumeMounts:
+        - name: cfg
+          mountPath: /etc/nginx/nginx.conf
+          subPath: nginx.conf
+          readOnly: true
+        - name: cfg
+          mountPath: /etc/nginx/templates/gateway.conf.template
+          subPath: gateway.conf.template
+          readOnly: true
+        - name: snippets
+          mountPath: /etc/nginx/snippets
+          readOnly: true
+        - name: confd
+          mountPath: /etc/nginx/conf.d
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: cfg
+        configMap:
+          name: nginx-gateway-config
+      - name: snippets
+        configMap:
+          name: nginx-gateway-config
+          items:
+          - key: proxy-headers.conf
+            path: proxy-headers.conf
+          - key: security-cors.conf
+            path: security-cors.conf
+      - name: confd
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-gateway
+  namespace: lokoon-iam
+  labels:
+    app.kubernetes.io/name: nginx-gateway
+    app.kubernetes.io/part-of: lokoon-iam
+spec:
+  selector:
+    app.kubernetes.io/name: nginx-gateway
+  ports:
+  - name: http
+    port: 80
+    targetPort: http

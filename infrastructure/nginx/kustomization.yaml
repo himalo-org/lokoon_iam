@@ -1,0 +1,11 @@
+# Gateway config for Kubernetes, generated from the same files Docker Compose mounts.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: lokoon-iam
+configMapGenerator:
+  - name: nginx-gateway-config
+    files:
+      - nginx.conf
+      - gateway.conf.template=templates/gateway.conf.template
+      - proxy-headers.conf=snippets/proxy-headers.conf
+      - security-cors.conf=snippets/security-cors.conf

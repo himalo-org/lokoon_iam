@@ -1,0 +1,465 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: lokoon-iam-postgres
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-dev_postgres_superuser_change_me}
+      KC_DB_NAME: ${KC_DB_NAME:-keycloak}
+      KC_DB_USER: ${KC_DB_USER:-keycloak_user}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:-dev_kc_db_pass_change_me}
+      IAM_DB_NAME: ${IAM_DB_NAME:-lokoon_iam}
+      IAM_DB_USER: ${IAM_DB_USER:-lokoon_iam_user}
+      IAM_DB_PASSWORD: ${IAM_DB_PASSWORD:-dev_iam_db_pass_change_me}
+      USER_DB_NAME: ${USER_DB_NAME:-lokoon_user_service}
+      USER_DB_USER: ${USER_DB_USER:-lokoon_user_service_user}
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD:-dev_user_db_pass_change_me}
+      AUDIT_DB_NAME: ${AUDIT_DB_NAME:-lokoon_audit}
+      AUDIT_DB_USER: ${AUDIT_DB_USER:-lokoon_audit_user}
+      AUDIT_DB_PASSWORD: ${AUDIT_DB_PASSWORD:-dev_audit_db_pass_change_me}
+      NOTIF_DB_NAME: ${NOTIF_DB_NAME:-lokoon_notifications}
+      NOTIF_DB_USER: ${NOTIF_DB_USER:-lokoon_notifications_user}
+      NOTIF_DB_PASSWORD: ${NOTIF_DB_PASSWORD:-dev_notif_db_pass_change_me}
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - lokoon_iam_pgdata:/var/lib/postgresql/data
+      - ./infrastructure/postgresql/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./infrastructure/postgresql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks:
+      - lokoon-iam-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: lokoon-iam-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - /usr/local/etc/redis/redis.conf
+      - --requirepass
+      - ${REDIS_PASSWORD:-dev_redis_pass_change_me}
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
+    volumes:
+      - lokoon_iam_redis:/data
+      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-dev_redis_pass_change_me} ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lokoon-iam-net
+
+  rabbitmq:
+    image: rabbitmq:4.0-management-alpine
+    container_name: lokoon-iam-rabbitmq
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/usr/local/bin/lokoon-rabbitmq-entrypoint.sh"]
+    command: ["rabbitmq-server"]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-lokoon_mq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/lokoon}
+    ports:
+      - "127.0.0.1:${RABBITMQ_AMQP_HOST_PORT:-5673}:5672"
+      # Management UI kept private on localhost only
+      - "127.0.0.1:${RABBITMQ_MGMT_HOST_PORT:-15673}:15672"
+    volumes:
+      - lokoon_iam_rabbitmq:/var/lib/rabbitmq
+      - ./infrastructure/rabbitmq/docker-entrypoint.sh:/usr/local/bin/lokoon-rabbitmq-entrypoint.sh:ro
+      - ./infrastructure/rabbitmq/20-lokoon.conf:/etc/rabbitmq/conf.d/20-lokoon.conf:ro
+      - ./infrastructure/rabbitmq/definitions.json:/etc/rabbitmq/definitions.template.json:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+    networks:
+      - lokoon-iam-net
+
+  mailpit:
+    image: axllent/mailpit:v1.33.1
+    container_name: lokoon-iam-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_HOST_PORT:-1026}:1025"
+      - "127.0.0.1:${MAILPIT_UI_HOST_PORT:-8026}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lokoon-iam-net
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    container_name: lokoon-iam-keycloak
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/opt/keycloak/docker-entrypoint.sh"]
+    command:
+      - start
+      - --db=postgres
+      - --http-enabled=true
+      - --proxy-headers=xforwarded
+      - --hostname=${KC_PUBLIC_URL:-http://localhost:8180}
+      - --hostname-backchannel-dynamic=true
+      - --health-enabled=true
+      - --metrics-enabled=true
+      - --import-realm
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    environment:
+      KC_DB_URL: jdbc:postgresql://postgres:5432/${KC_DB_NAME:-keycloak}
+      KC_DB_USERNAME: ${KC_DB_USER:-keycloak_user}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:-dev_kc_db_pass_change_me}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-kc-bootstrap-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:-DevAdminChangeMe!2026}
+      KC_CLIENT_ADMIN_WEB_SECRET: ${KC_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}
+      KC_CLIENT_PLACES_API_SECRET: ${KC_CLIENT_PLACES_API_SECRET:-dev_places_api_secret_change_me}
+      KC_CLIENT_EVENTS_API_SECRET: ${KC_CLIENT_EVENTS_API_SECRET:-dev_events_api_secret_change_me}
+      KC_CLIENT_USER_SERVICE_SECRET: ${KC_CLIENT_USER_SERVICE_SECRET:-dev_user_service_secret_change_me}
+      KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-no-reply@lokoon.local}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
+      IDP_GOOGLE_ENABLED: ${IDP_GOOGLE_ENABLED:-false}
+      IDP_GOOGLE_CLIENT_ID: ${IDP_GOOGLE_CLIENT_ID:-replace-with-google-client-id}
+      IDP_GOOGLE_CLIENT_SECRET: ${IDP_GOOGLE_CLIENT_SECRET:-replace-with-google-client-secret}
+      IDP_MICROSOFT_ENABLED: ${IDP_MICROSOFT_ENABLED:-false}
+      IDP_MICROSOFT_CLIENT_ID: ${IDP_MICROSOFT_CLIENT_ID:-replace-with-microsoft-client-id}
+      IDP_MICROSOFT_CLIENT_SECRET: ${IDP_MICROSOFT_CLIENT_SECRET:-replace-with-microsoft-client-secret}
+      IDP_APPLE_ENABLED: ${IDP_APPLE_ENABLED:-false}
+      IDP_APPLE_CLIENT_ID: ${IDP_APPLE_CLIENT_ID:-replace-with-apple-client-id}
+      IDP_APPLE_CLIENT_SECRET: ${IDP_APPLE_CLIENT_SECRET:-replace-with-apple-client-secret}
+      IDP_GITHUB_ENABLED: ${IDP_GITHUB_ENABLED:-false}
+      IDP_GITHUB_CLIENT_ID: ${IDP_GITHUB_CLIENT_ID:-replace-with-github-client-id}
+      IDP_GITHUB_CLIENT_SECRET: ${IDP_GITHUB_CLIENT_SECRET:-replace-with-github-client-secret}
+    ports:
+      - "127.0.0.1:${KEYCLOAK_HTTP_HOST_PORT:-8180}:8080"
+      - "127.0.0.1:${KEYCLOAK_MGMT_HOST_PORT:-9100}:9000"
+    volumes:
+      - ./infrastructure/keycloak/docker-entrypoint.sh:/opt/keycloak/docker-entrypoint.sh:ro
+      - ./infrastructure/keycloak/import/lokoon-realm.json.template:/opt/keycloak/templates/lokoon-realm.json.template:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && cat <&3 | head -n 1 | grep -q '200'"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 30s
+    networks:
+      - lokoon-iam-net
+
+  nginx-gateway:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    container_name: lokoon-iam-gateway
+    restart: unless-stopped
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${GATEWAY_HTTP_HOST_PORT:-8080}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # Rendered into /etc/nginx/conf.d by the nginx image's template step; only GW_* are substituted.
+      NGINX_ENVSUBST_FILTER: "^GW_"
+      GW_RESOLVER: 127.0.0.11
+      GW_SVC_SUFFIX: ""
+      GW_CORS_ORIGIN_REGEX: ${GW_CORS_ORIGIN_REGEX:-^http://localhost:(3000|3001|3101|3102|3103|8080)$$}
+      GW_EVENTS_UPSTREAM: ${GW_EVENTS_UPSTREAM:-host.docker.internal:8000}
+      GW_PLACES_UPSTREAM: ${GW_PLACES_UPSTREAM:-host.docker.internal:8443}
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infrastructure/nginx/templates:/etc/nginx/templates:ro
+      - ./infrastructure/nginx/snippets:/etc/nginx/snippets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lokoon-iam-net
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: lokoon-iam-prometheus
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
+    volumes:
+      - ./infrastructure/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - lokoon_iam_prometheus:/prometheus
+    networks:
+      - lokoon-iam-net
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: lokoon-iam-grafana
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-dev_grafana_pass_change_me}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3100}:3000"
+    volumes:
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - lokoon_iam_grafana:/var/lib/grafana
+    networks:
+      - lokoon-iam-net
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    container_name: lokoon-iam-otel
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    ports:
+      - "127.0.0.1:${OTEL_GRPC_HOST_PORT:-4317}:4317"
+      - "127.0.0.1:${OTEL_HTTP_HOST_PORT:-4318}:4318"
+    volumes:
+      - ./infrastructure/monitoring/otel/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    networks:
+      - lokoon-iam-net
+
+  iam-management-api:
+    build:
+      context: .
+      dockerfile: apps/iam-management-api/Dockerfile
+    container_name: lokoon-iam-management-api
+    profiles: ["apps"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      IAM_DATABASE_URL: postgresql+asyncpg://${IAM_DB_USER:-lokoon_iam_user}:${IAM_DB_PASSWORD:-dev_iam_db_pass_change_me}@postgres:5432/${IAM_DB_NAME:-lokoon_iam}
+      KC_PUBLIC_URL: ${KC_PUBLIC_URL:-http://localhost:8180}
+      KC_INTERNAL_URL: http://keycloak:8080
+      KC_REALM: ${KC_REALM:-lokoon}
+      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+      KC_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-kc-bootstrap-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:-DevAdminChangeMe!2026}
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
+      RABBITMQ_ENABLED: "true"
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dev_redis_pass_change_me}@redis:6379/0
+      OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    ports:
+      - "127.0.0.1:${IAM_SERVICE_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lokoon-iam-net
+
+  user-service:
+    build:
+      context: .
+      dockerfile: services/user-service/Dockerfile
+    container_name: lokoon-iam-user-service
+    profiles: ["apps"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      POSTGRES_HOST: postgres
+      POSTGRES_HOST_PORT: "5432"
+      USER_DB_NAME: ${USER_DB_NAME:-lokoon_user_service}
+      USER_DB_USER: ${USER_DB_USER:-lokoon_user_service_user}
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD:-dev_user_db_pass_change_me}
+      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+      KC_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_AMQP_HOST_PORT: "5672"
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-lokoon_mq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/lokoon}
+      OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    ports:
+      - "127.0.0.1:${USER_SERVICE_PORT:-8002}:8002"
+      - "127.0.0.1:${USER_GRPC_PORT:-50052}:50052"
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lokoon-iam-net
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: services/notification-service/Dockerfile
+    container_name: lokoon-iam-notification-service
+    profiles: ["apps"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+asyncpg://${NOTIF_DB_USER:-lokoon_notifications_user}:${NOTIF_DB_PASSWORD:-dev_notif_db_pass_change_me}@postgres:5432/${NOTIF_DB_NAME:-lokoon_notifications}
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+      AUTH_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    ports:
+      - "127.0.0.1:${NOTIFICATION_SERVICE_PORT:-8003}:8003"
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lokoon-iam-net
+
+  audit-service:
+    build:
+      context: .
+      dockerfile: services/audit-service/Dockerfile
+    container_name: lokoon-iam-audit-service
+    profiles: ["apps"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+asyncpg://${AUDIT_DB_USER:-lokoon_audit_user}:${AUDIT_DB_PASSWORD:-dev_audit_db_pass_change_me}@postgres:5432/${AUDIT_DB_NAME:-lokoon_audit}
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
+      AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+      AUTH_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    ports:
+      - "127.0.0.1:${AUDIT_SERVICE_PORT:-8004}:8004"
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lokoon-iam-net
+
+  account-portal:
+    build:
+      context: .
+      dockerfile: apps/account-portal/Dockerfile
+    container_name: lokoon-iam-account-portal
+    profiles: ["apps"]
+    restart: unless-stopped
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_PORTAL_URL: http://localhost:${ACCOUNT_PORTAL_PORT:-3101}
+      NEXT_PUBLIC_OIDC_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+      USER_SERVICE_URL: http://user-service:8002
+      NOTIFICATION_SERVICE_URL: http://notification-service:8003
+      IAM_MANAGEMENT_API_URL: http://iam-management-api:8001
+      AUDIT_SERVICE_URL: http://audit-service:8004
+      KEYCLOAK_ISSUER_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}
+    ports:
+      - "127.0.0.1:${ACCOUNT_PORTAL_PORT:-3101}:3101"
+    networks:
+      - lokoon-iam-net
+
+  admin-console:
+    build:
+      context: .
+      dockerfile: apps/admin-console/Dockerfile
+    container_name: lokoon-iam-admin-console
+    profiles: ["apps"]
+    restart: unless-stopped
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_APP_URL: http://localhost:${ADMIN_WEB_PORT:-3102}
+      NEXT_PUBLIC_KEYCLOAK_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+      KC_INTERNAL_URL: http://keycloak:8080
+      KC_REALM: ${KC_REALM:-lokoon}
+      KC_CLIENT_ID: lokoon-admin-web
+      KC_CLIENT_ADMIN_WEB_SECRET: ${KC_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}
+      ADMIN_BFF_SESSION_SECRET: ${ADMIN_BFF_SESSION_SECRET:-dev_admin_bff_session_secret_32bytes_min_change_me}
+      IAM_API_URL: http://iam-management-api:8001
+      USER_SERVICE_URL: http://user-service:8002
+      NOTIFICATION_SERVICE_URL: http://notification-service:8003
+      AUDIT_SERVICE_URL: http://audit-service:8004
+      GATEWAY_URL: http://nginx-gateway:8080
+    ports:
+      - "127.0.0.1:${ADMIN_WEB_PORT:-3102}:3102"
+    networks:
+      - lokoon-iam-net
+
+volumes:
+  lokoon_iam_pgdata:
+  lokoon_iam_redis:
+  lokoon_iam_rabbitmq:
+  lokoon_iam_prometheus:
+  lokoon_iam_grafana:
+
+networks:
+  lokoon-iam-net:
+    driver: bridge

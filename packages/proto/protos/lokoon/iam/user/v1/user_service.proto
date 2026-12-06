@@ -1,0 +1,216 @@
+syntax = "proto3";
+
+package lokoon.iam.user.v1;
+
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/lokoon/iam/proto/lokoon/iam/user/v1;userv1";
+option java_multiple_files = true;
+option java_package = "com.lokoon.iam.user.v1";
+
+// UserService provides authoritative internal user identity, profile, status,
+// verification, organization membership, and effective permission queries.
+//
+// Security invariant: messages in this contract MUST NEVER expose password
+// hashes, MFA/TOTP secrets, recovery codes, session tokens, or raw secrets.
+service UserService {
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+  rpc GetUsers(GetUsersRequest) returns (GetUsersResponse);
+  rpc GetUserProfile(GetUserProfileRequest) returns (GetUserProfileResponse);
+  rpc UpdateUserProfile(UpdateUserProfileRequest) returns (UpdateUserProfileResponse);
+  rpc CheckUserStatus(CheckUserStatusRequest) returns (CheckUserStatusResponse);
+  rpc GetUserVerificationStatus(GetUserVerificationStatusRequest) returns (GetUserVerificationStatusResponse);
+  rpc GetUserOrganizationMemberships(GetUserOrganizationMembershipsRequest) returns (GetUserOrganizationMembershipsResponse);
+  rpc GetUserPermissions(GetUserPermissionsRequest) returns (GetUserPermissionsResponse);
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+enum UserStatus {
+  USER_STATUS_UNSPECIFIED = 0;
+  USER_STATUS_ACTIVE = 1;
+  USER_STATUS_PENDING_VERIFICATION = 2;
+  USER_STATUS_SUSPENDED = 3;
+  USER_STATUS_LOCKED = 4;
+  USER_STATUS_DEACTIVATED = 5;
+  USER_STATUS_DELETED = 6;
+  USER_STATUS_MERGED = 7;
+}
+
+enum VerificationLevel {
+  VERIFICATION_LEVEL_UNSPECIFIED = 0;
+  VERIFICATION_LEVEL_UNVERIFIED = 1;
+  VERIFICATION_LEVEL_EMAIL_VERIFIED = 2;
+  VERIFICATION_LEVEL_PHONE_VERIFIED = 3;
+  VERIFICATION_LEVEL_MFA_ENABLED = 4;
+  VERIFICATION_LEVEL_IDENTITY_VERIFIED = 5;
+}
+
+enum MembershipStatus {
+  MEMBERSHIP_STATUS_UNSPECIFIED = 0;
+  MEMBERSHIP_STATUS_ACTIVE = 1;
+  MEMBERSHIP_STATUS_INVITED = 2;
+  MEMBERSHIP_STATUS_SUSPENDED = 3;
+  MEMBERSHIP_STATUS_REMOVED = 4;
+}
+
+message User {
+  string id = 1;
+  string keycloak_id = 2;
+  string username = 3;
+  string email = 4;
+  bool email_verified = 5;
+  string phone_number = 6;
+  bool phone_verified = 7;
+  string display_name = 8;
+  string first_name = 9;
+  string last_name = 10;
+  string avatar_url = 11;
+  string locale = 12;
+  string timezone = 13;
+  UserStatus status = 14;
+  bool mfa_enabled = 15;
+  repeated string roles = 16;
+  string primary_organization_id = 17;
+  google.protobuf.Timestamp created_at = 18;
+  google.protobuf.Timestamp updated_at = 19;
+  google.protobuf.Timestamp last_login_at = 20;
+  map<string, string> metadata = 21;
+}
+
+message UserProfile {
+  string user_id = 1;
+  string display_name = 2;
+  string first_name = 3;
+  string last_name = 4;
+  string bio = 5;
+  string avatar_url = 6;
+  string cover_url = 7;
+  string locale = 8;
+  string timezone = 9;
+  string country_code = 10;
+  string city = 11;
+  string website_url = 12;
+  map<string, string> preferences = 13;
+  google.protobuf.Timestamp updated_at = 14;
+}
+
+message OrganizationMembership {
+  string organization_id = 1;
+  string organization_slug = 2;
+  string organization_name = 3;
+  string role = 4;
+  repeated string roles = 5;
+  repeated string permissions = 6;
+  MembershipStatus status = 7;
+  google.protobuf.Timestamp joined_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message GetUserRequest {
+  oneof identifier {
+    string user_id = 1;
+    string keycloak_id = 2;
+    string email = 3;
+    string username = 4;
+  }
+}
+
+message GetUserResponse {
+  User user = 1;
+}
+
+message GetUsersRequest {
+  repeated string user_ids = 1;
+  bool include_inactive = 2;
+}
+
+message GetUsersResponse {
+  repeated User users = 1;
+  repeated string not_found_ids = 2;
+}
+
+message GetUserProfileRequest {
+  string user_id = 1;
+}
+
+message GetUserProfileResponse {
+  UserProfile profile = 1;
+}
+
+message UpdateUserProfileRequest {
+  string user_id = 1;
+  UserProfile profile = 2;
+  google.protobuf.FieldMask update_mask = 3;
+}
+
+message UpdateUserProfileResponse {
+  UserProfile profile = 1;
+}
+
+message CheckUserStatusRequest {
+  string user_id = 1;
+}
+
+message CheckUserStatusResponse {
+  string user_id = 1;
+  UserStatus status = 2;
+  bool is_active = 3;
+  bool is_suspended = 4;
+  bool is_deleted = 5;
+  string reason = 6;
+  google.protobuf.Timestamp checked_at = 7;
+}
+
+message GetUserVerificationStatusRequest {
+  string user_id = 1;
+}
+
+message GetUserVerificationStatusResponse {
+  string user_id = 1;
+  bool email_verified = 2;
+  bool phone_verified = 3;
+  bool mfa_enabled = 4;
+  VerificationLevel verification_level = 5;
+  // Non-sensitive factor identifiers only (e.g. "totp", "webauthn"), never secrets.
+  repeated string verified_factors = 6;
+  google.protobuf.Timestamp verified_at = 7;
+}
+
+message GetUserOrganizationMembershipsRequest {
+  string user_id = 1;
+  bool include_inactive = 2;
+}
+
+message GetUserOrganizationMembershipsResponse {
+  string user_id = 1;
+  repeated OrganizationMembership memberships = 2;
+}
+
+message GetUserPermissionsRequest {
+  string user_id = 1;
+  string organization_id = 2;
+  string service_scope = 3;
+}
+
+message GetUserPermissionsResponse {
+  string user_id = 1;
+  repeated string realm_roles = 2;
+  repeated string client_roles = 3;
+  repeated string organization_roles = 4;
+  repeated string effective_permissions = 5;
+}
+
+message HealthCheckRequest {
+  string service = 1;
+}
+
+message HealthCheckResponse {
+  enum ServingStatus {
+    SERVING_STATUS_UNSPECIFIED = 0;
+    SERVING_STATUS_SERVING = 1;
+    SERVING_STATUS_NOT_SERVING = 2;
+  }
+  ServingStatus status = 1;
+  string version = 2;
+}

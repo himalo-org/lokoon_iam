@@ -1,0 +1,101 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - network-policies.yaml
+  - data-tier.yaml
+  - backup.yaml
+  - keycloak.yaml
+  - services.yaml
+  - pdb.yaml
+  - hpa.yaml
+  - cert-manager.yaml
+  - secrets-templates.yaml
+  # ConfigMaps generated from the same files Docker Compose mounts (no copies to drift).
+  - ../../nginx
+  - ../../keycloak
+  - ../../postgresql
+configMapGenerator:
+  - name: lokoon-iam-config
+    namespace: lokoon-iam
+    envs:
+      - config.env
+# CI pins these to the commit SHA (kustomize edit set image ...). Never deploy :latest.
+images:
+  - name: ghcr.io/lokoon/iam-management-api
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: ghcr.io/lokoon/user-service
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: ghcr.io/lokoon/notification-service
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: ghcr.io/lokoon/audit-service
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: ghcr.io/lokoon/account-portal
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: ghcr.io/lokoon/admin-console
+    newTag: REPLACE_WITH_GIT_SHA
+replacements:
+  - source:
+      kind: ConfigMap
+      name: lokoon-iam-config
+      fieldPath: data.AUTH_HOST
+    targets:
+      - select:
+          kind: Certificate
+          name: lokoon-iam-tls
+        fieldPaths:
+          - spec.dnsNames.0
+      - select:
+          kind: Ingress
+          name: lokoon-iam-ingress
+        fieldPaths:
+          - spec.tls.0.hosts.0
+          - spec.rules.0.host
+  - source:
+      kind: ConfigMap
+      name: lokoon-iam-config
+      fieldPath: data.API_HOST
+    targets:
+      - select:
+          kind: Certificate
+          name: lokoon-iam-tls
+        fieldPaths:
+          - spec.dnsNames.1
+      - select:
+          kind: Ingress
+          name: lokoon-iam-ingress
+        fieldPaths:
+          - spec.tls.0.hosts.1
+          - spec.rules.1.host
+  - source:
+      kind: ConfigMap
+      name: lokoon-iam-config
+      fieldPath: data.ACCOUNT_HOST
+    targets:
+      - select:
+          kind: Certificate
+          name: lokoon-iam-tls
+        fieldPaths:
+          - spec.dnsNames.2
+      - select:
+          kind: Ingress
+          name: lokoon-iam-ingress
+        fieldPaths:
+          - spec.tls.0.hosts.2
+          - spec.rules.2.host
+  - source:
+      kind: ConfigMap
+      name: lokoon-iam-config
+      fieldPath: data.ADMIN_HOST
+    targets:
+      - select:
+          kind: Certificate
+          name: lokoon-iam-tls
+        fieldPaths:
+          - spec.dnsNames.3
+      - select:
+          kind: Ingress
+          name: lokoon-iam-ingress
+        fieldPaths:
+          - spec.tls.0.hosts.3
+          - spec.rules.3.host

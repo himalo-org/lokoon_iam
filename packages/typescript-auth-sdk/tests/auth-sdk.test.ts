@@ -1,0 +1,417 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  ApiError,
+  AuthSdkError,
+  LokoonApiClient,
+  LokoonAuthClient,
+  MemoryAuthStorage,
+  base64UrlEncode,
+  checkRouteAccess,
+  createAuthenticatedFetch,
+  createKeycloakRealmConfig,
+  createRouteGuard,
+  generateCodeChallenge,
+  generateCodeVerifier,
+  hasAllPermissions,
+  hasAllRoles,
+  hasAllScopes,
+  hasAnyPermission,
+  hasAnyRole,
+  hasPermission,
+  hasRole,
+  hasScope,
+  isTokenExpired,
+} from "../src/index.js";
+
+function makeJwt(claims: Record<string, unknown>): string {
+  const header = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+  return `${header}.${payload}.fake-sig`;
+}
+
+function makeAccessClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    sub: "user-123",
+    iss: "https://auth.lokoon.local/realms/lokoon",
+    aud: "lokoon-places-api",
+    exp: nowSec + 300,
+    iat: nowSec,
+    preferred_username: "alice",
+    email: "alice@lokoon.io",
+    scope: "openid profile email places:read",
+    realm_access: { roles: ["user", "developer"] },
+    resource_access: { "lokoon-places-web": { roles: ["places.editor"] } },
+    permissions: ["places:read", "places:edit"],
+    organization_id: "org-1",
+    organization_roles: ["organization.admin"],
+    ...overrides,
+  };
+}
+
+describe("PKCE & JWT utilities", () => {
+  it("generates RFC 7636 S256 code verifier and challenge", async () => {
+    const verifier = generateCodeVerifier();
+    expect(verifier.length).toBeGreaterThanOrEqual(43);
+    expect(verifier).toMatch(/^[A-Za-z0-9_-]+$/);
+
+    const challenge = await generateCodeChallenge(verifier);
+    expect(challenge).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(challenge).not.toBe(verifier);
+
+    // Deterministic SHA-256 vector from RFC 7636 Appendix B
+    const knownChallenge = await generateCodeChallenge(
+      "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    );
+    expect(knownChallenge).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+  });
+
+  it("checks token expiration with skew", () => {
+    const now = 1_000_000;
+    expect(isTokenExpired(now + 20_000, 30, now)).toBe(true);
+    expect(isTokenExpired(now + 60_000, 30, now)).toBe(false);
+  });
+});
+
+describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
+  const issuer = "https://auth.lokoon.local/realms/lokoon";
+
+  function createMockClient(customFetch?: typeof fetch) {
+    const innerStorage = new MemoryAuthStorage();
+    let expectedNonce: string | undefined;
+    const storage = {
+      getItem: (k: string) => innerStorage.getItem(k),
+      setItem: (k: string, v: string) => {
+        if (k === "pkce_state") {
+          expectedNonce = (JSON.parse(v) as { nonce: string }).nonce;
+        }
+        innerStorage.setItem(k, v);
+      },
+      removeItem: (k: string) => innerStorage.removeItem(k),
+    };
+    const fetchMock =
+      customFetch ??
+      vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/.well-known/openid-configuration")) {
+          return new Response(
+            JSON.stringify({
+              issuer,
+              authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
+              token_endpoint: `${issuer}/protocol/openid-connect/token`,
+              end_session_endpoint: `${issuer}/protocol/openid-connect/logout`,
+              revocation_endpoint: `${issuer}/protocol/openid-connect/revoke`,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        if (url.endsWith("/token")) {
+          const body = String(init?.body ?? "");
+          const params = new URLSearchParams(body);
+          if (params.get("grant_type") === "authorization_code") {
+            return new Response(
+              JSON.stringify({
+                access_token: makeJwt(makeAccessClaims()),
+                refresh_token: "rt-1",
+                id_token: makeJwt({ sub: "user-123", iss: issuer, nonce: expectedNonce, exp: Math.floor(Date.now() / 1000) + 300 }),
+                token_type: "Bearer",
+                expires_in: 300,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } }
+            );
+          }
+          if (params.get("grant_type") === "refresh_token") {
+            return new Response(
+              JSON.stringify({
+                access_token: makeJwt(makeAccessClaims({ sub: "user-123", jti: "refreshed" })),
+                refresh_token: "rt-2",
+                token_type: "Bearer",
+                expires_in: 300,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } }
+            );
+          }
+        }
+        return new Response("ok", { status: 200 });
+      });
+
+    const client = new LokoonAuthClient({
+      issuer,
+      clientId: "lokoon-places-web",
+      redirectUri: "https://places.lokoon.local/auth/callback",
+      postLogoutRedirectUri: "https://places.lokoon.local/",
+      storage,
+      fetchFn: fetchMock,
+    });
+    return { client, fetchMock };
+  }
+
+  it("builds login URL with PKCE S256 and handles code exchange callback", async () => {
+    const { client } = createMockClient();
+    const { url, state } = await client.buildLoginUrl({
+      scopes: ["openid", "profile", "places:read"],
+      returnTo: "/dashboard",
+    });
+
+    const authUrl = new URL(url);
+    expect(authUrl.searchParams.get("response_type")).toBe("code");
+    expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authUrl.searchParams.get("code_challenge")).toBeTruthy();
+    expect(authUrl.searchParams.get("state")).toBe(state);
+
+    const { session, returnTo } = await client.handleCallback(
+      `https://places.lokoon.local/auth/callback?code=auth-code-1&state=${encodeURIComponent(state)}`
+    );
+    expect(returnTo).toBe("/dashboard");
+    expect(session.claims.sub).toBe("user-123");
+    expect(session.refreshToken).toBe("rt-1");
+    expect(client.isAuthenticated()).toBe(true);
+  });
+
+  it("rejects state mismatch (CSRF protection)", async () => {
+    const { client } = createMockClient();
+    await client.buildLoginUrl();
+    await expect(
+      client.handleCallback(
+        "https://places.lokoon.local/auth/callback?code=abc&state=tampered-state"
+      )
+    ).rejects.toMatchObject({ code: "state_mismatch" });
+  });
+
+  it("rejects ID token missing nonce", async () => {
+    const { client } = createMockClient(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return new Response(
+          JSON.stringify({
+            issuer,
+            authorization_endpoint: `${issuer}/auth`,
+            token_endpoint: `${issuer}/token`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: makeJwt(makeAccessClaims()),
+          id_token: makeJwt({ sub: "user-123", iss: issuer, exp: Math.floor(Date.now() / 1000) + 300 }),
+          token_type: "Bearer",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    });
+    const { state } = await client.buildLoginUrl();
+    await expect(
+      client.handleCallback(`https://places.lokoon.local/auth/callback?code=abc&state=${encodeURIComponent(state)}`)
+    ).rejects.toMatchObject({ code: "nonce_mismatch" });
+  });
+
+  it("coalesces concurrent silent refreshes and rotates refresh token", async () => {
+    const { client, fetchMock } = createMockClient();
+    const { state } = await client.buildLoginUrl();
+    await client.handleCallback(
+      `https://places.lokoon.local/auth/callback?code=c1&state=${encodeURIComponent(state)}`
+    );
+
+    const [s1, s2, s3] = await Promise.all([
+      client.silentRefresh(),
+      client.silentRefresh(),
+      client.silentRefresh(),
+    ]);
+    expect(s1.refreshToken).toBe("rt-2");
+    expect(s2.accessToken).toBe(s1.accessToken);
+    expect(s3.accessToken).toBe(s1.accessToken);
+
+    const refreshCalls = fetchMock.mock.calls.filter(
+      ([u, init]) => String(u).endsWith("/token") && String(init?.body).includes("refresh_token")
+    );
+    expect(refreshCalls).toHaveLength(1);
+  });
+
+  it("revokes token and clears session on logout", async () => {
+    const { client, fetchMock } = createMockClient();
+    const events: string[] = [];
+    client.subscribe((ev) => events.push(ev.type));
+
+    const { state } = await client.buildLoginUrl();
+    await client.handleCallback(
+      `https://places.lokoon.local/auth/callback?code=c1&state=${encodeURIComponent(state)}`
+    );
+
+    const logoutUrl = await client.logout();
+    expect(logoutUrl).toContain("id_token_hint=");
+    expect(logoutUrl).toContain("post_logout_redirect_uri=");
+    expect(client.getSession()).toBeNull();
+    expect(events).toContain("logged_out");
+    expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/revoke"))).toBe(true);
+  });
+});
+
+describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
+  it("evaluates roles, permissions, scopes, and route access", async () => {
+    const client = new LokoonAuthClient({
+      issuer: "https://auth.lokoon.local/realms/lokoon",
+      clientId: "lokoon-places-web",
+      redirectUri: "https://places.lokoon.local/cb",
+      endpoints: {
+        authorizationEndpoint: "https://auth.lokoon.local/auth",
+        tokenEndpoint: "https://auth.lokoon.local/token",
+      },
+    });
+
+    const guard = createRouteGuard(client, {
+      roles: ["developer"],
+      permissions: ["places:edit"],
+      scopes: ["places:read"],
+    });
+
+    const unauth = await guard({ currentPath: "/places/new" });
+    expect(unauth.allowed).toBe(false);
+    expect(unauth.reason).toBe("unauthenticated");
+    expect(unauth.loginUrl).toContain("https://auth.lokoon.local/auth");
+
+    const claims = makeAccessClaims();
+    client.saveSession({
+      accessToken: makeJwt(claims),
+      tokenType: "Bearer",
+      expiresAt: Date.now() + 300_000,
+      scopes: ["openid", "profile", "places:read"],
+      claims: claims as never,
+      realmRoles: ["user", "developer"],
+      clientRoles: { "lokoon-places-web": ["places.editor"] },
+      allRoles: ["user", "developer", "places.editor", "organization.admin"],
+      permissions: ["places:read", "places:edit"],
+      organizationId: "org-1",
+      organizationRoles: ["organization.admin"],
+    });
+
+    const session = client.getSession();
+    expect(hasRole(session, "developer")).toBe(true);
+    expect(hasRole(session, "places.editor", "lokoon-places-web")).toBe(true);
+    expect(hasAnyRole(session, ["super_admin", "developer"])).toBe(true);
+    expect(hasAllRoles(session, ["user", "developer"])).toBe(true);
+    expect(hasPermission(session, "places:edit")).toBe(true);
+    expect(hasAnyPermission(session, ["admin:all", "places:read"])).toBe(true);
+    expect(hasAllPermissions(session, ["places:read", "places:edit"])).toBe(true);
+    expect(hasScope(session, "places:read")).toBe(true);
+    expect(hasAllScopes(session, ["openid", "places:read"])).toBe(true);
+
+    const allowed = await guard();
+    expect(allowed.allowed).toBe(true);
+
+    const denied = checkRouteAccess(session, { permissions: ["places:delete"] });
+    expect(denied.allowed).toBe(false);
+    expect(denied.reason).toBe("missing_permission");
+    expect(denied.missing).toEqual(["places:delete"]);
+  });
+
+  it("injects Bearer token, X-Correlation-ID, and retries once on 401 after refresh", async () => {
+    const apiCalls: Array<{ auth: string | null; cid: string | null }> = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/token")) {
+        return new Response(
+          JSON.stringify({
+            access_token: makeJwt(makeAccessClaims({ jti: "new-access" })),
+            refresh_token: "rt-new",
+            token_type: "Bearer",
+            expires_in: 300,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      const headers = new Headers(init?.headers);
+      apiCalls.push({
+        auth: headers.get("Authorization"),
+        cid: headers.get("X-Correlation-ID"),
+      });
+      if (apiCalls.length === 1) {
+        return new Response(JSON.stringify({ error: "token_expired", message: "Expired" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/forbidden")) {
+        return new Response(JSON.stringify({ error: "insufficient_permissions", message: "Denied" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const client = new LokoonAuthClient({
+      issuer: "https://auth.lokoon.local/realms/lokoon",
+      clientId: "lokoon-places-web",
+      redirectUri: "https://places.lokoon.local/cb",
+      endpoints: {
+        authorizationEndpoint: "https://auth.lokoon.local/auth",
+        tokenEndpoint: "https://auth.lokoon.local/token",
+      },
+      fetchFn: fetchMock,
+    });
+    const oldToken = makeJwt(makeAccessClaims({ jti: "old-access" }));
+    client.saveSession({
+      accessToken: oldToken,
+      refreshToken: "rt-1",
+      tokenType: "Bearer",
+      expiresAt: Date.now() + 300_000,
+      scopes: ["openid"],
+      claims: makeAccessClaims() as never,
+      realmRoles: ["user"],
+      clientRoles: {},
+      allRoles: ["user"],
+      permissions: [],
+      organizationRoles: [],
+    });
+
+    const authedFetch = createAuthenticatedFetch(client, { fetchFn: fetchMock });
+    const res = await authedFetch("https://api.lokoon.local/places");
+    expect(res.status).toBe(200);
+    expect(apiCalls).toHaveLength(2);
+    expect(apiCalls[0]!.auth).toBe(`Bearer ${oldToken}`);
+    expect(apiCalls[1]!.auth).not.toBe(`Bearer ${oldToken}`);
+    expect(apiCalls[0]!.cid).toBeTruthy();
+    expect(apiCalls[1]!.cid).toBe(apiCalls[0]!.cid);
+
+    const api = new LokoonApiClient("https://api.lokoon.local", client, { fetchFn: fetchMock });
+    await expect(api.get("/forbidden")).rejects.toBeInstanceOf(ApiError);
+    await expect(api.get("/forbidden")).rejects.toMatchObject({
+      status: 403,
+      code: "insufficient_permissions",
+    });
+  });
+
+  it("throws AuthSdkError when unauthenticated fetch is attempted", async () => {
+    const client = new LokoonAuthClient({
+      issuer: "https://auth.lokoon.local/realms/lokoon",
+      clientId: "lokoon-places-web",
+      redirectUri: "https://places.lokoon.local/cb",
+      endpoints: {
+        authorizationEndpoint: "https://auth.lokoon.local/auth",
+        tokenEndpoint: "https://auth.lokoon.local/token",
+      },
+    });
+    const authedFetch = createAuthenticatedFetch(client);
+    await expect(authedFetch("https://api.lokoon.local/me")).rejects.toBeInstanceOf(AuthSdkError);
+  });
+
+  it("builds realm-isolated OidcConfig with distinct issuer and JWKS endpoints", () => {
+    const cfg = createKeycloakRealmConfig({
+      baseUrl: "http://localhost:8180/",
+      realm: "partner-booking",
+      clientId: "partner-booking-web",
+      redirectUri: "http://localhost:3200/auth/callback",
+    });
+    expect(cfg.issuer).toBe("http://localhost:8180/realms/partner-booking");
+    expect(cfg.endpoints?.jwksUri).toBe(
+      "http://localhost:8180/realms/partner-booking/protocol/openid-connect/certs"
+    );
+    expect(cfg.endpoints?.authorizationEndpoint).toBe(
+      "http://localhost:8180/realms/partner-booking/protocol/openid-connect/auth"
+    );
+  });
+});

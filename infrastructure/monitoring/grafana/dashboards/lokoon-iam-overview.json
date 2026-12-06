@@ -1,0 +1,47 @@
+{
+  "uid": "lokoon-iam-overview",
+  "title": "Lokoon IAM Platform Overview",
+  "tags": ["lokoon", "iam", "keycloak", "rabbitmq"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Keycloak Up",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "up{job=\"keycloak\"}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "RabbitMQ Up",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [
+        { "expr": "up{job=\"rabbitmq\"}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Keycloak Login Attempts",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [
+        { "expr": "sum by (outcome) (rate(keycloak_login_attempts[5m]))", "refId": "A" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "RabbitMQ Dead Letter Queue Depth",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [
+        { "expr": "rabbitmq_queue_messages_ready{queue=~\".*\\\\.dlq$\"}", "refId": "A" }
+      ]
+    }
+  ]
+}
