@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 import httpx
@@ -180,6 +181,18 @@ CLIENT_URL_ENV = {
 }
 
 
+def _url_list(raw: str) -> list[str]:
+    """JSON array as in .env.example, or the same with quotes stripped (what `. ./.env` in bash
+    leaves), or a plain comma/space separated list."""
+    try:
+        value = json.loads(raw)
+        if isinstance(value, list):
+            return [str(v) for v in value]
+    except json.JSONDecodeError:
+        pass
+    return [u.strip("\"' ") for u in re.split(r"[,\s]+", raw.strip("[] ")) if u.strip("\"' ")]
+
+
 def apply_client_urls(c: httpx.Client) -> None:
     """Realm import runs once, so KC_LOKOON_<CLIENT>_{REDIRECT_URIS,WEB_ORIGINS,POST_LOGOUT_URIS}
     set later (e.g. moving behind a public domain) never reached Keycloak -> "Invalid parameter:
@@ -196,13 +209,13 @@ def apply_client_urls(c: httpx.Client) -> None:
             continue
         rep = found[0]
         if redirects:
-            rep["redirectUris"] = json.loads(redirects)
+            rep["redirectUris"] = _url_list(redirects)
         if origins:
-            rep["webOrigins"] = json.loads(origins)
+            rep["webOrigins"] = _url_list(origins)
         if logout:
             rep.setdefault("attributes", {})["post.logout.redirect.uris"] = logout
         c.put(f"{admin}/clients/{rep['id']}", json=rep).raise_for_status()
-        print(f"{client_id}: redirect/origin/logout URLs updated from env.")
+        print(f"{client_id}: redirectUris={rep['redirectUris']} webOrigins={rep['webOrigins']}")
 
 
 def apply_smtp(c: httpx.Client) -> None:
