@@ -10,7 +10,7 @@ admins with no second factor yet, so they could never enroll. Now:
   admins skip lokoon-user-optional-mfa (no double OTP prompt)
 
 Also: `basic` scope (sub claim) on lokoon-* clients, Keycloak Account API access for the account
-portal, amr claim for admin MFA, SMTP from env. Also grants the lokoon-iam-management-api service account its realm-scoped admin roles, so the
+portal, amr claim for admin MFA, client URLs + SMTP from env. Also grants the lokoon-iam-management-api service account its realm-scoped admin roles, so the
 IAM API never needs the master-realm bootstrap admin.
 
 Idempotent. Usage: python scripts/keycloak_patch_existing_realm.py   (reads KC_URL, KC_BOOTSTRAP_ADMIN_*)
@@ -18,6 +18,7 @@ Idempotent. Usage: python scripts/keycloak_patch_existing_realm.py   (reads KC_U
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -170,6 +171,40 @@ def enable_amr_claim(c: httpx.Client) -> None:
     print("amr claim (otp/hwk) enabled for lokoon-admin-web.")
 
 
+CLIENT_URL_ENV = {
+    "lokoon-account-portal": "KC_LOKOON_ACCOUNT_PORTAL",
+    "lokoon-admin-web": "KC_LOKOON_ADMIN_WEB",
+    "lokoon-places-web": "KC_LOKOON_PLACES_WEB",
+    "lokoon-events-web": "KC_LOKOON_EVENTS_WEB",
+    "lokoon-mobile": "KC_LOKOON_MOBILE",
+}
+
+
+def apply_client_urls(c: httpx.Client) -> None:
+    """Realm import runs once, so KC_LOKOON_<CLIENT>_{REDIRECT_URIS,WEB_ORIGINS,POST_LOGOUT_URIS}
+    set later (e.g. moving behind a public domain) never reached Keycloak -> "Invalid parameter:
+    redirect_uri". Push any that are set; same formats as .env.example (JSON arrays, ## list)."""
+    admin = f"{KC}/admin/realms/{REALM}"
+    for client_id, prefix in CLIENT_URL_ENV.items():
+        redirects = os.getenv(f"{prefix}_REDIRECT_URIS", "").strip()
+        origins = os.getenv(f"{prefix}_WEB_ORIGINS", "").strip()
+        logout = os.getenv(f"{prefix}_POST_LOGOUT_URIS", "").strip()
+        if not (redirects or origins or logout):
+            continue
+        found = c.get(f"{admin}/clients", params={"clientId": client_id}).json()
+        if not found:
+            continue
+        rep = found[0]
+        if redirects:
+            rep["redirectUris"] = json.loads(redirects)
+        if origins:
+            rep["webOrigins"] = json.loads(origins)
+        if logout:
+            rep.setdefault("attributes", {})["post.logout.redirect.uris"] = logout
+        c.put(f"{admin}/clients/{rep['id']}", json=rep).raise_for_status()
+        print(f"{client_id}: redirect/origin/logout URLs updated from env.")
+
+
 def apply_smtp(c: httpx.Client) -> None:
     """Realm import runs once; push the SMTP server from env to an existing realm."""
     host = os.getenv("SMTP_HOST", "")
@@ -226,6 +261,7 @@ def main() -> int:
     ensure_basic_scope(c)
     grant_portal_account_api(c)
     enable_amr_claim(c)
+    apply_client_urls(c)
     apply_smtp(c)
 
     if any(e.get("displayName") == "lokoon-admin-mfa-enroll" for e in executions("lokoon-browser")):
