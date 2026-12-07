@@ -41,6 +41,11 @@ const NAV_ITEMS = [
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { session, isLoading, login, logout } = useAdminSession();
+  // Callback route redirects here with ?error=... when sign-in is rejected.
+  const [signInError, setSignInError] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    setSignInError(new URLSearchParams(window.location.search).get("error"));
+  }, []);
   const [darkMode, setDarkMode] = React.useState(false);
 
   React.useEffect(() => {
@@ -179,6 +184,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 Confidential BFF authentication via Keycloak OIDC + PKCE. Administrative roles
                 and MFA verification are enforced server-side.
               </p>
+              {signInError && (
+                <p role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                  {signInError === "insufficient_admin_role"
+                    ? "This account has no admin role. Sign in with an administrator account, or ask a super admin to grant one."
+                    : `Sign-in failed: ${signInError}`}
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => login()}

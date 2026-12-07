@@ -22,6 +22,34 @@ import {
   type StoredTokenBundle,
 } from "./session-cookie";
 
+// Browsers drop cookies over 4096 bytes, and the encrypted token bundle is ~7 KB,
+// so the session is split across NAME.0, NAME.1, ...
+const COOKIE_CHUNK_SIZE = 3800;
+const MAX_COOKIE_CHUNKS = 6;
+
+export function readChunkedCookie(cookieStore: ReadonlyRequestCookies, name: string): string | null {
+  let value = "";
+  for (let i = 0; i < MAX_COOKIE_CHUNKS; i++) {
+    const part = cookieStore.get(`${name}.${i}`)?.value;
+    if (!part) break;
+    value += part;
+  }
+  return value || null;
+}
+
+export function writeChunkedCookie(
+  res: NextResponse,
+  name: string,
+  value: string | null,
+  options?: ReturnType<typeof buildCookieOptions>
+): void {
+  const chunks = value ? (value.match(new RegExp(`.{1,${COOKIE_CHUNK_SIZE}}`, "g")) ?? []) : [];
+  if (chunks.length > MAX_COOKIE_CHUNKS) throw new Error("Session too large for cookie storage");
+  chunks.forEach((chunk, i) => res.cookies.set(`${name}.${i}`, chunk, options));
+  for (let i = chunks.length; i < MAX_COOKIE_CHUNKS; i++) res.cookies.delete(`${name}.${i}`);
+  res.cookies.delete(name); // pre-chunking cookie name
+}
+
 class CookieBackedBffStorage implements AuthStorage {
   private pkceValue: string | null = null;
   private sessionValue: string | null = null;
@@ -39,7 +67,7 @@ class CookieBackedBffStorage implements AuthStorage {
         }
       }
 
-      const rawSession = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+      const rawSession = readChunkedCookie(cookieStore, SESSION_COOKIE_NAME);
       if (rawSession) {
         const bundle = decryptCookiePayload<StoredTokenBundle>(
           rawSession,
@@ -115,13 +143,14 @@ class CookieBackedBffStorage implements AuthStorage {
         bundle,
         this.config.sessionSecret
       );
-      res.cookies.set(
+      writeChunkedCookie(
+        res,
         SESSION_COOKIE_NAME,
         encryptedSession,
         buildCookieOptions(28800, this.config.appUrl)
       );
     } else {
-      res.cookies.delete(SESSION_COOKIE_NAME);
+      writeChunkedCookie(res, SESSION_COOKIE_NAME, null);
     }
   }
 }

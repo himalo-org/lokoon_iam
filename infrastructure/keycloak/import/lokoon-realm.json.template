@@ -376,6 +376,7 @@
         },
         {
           "authenticator": "auth-otp-form",
+          "authenticatorConfig": "lokoon-amr-otp-1",
           "requirement": "REQUIRED",
           "priority": 20,
           "userSetupAllowed": true,
@@ -407,6 +408,7 @@
         },
         {
           "authenticator": "auth-otp-form",
+          "authenticatorConfig": "lokoon-amr-otp-2",
           "requirement": "ALTERNATIVE",
           "priority": 20,
           "userSetupAllowed": false,
@@ -414,6 +416,7 @@
         },
         {
           "authenticator": "webauthn-authenticator",
+          "authenticatorConfig": "lokoon-amr-hwk-1",
           "requirement": "ALTERNATIVE",
           "priority": 30,
           "userSetupAllowed": false,
@@ -437,6 +440,7 @@
         },
         {
           "authenticator": "auth-otp-form",
+          "authenticatorConfig": "lokoon-amr-otp-3",
           "requirement": "ALTERNATIVE",
           "priority": 10,
           "userSetupAllowed": false,
@@ -444,6 +448,7 @@
         },
         {
           "authenticator": "webauthn-authenticator",
+          "authenticatorConfig": "lokoon-amr-hwk-2",
           "requirement": "ALTERNATIVE",
           "priority": 20,
           "userSetupAllowed": false,
@@ -453,6 +458,26 @@
     }
   ],
   "authenticatorConfig": [
+    {
+      "alias": "lokoon-amr-otp-1",
+      "config": { "default.reference.value": "otp" }
+    },
+    {
+      "alias": "lokoon-amr-otp-2",
+      "config": { "default.reference.value": "otp" }
+    },
+    {
+      "alias": "lokoon-amr-hwk-1",
+      "config": { "default.reference.value": "hwk" }
+    },
+    {
+      "alias": "lokoon-amr-otp-3",
+      "config": { "default.reference.value": "otp" }
+    },
+    {
+      "alias": "lokoon-amr-hwk-2",
+      "config": { "default.reference.value": "hwk" }
+    },
     {
       "alias": "lokoon-cond-admin-mfa-role",
       "config": {
@@ -475,7 +500,32 @@
       }
     }
   ],
+  "clientScopeMappings": {
+    "account": [
+      { "client": "lokoon-account-portal", "roles": ["manage-account", "view-profile"] }
+    ]
+  },
   "clientScopes": [
+    {
+      "name": "basic",
+      "description": "OpenID Connect built-in scope: sub and auth_time claims (Keycloak 25+ only emits sub via this scope)",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "false", "display.on.consent.screen": "false" },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": { "introspection.token.claim": "true", "access.token.claim": "true" }
+        },
+        {
+          "name": "auth_time",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": { "user.session.note": "AUTH_TIME", "id.token.claim": "true", "introspection.token.claim": "true", "access.token.claim": "true", "claim.name": "auth_time", "jsonType.label": "long" }
+        }
+      ]
+    },
     {
       "name": "kc-admin-api",
       "description": "Keycloak built-in admin REST API audience; declared here so clients can reference it at import",
@@ -882,6 +932,7 @@
     }
   ],
   "defaultDefaultClientScopes": [
+    "basic",
     "profile",
     "email",
     "web-origins",
@@ -931,6 +982,7 @@
         "post.logout.redirect.uris": "${KC_LOKOON_PLACES_WEB_POST_LOGOUT_URIS}"
       },
       "defaultClientScopes": [
+        "basic",
         "profile",
         "email",
         "web-origins",
@@ -960,6 +1012,7 @@
         "post.logout.redirect.uris": "${KC_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS}"
       },
       "defaultClientScopes": [
+        "basic",
         "profile",
         "email",
         "web-origins",
@@ -989,6 +1042,7 @@
         "post.logout.redirect.uris": "${KC_LOKOON_MOBILE_POST_LOGOUT_URIS}"
       },
       "defaultClientScopes": [
+        "basic",
         "profile",
         "email",
         "aud-places",
@@ -1026,7 +1080,16 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "${KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS}"
       },
+      "protocolMappers": [
+        {
+          "name": "amr",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-amr-mapper",
+          "config": { "id.token.claim": "true", "access.token.claim": "true", "introspection.token.claim": "true" }
+        }
+      ],
       "defaultClientScopes": [
+        "basic",
         "profile",
         "email",
         "web-origins",
@@ -1061,11 +1124,27 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "${KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS}"
       },
+      "protocolMappers": [
+        {
+          "name": "account-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.client.audience": "account", "access.token.claim": "true", "id.token.claim": "false", "introspection.token.claim": "true" }
+        },
+        {
+          "name": "account-client-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": { "usermodel.clientRoleMapping.clientId": "account", "claim.name": "resource_access.account.roles", "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false", "introspection.token.claim": "true" }
+        }
+      ],
       "defaultClientScopes": [
+        "basic",
         "profile",
         "email",
         "web-origins",
         "aud-users",
+        "aud-iam",
         "lokoon-roles",
         "lokoon-identity",
         "users:read",
@@ -1086,6 +1165,7 @@
       "serviceAccountsEnabled": true,
       "fullScopeAllowed": false,
       "defaultClientScopes": [
+        "basic",
         "aud-places",
         "aud-users",
         "lokoon-roles",
@@ -1109,6 +1189,7 @@
       "serviceAccountsEnabled": true,
       "fullScopeAllowed": false,
       "defaultClientScopes": [
+        "basic",
         "aud-events",
         "aud-users",
         "lokoon-roles",
@@ -1132,6 +1213,7 @@
       "serviceAccountsEnabled": true,
       "fullScopeAllowed": false,
       "defaultClientScopes": [
+        "basic",
         "aud-users",
         "lokoon-roles",
         "lokoon-identity",
@@ -1168,6 +1250,7 @@
         }
       ],
       "defaultClientScopes": [
+        "basic",
         "aud-iam",
         "aud-users",
         "lokoon-roles",
