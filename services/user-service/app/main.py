@@ -81,6 +81,7 @@ def create_app(
         outbox_task: asyncio.Task[None] | None = None
         publisher = None
         consumer = None
+        consumer_task: asyncio.Task[None] | None = None
 
         if cfg.enable_grpc_server:
             grpc_server, health_servicer, bound_port = build_grpc_server(
@@ -105,16 +106,28 @@ def create_app(
 
         if cfg.enable_rabbitmq_consumer:
             consumer = build_user_service_consumer(cfg, db_session_factory)
-            try:
-                await consumer.start()
-                logger.info("RabbitMQ consumer started on queue %s", cfg.rabbitmq_queue_name)
-            except Exception as exc:
-                logger.warning("RabbitMQ consumer failed to start on startup: %s", exc)
-                consumer = None
+
+            async def _start_consumer_with_retry() -> None:
+                # Broker may be down after a host/daemon restart; keep retrying instead of giving up.
+                delay = 2.0
+                while True:
+                    try:
+                        await consumer.start()
+                        logger.info("RabbitMQ consumer started on queue %s", cfg.rabbitmq_queue_name)
+                        return
+                    except Exception as exc:
+                        logger.warning("RabbitMQ consumer start failed, retrying in %.0fs: %s", delay, exc)
+                        await asyncio.sleep(delay)
+                        delay = min(delay * 2, 30.0)
+
+            consumer_task = asyncio.create_task(_start_consumer_with_retry())
 
         try:
             yield
         finally:
+            if consumer_task is not None:
+                consumer_task.cancel()
+                await asyncio.gather(consumer_task, return_exceptions=True)
             if consumer is not None:
                 await consumer.close()
             if outbox_relay is not None and outbox_task is not None:

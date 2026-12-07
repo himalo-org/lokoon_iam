@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -84,6 +85,7 @@ def create_app(
         outbox_worker: OutboxRelayWorker | None = None
         publisher: RabbitMQPublisher | None = None
         consumer = None
+        consumer_task: asyncio.Task[None] | None = None
 
         if enable_background_workers and cfg.rabbitmq_enabled:
             session_factory = get_session_factory()
@@ -95,12 +97,22 @@ def create_app(
             )
             outbox_worker.start()
 
-            try:
-                consumer = create_rabbitmq_consumer(cfg.rabbitmq_url, session_factory)
-                await consumer.start()
-            except Exception as exc:
-                logger.warning("RabbitMQ consumer startup skipped/failed: %s", exc)
-                consumer = None
+            consumer = create_rabbitmq_consumer(cfg.rabbitmq_url, session_factory)
+
+            async def _start_consumer_with_retry() -> None:
+                # Broker may be down after a host/daemon restart; keep retrying instead of giving up.
+                delay = 2.0
+                while True:
+                    try:
+                        await consumer.start()
+                        logger.info("RabbitMQ consumer started")
+                        return
+                    except Exception as exc:
+                        logger.warning("RabbitMQ consumer start failed, retrying in %.0fs: %s", delay, exc)
+                        await asyncio.sleep(delay)
+                        delay = min(delay * 2, 30.0)
+
+            consumer_task = asyncio.create_task(_start_consumer_with_retry())
 
         try:
             yield
@@ -109,6 +121,9 @@ def create_app(
                 await outbox_worker.stop()
             if publisher is not None:
                 await publisher.close()
+            if consumer_task is not None:
+                consumer_task.cancel()
+                await asyncio.gather(consumer_task, return_exceptions=True)
             if consumer is not None:
                 await consumer.close()
             await dispose_engine()

@@ -9,7 +9,8 @@ admins with no second factor yet, so they could never enroll. Now:
   admin without one        -> forced TOTP enrollment (lokoon-admin-mfa-enroll)
   admins skip lokoon-user-optional-mfa (no double OTP prompt)
 
-Also grants the lokoon-iam-management-api service account its realm-scoped admin roles, so the
+Also: `basic` scope (sub claim) on lokoon-* clients, Keycloak Account API access for the account
+portal, amr claim for admin MFA, SMTP from env. Also grants the lokoon-iam-management-api service account its realm-scoped admin roles, so the
 IAM API never needs the master-realm bootstrap admin.
 
 Idempotent. Usage: python scripts/keycloak_patch_existing_realm.py   (reads KC_URL, KC_BOOTSTRAP_ADMIN_*)
@@ -73,6 +74,102 @@ def grant_iam_api_admin_roles(c: httpx.Client) -> None:
     print(f"IAM API service account has {len(roles)} realm-management roles.")
 
 
+BASIC_SCOPE = {
+    "name": "basic",
+    "protocol": "openid-connect",
+    "attributes": {"include.in.token.scope": "false", "display.on.consent.screen": "false"},
+    "protocolMappers": [
+        {"name": "sub", "protocol": "openid-connect", "protocolMapper": "oidc-sub-mapper",
+         "config": {"introspection.token.claim": "true", "access.token.claim": "true"}},
+        {"name": "auth_time", "protocol": "openid-connect",
+         "protocolMapper": "oidc-usersessionmodel-note-mapper",
+         "config": {"user.session.note": "AUTH_TIME", "id.token.claim": "true",
+                    "introspection.token.claim": "true", "access.token.claim": "true",
+                    "claim.name": "auth_time", "jsonType.label": "long"}},
+    ],
+}
+
+
+def ensure_basic_scope(c: httpx.Client) -> None:
+    """KC 25+ only puts `sub` in access tokens via the built-in `basic` scope; the realm
+    template replaced the built-ins without it, so every API rejected tokens (no `sub`)."""
+    admin = f"{KC}/admin/realms/{REALM}"
+    scope = next((x for x in c.get(f"{admin}/client-scopes").json() if x["name"] == "basic"), None)
+    if scope is None:
+        c.post(f"{admin}/client-scopes", json=BASIC_SCOPE).raise_for_status()
+        scope = next(x for x in c.get(f"{admin}/client-scopes").json() if x["name"] == "basic")
+    def put_ok(url: str) -> None:  # 409 = already linked
+        r = c.put(url)
+        if r.status_code != 409:
+            r.raise_for_status()
+
+    put_ok(f"{admin}/default-default-client-scopes/{scope['id']}")
+    for client in c.get(f"{admin}/clients").json():
+        if client["clientId"].startswith("lokoon-"):  # built-in KC clients are read-only
+            put_ok(f"{admin}/clients/{client['id']}/default-client-scopes/{scope['id']}")
+    print("basic scope (sub claim) attached to all lokoon-* clients.")
+
+
+PORTAL_ACCOUNT_MAPPERS = (
+    {"name": "account-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+     "config": {"included.client.audience": "account", "access.token.claim": "true",
+                "id.token.claim": "false", "introspection.token.claim": "true"}},
+    {"name": "account-client-roles", "protocol": "openid-connect",
+     "protocolMapper": "oidc-usermodel-client-role-mapper",
+     "config": {"usermodel.clientRoleMapping.clientId": "account", "claim.name": "resource_access.account.roles",
+                "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true",
+                "id.token.claim": "false", "userinfo.token.claim": "false", "introspection.token.claim": "true"}},
+)
+
+
+def grant_portal_account_api(c: httpx.Client) -> None:
+    """The account portal calls Keycloak's Account REST API (sessions, credentials, linked
+    accounts), which needs aud=account plus the user's account roles in the token."""
+    admin = f"{KC}/admin/realms/{REALM}"
+    portal = c.get(f"{admin}/clients", params={"clientId": "lokoon-account-portal"}).json()[0]
+    have = {m["name"] for m in portal.get("protocolMappers", [])}
+    for mapper in PORTAL_ACCOUNT_MAPPERS:
+        if mapper["name"] not in have:
+            c.post(f"{admin}/clients/{portal['id']}/protocol-mappers/models", json=mapper).raise_for_status()
+    account = c.get(f"{admin}/clients", params={"clientId": "account"}).json()[0]
+    roles = [r for r in c.get(f"{admin}/clients/{account['id']}/roles").json()
+             if r["name"] in ("manage-account", "view-profile")]
+    c.post(f"{admin}/clients/{portal['id']}/scope-mappings/clients/{account['id']}", json=roles).raise_for_status()
+    # Organization invitations (notifications page) live in the IAM API.
+    aud_iam = next(x for x in c.get(f"{admin}/client-scopes").json() if x["name"] == "aud-iam")
+    r = c.put(f"{admin}/clients/{portal['id']}/default-client-scopes/{aud_iam['id']}")
+    if r.status_code != 409:
+        r.raise_for_status()
+    print("Account portal can call the Keycloak Account API and IAM API.")
+
+
+AMR_VALUES = {"auth-otp-form": "otp", "webauthn-authenticator": "hwk"}
+
+
+def enable_amr_claim(c: httpx.Client) -> None:
+    """Admin console + IAM API require amr/acr MFA evidence. Keycloak's AMR mapper only emits a
+    value for executions whose config sets default.reference.value; without it, admins who just
+    did TOTP were still told "Step-up MFA needed" and sensitive IAM calls were rejected."""
+    admin = f"{KC}/admin/realms/{REALM}"
+    for flow in c.get(f"{admin}/authentication/flows").json():
+        if flow.get("builtIn"):
+            continue
+        alias = flow["alias"]
+        for e in c.get(f"{admin}/authentication/flows/{alias}/executions").json():
+            value = AMR_VALUES.get(e.get("providerId", ""))
+            if value and not e.get("authenticationConfig"):
+                c.post(f"{admin}/authentication/executions/{e['id']}/config",
+                       json={"alias": f"lokoon-amr-{value}-{e['id'][:8]}",
+                             "config": {"default.reference.value": value}}).raise_for_status()
+    client = c.get(f"{admin}/clients", params={"clientId": "lokoon-admin-web"}).json()[0]
+    if not any(m["protocolMapper"] == "oidc-amr-mapper" for m in client.get("protocolMappers", [])):
+        c.post(f"{admin}/clients/{client['id']}/protocol-mappers/models",
+               json={"name": "amr", "protocol": "openid-connect", "protocolMapper": "oidc-amr-mapper",
+                     "config": {"id.token.claim": "true", "access.token.claim": "true",
+                                "introspection.token.claim": "true"}}).raise_for_status()
+    print("amr claim (otp/hwk) enabled for lokoon-admin-web.")
+
+
 def apply_smtp(c: httpx.Client) -> None:
     """Realm import runs once; push the SMTP server from env to an existing realm."""
     host = os.getenv("SMTP_HOST", "")
@@ -126,6 +223,9 @@ def main() -> int:
                 c.post(f"{BASE}/executions/{new['id']}/raise-priority").raise_for_status()
 
     grant_iam_api_admin_roles(c)
+    ensure_basic_scope(c)
+    grant_portal_account_api(c)
+    enable_amr_claim(c)
     apply_smtp(c)
 
     if any(e.get("displayName") == "lokoon-admin-mfa-enroll" for e in executions("lokoon-browser")):
@@ -151,6 +251,7 @@ def main() -> int:
         config={"alias": "lokoon-cond-not-admin-mfa-role",
                 "config": {"condUserRole": "mfa_required", "negate": "true"}})
 
+    enable_amr_claim(c)  # again: the OTP execution added above needs its amr config too
     for e in executions("lokoon-browser"):
         print("  " * e["level"] + f"{e.get('displayName')} {e['requirement']}")
     return 0

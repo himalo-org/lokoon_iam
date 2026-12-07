@@ -10,7 +10,7 @@ interface AdminUserRow {
   email?: string | null;
   username?: string | null;
   full_name?: string | null;
-  status?: string;
+  enabled?: boolean; // Keycloak user representation; false = suspended
 }
 
 export default function UsersPage() {
@@ -193,7 +193,7 @@ export default function UsersPage() {
                   <td className="px-4 py-3 text-slate-600">{u.email ?? "—"}</td>
                   <td className="px-4 py-3">
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                      {u.status ?? "active"}
+                      {u.enabled === false ? "suspended" : "active"}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right space-x-2">
@@ -204,7 +204,7 @@ export default function UsersPage() {
                     >
                       {selectedUserId === u.id ? "Hide Details" : "Inspect"}
                     </button>
-                    {u.status === "suspended" ? (
+                    {u.enabled === false ? (
                       <button
                         type="button"
                         onClick={() => reactivateMutation.mutate(u.id)}
