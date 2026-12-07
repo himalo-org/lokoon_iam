@@ -246,6 +246,41 @@ services:
     networks:
       - lokoon-iam-net
 
+  # One-shot: keeps the existing realm in line with the template (realm import only runs on
+  # first boot): scopes/mappers, client URLs (KC_LOKOON_*), SMTP. Runs on every `up`.
+  keycloak-config:
+    build:
+      context: .
+      dockerfile: apps/iam-management-api/Dockerfile
+    container_name: lokoon-iam-keycloak-config
+    restart: "no"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    command: [".venv/bin/python", "/scripts/keycloak_patch_existing_realm.py"]
+    volumes:
+      - ./scripts:/scripts:ro
+    environment:
+      KC_URL: http://keycloak:8080
+      KC_REALM: ${KC_REALM:-lokoon}
+      KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
+      KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS: ${KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS:-}
+      KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS: ${KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS:-}
+      KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS: ${KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS:-}
+      KC_LOKOON_ADMIN_WEB_REDIRECT_URIS: ${KC_LOKOON_ADMIN_WEB_REDIRECT_URIS:-}
+      KC_LOKOON_ADMIN_WEB_WEB_ORIGINS: ${KC_LOKOON_ADMIN_WEB_WEB_ORIGINS:-}
+      KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS: ${KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_START_TLS: ${SMTP_START_TLS:-true}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
+      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
+    networks:
+      - lokoon-iam-net
+
   iam-management-api:
     build:
       context: .

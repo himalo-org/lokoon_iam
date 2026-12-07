@@ -13,7 +13,9 @@ Also: `basic` scope (sub claim) on lokoon-* clients, Keycloak Account API access
 portal, amr claim for admin MFA, client URLs + SMTP from env. Also grants the lokoon-iam-management-api service account its realm-scoped admin roles, so the
 IAM API never needs the master-realm bootstrap admin.
 
-Idempotent. Usage: python scripts/keycloak_patch_existing_realm.py   (reads KC_URL, KC_BOOTSTRAP_ADMIN_*)
+Idempotent. Runs automatically as the `keycloak-config` Compose service (IAM API service account).
+Manual: python scripts/keycloak_patch_existing_realm.py   (reads KC_URL and KC_CLIENT_IAM_MGMT_API_SECRET,
+or KC_BOOTSTRAP_ADMIN_*)
 """
 
 from __future__ import annotations
@@ -31,12 +33,22 @@ BASE = f"{KC}/admin/realms/{REALM}/authentication"
 
 
 def _token() -> str:
-    resp = httpx.post(
-        f"{KC}/realms/master/protocol/openid-connect/token",
-        data={"grant_type": "password", "client_id": "admin-cli",
-              "username": os.getenv("KC_BOOTSTRAP_ADMIN_USERNAME", "kc-bootstrap-admin"),
-              "password": os.environ["KC_BOOTSTRAP_ADMIN_PASSWORD"]},
-    )
+    """Prefer the IAM API service account (realm-management roles, no master password needed);
+    fall back to the master-realm bootstrap admin."""
+    secret = os.getenv("KC_CLIENT_IAM_MGMT_API_SECRET")
+    if secret:
+        resp = httpx.post(
+            f"{KC}/realms/{REALM}/protocol/openid-connect/token",
+            data={"grant_type": "client_credentials", "client_id": "lokoon-iam-management-api",
+                  "client_secret": secret},
+        )
+    else:
+        resp = httpx.post(
+            f"{KC}/realms/master/protocol/openid-connect/token",
+            data={"grant_type": "password", "client_id": "admin-cli",
+                  "username": os.getenv("KC_BOOTSTRAP_ADMIN_USERNAME", "kc-bootstrap-admin"),
+                  "password": os.environ["KC_BOOTSTRAP_ADMIN_PASSWORD"]},
+        )
     resp.raise_for_status()
     return resp.json()["access_token"]
 
@@ -62,9 +74,15 @@ def grant_iam_api_admin_roles(c: httpx.Client) -> None:
     rm = c.get(f"{admin}/clients", params={"clientId": "realm-management"}).json()[0]
     roles = [r for r in c.get(f"{admin}/clients/{rm['id']}/roles").json() if r["name"] in IAM_API_ADMIN_ROLES]
     assert len(roles) == len(IAM_API_ADMIN_ROLES), [r["name"] for r in roles]
-    c.post(f"{admin}/users/{sa['id']}/role-mappings/clients/{rm['id']}", json=roles).raise_for_status()
+    # Only POST what is missing: when this script runs as that service account it can read
+    # but not necessarily re-grant its own roles.
+    have_roles = {r["name"] for r in c.get(f"{admin}/users/{sa['id']}/role-mappings/clients/{rm['id']}").json()}
+    if missing := [r for r in roles if r["name"] not in have_roles]:
+        c.post(f"{admin}/users/{sa['id']}/role-mappings/clients/{rm['id']}", json=missing).raise_for_status()
     # fullScopeAllowed=false: roles reach the token only if scope-mapped too.
-    c.post(f"{admin}/clients/{client['id']}/scope-mappings/clients/{rm['id']}", json=roles).raise_for_status()
+    scoped = {r["name"] for r in c.get(f"{admin}/clients/{client['id']}/scope-mappings/clients/{rm['id']}").json()}
+    if missing := [r for r in roles if r["name"] not in scoped]:
+        c.post(f"{admin}/clients/{client['id']}/scope-mappings/clients/{rm['id']}", json=missing).raise_for_status()
     # lokoon-roles only applies to human role holders, so the SA needs its own client-role mapper.
     have = {m["name"] for m in client.get("protocolMappers", [])}
     for mapper in SA_MAPPERS:

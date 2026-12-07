@@ -9,6 +9,7 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 - Account portal: tokens now carry `aud=account` + account roles (Keycloak Account API: sessions, credentials, linked accounts) and `aud-iam` (org invitations).
 - Admin console: `amr` claim for OTP/WebAuthn, so MFA is recognised and step-up works; session cookie split into <4 KB chunks (browsers dropped the ~7 KB cookie, bouncing sign-in back to the login page); Users list shows suspended users and offers Reactivate; rejected sign-ins show the reason.
 - `keycloak_patch_existing_realm.py` applies all of the above to existing realms, and pushes `KC_LOKOON_*_{REDIRECT_URIS,WEB_ORIGINS,POST_LOGOUT_URIS}` from env (fixes "Invalid parameter: redirect_uri" after moving to a public domain).
+- New one-shot Compose service `keycloak-config` runs `keycloak_patch_existing_realm.py` after Keycloak is healthy on every `up`, as the IAM API service account (no master password). Client URLs/SMTP from `.env` reach existing realms without manual steps.
 - user-service / iam-management-api retry the RabbitMQ consumer instead of giving up when the broker starts late.
 - TypeScript SDK 0.1.2: a 401 is refreshed and replayed only when the token is expired (`token_expired`/`invalid_token` or no error code), not on `token_invalid`, `invalid_audience`, etc.; a 5xx/429 from the token endpoint no longer signs the user out (only 400/401 end the session).
 
