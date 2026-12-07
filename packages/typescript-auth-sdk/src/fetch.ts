@@ -18,6 +18,15 @@ export class ApiError extends AuthSdkError {
   }
 }
 
+const RETRYABLE_401_ERRORS = new Set(["token_expired", "invalid_token"]);
+
+/** 401 without an RFC 6750 error code, or with an expiry-type one. */
+export function isRetryable401(res: Response): boolean {
+  const challenge = res.headers.get("WWW-Authenticate") ?? "";
+  const match = /error="([^"]+)"/i.exec(challenge);
+  return !match?.[1] || RETRYABLE_401_ERRORS.has(match[1].toLowerCase());
+}
+
 export function createAuthenticatedFetch(
   client: LokoonAuthClient,
   options: AuthenticatedFetchOptions = {}
@@ -39,7 +48,11 @@ export function createAuthenticatedFetch(
       return firstResponse;
     }
 
-    // Attempt silent refresh once on 401 and replay request
+    // Refresh + replay only when a new token can help. A 401 that names another cause
+    // (token_invalid, invalid_audience, ...) would fail again and just hammer the token endpoint.
+    if (!isRetryable401(firstResponse)) {
+      return firstResponse;
+    }
     const session = client.getSession();
     if (!session?.refreshToken) {
       return firstResponse;

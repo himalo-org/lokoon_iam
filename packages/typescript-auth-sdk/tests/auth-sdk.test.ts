@@ -428,3 +428,53 @@ describe("safeReturnPath", () => {
     expect(safeReturnPath("/.//evil.com")).toBe("/evil.com");
   });
 });
+
+describe("401 retry and refresh resilience", () => {
+  const tokenUrl = "https://auth.lokoon.local/token";
+  const newClient = (fetchFn: typeof fetch) => {
+    const client = new LokoonAuthClient({
+      issuer: "https://auth.lokoon.local/realms/lokoon",
+      clientId: "lokoon-places-web",
+      redirectUri: "https://places.lokoon.local/cb",
+      endpoints: { authorizationEndpoint: "https://auth.lokoon.local/auth", tokenEndpoint: tokenUrl },
+      fetchFn,
+    });
+    client.saveSession({
+      accessToken: "at", refreshToken: "rt", tokenType: "Bearer",
+      expiresAt: Date.now() - 1000, // expired -> getValidAccessToken refreshes
+      scopes: [], claims: {} as never, realmRoles: [], clientRoles: {}, allRoles: [],
+      permissions: [], organizationRoles: [],
+    });
+    return client;
+  };
+
+  it("does not refresh or replay on a 401 that names a non-expiry cause", async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      calls.push(String(input));
+      if (String(input) === tokenUrl) {
+        return new Response(JSON.stringify({ access_token: makeJwt(makeAccessClaims({ jti: "at2" })), refresh_token: "rt2", token_type: "Bearer", expires_in: 300 }), { status: 200 });
+      }
+      return new Response("{}", { status: 401, headers: { "WWW-Authenticate": 'Bearer error="token_invalid"' } });
+    });
+    const client = newClient(fetchMock);
+    const res = await createAuthenticatedFetch(client, { fetchFn: fetchMock })("https://api.local/x");
+    expect(res.status).toBe(401);
+    // one refresh for the expired token up front, one API call, no second refresh/replay
+    expect(calls).toEqual([tokenUrl, "https://api.local/x"]);
+  });
+
+  it("keeps the session when the token endpoint is temporarily unavailable", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response("down", { status: 503 }));
+    const client = newClient(fetchMock);
+    await expect(client.silentRefresh()).rejects.toMatchObject({ code: "refresh_unavailable" });
+    expect(client.getSession()).not.toBeNull();
+  });
+
+  it("ends the session when the refresh token is rejected", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('{"error":"invalid_grant"}', { status: 400 }));
+    const client = newClient(fetchMock);
+    await expect(client.silentRefresh()).rejects.toMatchObject({ code: "refresh_failed" });
+    expect(client.getSession()).toBeNull();
+  });
+});

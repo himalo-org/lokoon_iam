@@ -4,6 +4,14 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Fixed (2026-12-07, browser testing)
+- Keycloak realm: added the built-in `basic` scope (KC 25+ only emits `sub` through it); every API rejected tokens with 401 "missing sub".
+- Account portal: tokens now carry `aud=account` + account roles (Keycloak Account API: sessions, credentials, linked accounts) and `aud-iam` (org invitations).
+- Admin console: `amr` claim for OTP/WebAuthn, so MFA is recognised and step-up works; session cookie split into <4 KB chunks (browsers dropped the ~7 KB cookie, bouncing sign-in back to the login page); Users list shows suspended users and offers Reactivate; rejected sign-ins show the reason.
+- `keycloak_patch_existing_realm.py` applies all of the above to existing realms, and pushes `KC_LOKOON_*_{REDIRECT_URIS,WEB_ORIGINS,POST_LOGOUT_URIS}` from env (fixes "Invalid parameter: redirect_uri" after moving to a public domain).
+- user-service / iam-management-api retry the RabbitMQ consumer instead of giving up when the broker starts late.
+- TypeScript SDK 0.1.2: a 401 is refreshed and replayed only when the token is expired (`token_expired`/`invalid_token` or no error code), not on `token_invalid`, `invalid_audience`, etc.; a 5xx/429 from the token endpoint no longer signs the user out (only 400/401 end the session).
+
 ### Added
 - Real SMTP instead of Mailpit: the Mailpit container is gone; Keycloak and notification-service read `SMTP_HOST/PORT/USERNAME/PASSWORD/START_TLS/USE_TLS/FROM_*` from `.env` (credentials JSON-escaped into the realm). `scripts/keycloak_patch_existing_realm.py` pushes them to an existing realm.
 - Per-service login mode: editing an application now syncs Keycloak (status, auth mode, realm, redirect/origin/logout URIs) before commit, so suspending an app or switching it to `external_independent` really stops central login. The old-realm client is disabled, not deleted, so switches can be undone.

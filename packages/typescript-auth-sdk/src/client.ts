@@ -321,6 +321,15 @@ export class LokoonAuthClient {
       body: form.toString(),
     });
     if (!res.ok) {
+      // Only 400/401 (invalid_grant, revoked/expired refresh token) end the session. A 5xx or
+      // 429 while Keycloak restarts is transient: keep the session so the next call can retry.
+      if (res.status !== 400 && res.status !== 401) {
+        throw new AuthSdkError(
+          "refresh_unavailable",
+          `Silent refresh temporarily unavailable (status ${res.status})`,
+          res.status
+        );
+      }
       this.clearSession();
       const err = new AuthSdkError(
         "refresh_failed",
