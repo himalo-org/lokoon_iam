@@ -16,8 +16,8 @@ Because **Lokoon Places** (`D:\lokoon_places`) and **Lokoon Events** (`D:\lokoon
   - PostgreSQL: `5433` (`POSTGRES_HOST_PORT`)
   - Redis 7: `6380` (`REDIS_HOST_PORT`)
   - RabbitMQ: `5673` AMQP (`RABBITMQ_AMQP_HOST_PORT`), `15673` Mgmt localhost-only (`RABBITMQ_MGMT_HOST_PORT`)
-  - Email: no local mail server. Keycloak and notification-service use the real SMTP server set by `SMTP_*` in `.env`.
-  - Keycloak 26: `8180` HTTP (`KEYCLOAK_HTTP_HOST_PORT`), `9100` Mgmt (`KEYCLOAK_MGMT_HOST_PORT`)
+  - Email: no local mail server. auth-service and notification-service use the real SMTP server set by `SMTP_*` in `.env` (with `SMTP_HOST` empty in development, auth-service logs the mail instead).
+  - auth-service (OIDC provider, ADR 0006): `8005` HTTP (`AUTH_SERVICE_HOST_PORT`); also served by the gateway at `/realms/*`, `/resources/*` and `/api/auth/*`
   - NGINX Gateway: `8080` HTTP (`GATEWAY_HTTP_HOST_PORT`), `8444` HTTPS (`GATEWAY_HTTPS_HOST_PORT`)
   - Observability: `9090` Prometheus, `3100` Grafana, `4317`/`4318` OTel Collector
   - Phase 3/5 Apps & Services: `8001` IAM API, `50051` IAM gRPC, `8002` User API, `50052` User gRPC, `8003` Notification, `8004` Audit, `3101` Account Portal, `3102` Admin Portal
@@ -35,15 +35,15 @@ Because **Lokoon Places** (`D:\lokoon_places`) and **Lokoon Events** (`D:\lokoon
 ```bash
 cp .env.example .env
 # Populate non-default secrets in .env before starting
-docker compose up -d postgres redis rabbitmq keycloak
+docker compose up -d postgres redis rabbitmq auth-service nginx-gateway
 ```
 
 ### Infrastructure Health Verification Checklist
-- [ ] PostgreSQL healthy; isolated databases initialized (`keycloak`, `lokoon_iam`, `lokoon_user_service`, `lokoon_audit`, `lokoon_notifications`).
-- [ ] Keycloak 26 realm `lokoon` imported; `GET /.well-known/openid-configuration` and JWKS endpoint return HTTP `200` JSON.
+- [ ] PostgreSQL healthy; isolated databases initialized (`lokoon_auth`, `lokoon_iam`, `lokoon_user_service`, `lokoon_audit`, `lokoon_notifications`).
+- [ ] auth-service healthy (`/health/ready`); realm `lokoon` seeded; `GET /realms/lokoon/.well-known/openid-configuration` and JWKS return HTTP `200` JSON.
 - [ ] RabbitMQ healthy; topic exchange `iam.events` and retry/DLQ topology declared.
-- [ ] Redis 7 healthy; `SMTP_*` set in `.env` (existing realm: `python scripts/keycloak_patch_existing_realm.py` applies them to Keycloak).
-- [ ] NGINX API Gateway routes `/api/auth/*`, `/api/iam/*`, `/api/users/*`, `/api/events/*`, `/api/places/*`, `/api/admin/*` and strips untrusted `X-User-*` / `X-Identity-*` headers.
+- [ ] Redis 7 healthy; `SMTP_*` set in `.env` (auth-service reads them on start).
+- [ ] NGINX API Gateway routes `/realms/*`, `/resources/*`, `/api/auth/*`, `/api/iam/*`, `/api/users/*`, `/api/events/*`, `/api/places/*`, `/api/admin/*` and strips untrusted `X-User-*` / `X-Identity-*` headers.
 
 ---
 
@@ -52,7 +52,8 @@ docker compose up -d postgres redis rabbitmq keycloak
 1. Apply Alembic migrations for each service database (`user-service`, `iam-management-api`, `audit-service`, `notification-service`).
 2. Start backend services and workers (`user-service` REST + gRPC, `iam-management-api`, `audit-service`, `notification-service`).
 3. Start `apps/admin-console` and `apps/account-portal` via Next.js or Compose profiles.
-4. Existing Keycloak realm (import runs only on first boot): `python scripts/keycloak_patch_existing_realm.py`.
+4. Clients, roles, scopes and client URLs (`KC_LOKOON_*`) are upserted by auth-service on every start; nothing to patch by hand.
+5. Migrating from Keycloak: `docker compose run --rm auth-service lokoon-auth-service import-keycloak <keycloak-db-url> lokoon` (idempotent; keeps user ids, passwords, OTP, roles, links). See ADR 0006.
 
 ---
 
@@ -62,19 +63,19 @@ Render: `kubectl kustomize infrastructure/kubernetes/base` (CI renders it and va
 
 ### What you must provide (blocking)
 1. **Cluster add-ons:** External Secrets Operator with a `ClusterSecretStore` named `vault-backend`, cert-manager, an ingress controller (Traefik by default) and a CNI that enforces NetworkPolicy.
-2. **Secrets:** fill each Vault path listed in `secrets-templates.yaml` with the keys in its `lokoon.io/required-keys` annotation. Generate every value fresh. Startup fails fast on dev placeholders: Postgres init (`REQUIRE_DB_SECRETS`), Keycloak realm render (`REQUIRE_REALM_SECRETS`), and every Python service when `ENVIRONMENT=production`.
-3. **Domains:** copy `base/config.env` into an overlay and set the hosts, SMTP and `GW_CORS_ORIGIN_REGEX` (dots escaped). Keycloak refuses to start while any client URL is localhost or `example.com`. Set the ACME email in `cert-manager.yaml`.
+2. **Secrets:** fill each Vault path listed in `secrets-templates.yaml` with the keys in its `lokoon.io/required-keys` annotation. Generate every value fresh. Startup fails fast on dev placeholders: Postgres init (`REQUIRE_DB_SECRETS`), auth-service and every Python service when `ENVIRONMENT=production`.
+3. **Domains:** copy `base/config.env` into an overlay and set the hosts, SMTP and `GW_CORS_ORIGIN_REGEX` (dots escaped). auth-service refuses to start while any client URL is localhost or `example.com`, `AUTH_PUBLIC_URL` isn't https, or SMTP is unset. Set the ACME email in `cert-manager.yaml`.
 4. **Images:** CI pushes `ghcr.io/<owner>/<service>:<git-sha>` on main. Pin them in the overlay:
-   `kustomize edit set image ghcr.io/lokoon/iam-management-api=ghcr.io/<owner>/iam-management-api:<sha>` (repeat for all 6).
+   `kustomize edit set image ghcr.io/lokoon/iam-management-api=ghcr.io/<owner>/iam-management-api:<sha>` (repeat for all 7, including `auth-service`).
    Set the repo variables `ACCOUNT_PORTAL_PUBLIC_ENV` and `ADMIN_CONSOLE_PUBLIC_ENV` (newline-separated `NEXT_PUBLIC_*=...` lines). The portals inline them at build time.
 5. **Ingress namespace:** if your ingress controller isn't in `kube-system`, edit `allow-ingress-controller-to-edge` in `network-policies.yaml`.
 
 ### What the manifests do
-- All pods: non-root, read-only root filesystem (except Keycloak), all capabilities dropped, seccomp `RuntimeDefault`, no service-account token. The `lokoon-iam` namespace enforces Pod Security `restricted`.
+- All pods: non-root, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`, no service-account token. The `lokoon-iam` namespace enforces Pod Security `restricted`.
 - Python services run `alembic upgrade head` as an init container (guarded by a Postgres advisory lock), then probe `/readyz` (readiness) and `/healthz` (liveness).
-- Keycloak renders the realm from the same template Compose uses and imports it on first boot only. On existing realms, run `scripts/keycloak_patch_existing_realm.py`.
-- The IAM API authenticates as its own service account with realm-scoped admin roles. It has no master-realm credentials, so creating isolated realms is an operator task in production.
-- Only `/realms` and `/resources` of Keycloak are public. Reach the Keycloak admin console with `kubectl -n lokoon-iam port-forward svc/keycloak 8080`.
+- auth-service migrates its schema and seeds realms/clients/roles on start under a Postgres advisory lock, so replicas can start together. Probes: `/health/ready`, `/health/live`.
+- The IAM API authenticates as its own service account with realm-scoped admin roles. It has no master-realm credentials, so creating isolated realms is an operator task in production (set `AUTH_PLATFORM_ADMIN_SECRET` only for that task, then unset it).
+- Only `/realms` and `/resources` of auth-service are public. The Admin REST API (`/admin/realms`) is internal; reach it with `kubectl -n lokoon-iam port-forward svc/auth-service 8005`.
 - NetworkPolicy: default-deny in `lokoon-iam` and `lokoon-data`. Traffic is open inside `lokoon-iam`, and every cross-namespace path is listed.
 - Backups: the `postgres-backup` CronJob writes nightly `pg_dump -Fc` of every database plus globals to the `postgres-backups` PVC (14-day retention) and verifies each dump with `pg_restore --list`. **Copy that PVC off-cluster** (Velero or snapshots).
 
@@ -84,7 +85,7 @@ kubectl -n lokoon-data exec -it postgres-0 -- sh
 createdb restore_check && pg_restore --no-owner --no-acl -d restore_check /path/to/<db>.dump
 psql -d restore_check -c '\dt' && dropdb restore_check
 ```
-Last verified locally on 2026-12-06: the Keycloak dump restored all 101 tables.
+Last verified locally on 2026-12-08 (`tests/test_load_and_reliability.py`, `lokoon_auth` + 4 service DBs).
 
 ### Not included (add when needed)
 - An OTEL collector in-cluster (`OTEL_ENABLED=false` in K8s; set the endpoint when you deploy one) and Prometheus/Grafana (scrape ports are allowed from `lokoon-monitoring`).

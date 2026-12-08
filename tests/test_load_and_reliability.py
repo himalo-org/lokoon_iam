@@ -43,7 +43,7 @@ from scripts.backup_restore import backup_all, restore_database, verify_manifest
 @pytest.mark.asyncio
 async def test_100_concurrent_jwt_validations_with_scalable_bloom_filter() -> None:
     m2m = ClientCredentialsTokenProvider(
-        token_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/token",
+        token_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/token",
         client_id="lokoon-iam-management-api",
         client_secret="dev_iam_mgmt_api_secret_change_me",
         scopes=("iam:read",),
@@ -55,8 +55,8 @@ async def test_100_concurrent_jwt_validations_with_scalable_bloom_filter() -> No
 
     validator = JWTValidator(
         AuthConfig(
-            issuer="http://localhost:8180/realms/lokoon",
-            jwks_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/certs",
+            issuer="http://localhost:8005/realms/lokoon",
+            jwks_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/certs",
             audiences=("lokoon-iam-management-api", "account"),
         ),
         revocation_filter=rev_filter,
@@ -83,7 +83,7 @@ async def test_concurrent_cross_service_event_registration_no_overbooking() -> N
     jwk_dict["use"] = "sig"
     jwk_dict["alg"] = "RS256"
 
-    issuer = "http://localhost:8180/realms/lokoon"
+    issuer = "http://localhost:8005/realms/lokoon"
     jwks_url = f"{issuer}/protocol/openid-connect/certs"
     cache = JWKSCache(
         jwks_url,

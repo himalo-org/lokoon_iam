@@ -59,7 +59,7 @@ spec:
       operator: In
       values:
       - nginx-gateway
-      - keycloak
+      - auth-service
       - account-portal
       - admin-console
   policyTypes:
@@ -72,6 +72,8 @@ spec:
     ports:
     - protocol: TCP
       port: 8080
+    - protocol: TCP
+      port: 8005
     - protocol: TCP
       port: 3101
     - protocol: TCP
@@ -92,7 +94,7 @@ spec:
       - user-service
       - notification-service
       - audit-service
-      - keycloak
+      - auth-service
   policyTypes:
   - Egress
   egress:
@@ -119,7 +121,7 @@ spec:
     - key: app.kubernetes.io/name
       operator: In
       values:
-      - keycloak
+      - auth-service
       - notification-service
   policyTypes:
   - Egress
@@ -188,7 +190,7 @@ spec:
           kubernetes.io/metadata.name: lokoon-monitoring
     ports:
     - protocol: TCP
-      port: 9000
+      port: 8005
     - protocol: TCP
       port: 8001
     - protocol: TCP

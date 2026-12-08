@@ -5,7 +5,7 @@ import { adminFetch } from "@/lib/api-client";
 
 export default function SystemPage() {
   const issuer =
-    process.env.NEXT_PUBLIC_KEYCLOAK_ISSUER ?? "http://localhost:8180/realms/lokoon";
+    process.env.NEXT_PUBLIC_KEYCLOAK_ISSUER ?? "http://localhost:8005/realms/lokoon";
 
   const jwksQuery = useQuery({
     queryKey: ["admin", "system", "jwks"],
@@ -18,7 +18,7 @@ export default function SystemPage() {
 
   const reconcileMutation = useMutation({
     mutationFn: () =>
-      adminFetch<{ status?: string; details?: unknown }>("/iam/reconcile", {
+      adminFetch<{ status?: string; details?: unknown }>("/iam/reconcile/keycloak", {
         method: "POST",
         body: JSON.stringify({ dry_run: true }),
       }),
@@ -32,7 +32,7 @@ export default function SystemPage() {
             System Health &amp; Signing Keys
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Inspect active Keycloak JWKS keys and run dry-run IAM reconciliation.
+            Inspect active auth-service JWKS keys and run dry-run IAM reconciliation.
           </p>
         </div>
         <button

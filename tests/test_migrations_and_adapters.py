@@ -154,7 +154,7 @@ async def test_migration_engine_idempotent_antitakeover_and_rollback() -> None:
 @pytest.mark.asyncio
 async def test_places_and_events_auth_bridges_and_consumers() -> None:
     priv, pub = _generate_rsa_pair()
-    issuer = "http://localhost:8180/realms/lokoon"
+    issuer = "http://localhost:8005/realms/lokoon"
     now = datetime.now(UTC)
 
     places_token = jwt.encode(

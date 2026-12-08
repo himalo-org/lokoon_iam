@@ -130,7 +130,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 Sign in to manage your Lokoon account
               </h1>
               <p className="mt-2 max-w-xl text-sm text-slate-600">
-                Authenticate securely via Keycloak OIDC with PKCE to manage your profile,
+                Authenticate securely via Lokoon ID (OIDC with PKCE) to manage your profile,
                 passkeys &amp; MFA, active sessions, notifications, and privacy consents.
               </p>
               <div className="mt-6 flex flex-wrap items-center gap-3">

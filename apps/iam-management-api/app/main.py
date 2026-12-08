@@ -65,8 +65,7 @@ def build_default_keycloak_admin(settings: Settings) -> KeycloakAdminClient:
         realm=settings.kc_realm,
         client_id=settings.kc_client_id,
         client_secret=settings.kc_client_secret,
-        admin_username=settings.kc_bootstrap_admin_username,
-        admin_password=settings.kc_bootstrap_admin_password,
+        platform_admin_secret=settings.platform_admin_secret,
         timeout_seconds=settings.kc_request_timeout_seconds,
     )
 

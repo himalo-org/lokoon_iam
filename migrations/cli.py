@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Operation mode (default: dry-run)",
     )
     parser.add_argument("--batch-id", default=None, help="Optional migration batch identifier")
-    parser.add_argument("--keycloak-url", default="http://127.0.0.1:8180")
+    parser.add_argument("--keycloak-url", default="http://127.0.0.1:8005")  # auth-service Admin REST
     parser.add_argument("--keycloak-realm", default="lokoon")
     parser.add_argument("--keycloak-client-id", default=None)
     parser.add_argument("--keycloak-client-secret", default=None)

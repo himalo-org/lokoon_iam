@@ -27,7 +27,7 @@ export function getServerConfig(): AdminServerConfig {
   const kcIssuerUrl = (
     process.env.KC_ISSUER_URL ??
     process.env.NEXT_PUBLIC_KEYCLOAK_ISSUER ??
-    `http://localhost:8180/realms/${kcRealm}`
+    `http://localhost:8005/realms/${kcRealm}`
   ).replace(/\/+$/, "");
 
   return {
@@ -37,7 +37,7 @@ export function getServerConfig(): AdminServerConfig {
     ),
     kcIssuerUrl,
     kcInternalUrl: (
-      process.env.KC_INTERNAL_URL ?? "http://127.0.0.1:8180"
+      process.env.KC_INTERNAL_URL ?? "http://127.0.0.1:8005"
     ).replace(/\/+$/, ""),
     kcRealm,
     clientId: process.env.KC_CLIENT_ID ?? "lokoon-admin-web",

@@ -51,7 +51,7 @@ def jwt_factory(rsa_keypair: dict[str, Any]):
         roles: list[str] | None = None,
         scopes: str = "openid profile",
         aud: str = "lokoon-audit-service",
-        iss: str = "http://localhost:8180/realms/lokoon",
+        iss: str = "http://localhost:8005/realms/lokoon",
         exp_delta: timedelta = timedelta(minutes=10),
         extra: dict[str, Any] | None = None,
     ) -> str:
@@ -87,8 +87,8 @@ async def audit_app(tmp_path, rsa_keypair: dict[str, Any]):
     settings = Settings(
         database_url=db_url,
         rabbitmq_enabled=False,
-        auth_issuer="http://localhost:8180/realms/lokoon",
-        auth_jwks_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/certs",
+        auth_issuer="http://localhost:8005/realms/lokoon",
+        auth_jwks_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/certs",
         auth_audiences="lokoon-audit-service",
         auth_failure_threshold=5,
         auth_failure_window_seconds=300,

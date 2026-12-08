@@ -12,3 +12,6 @@
 *.log
 *.db
 *.sqlite
+
+# Rust build output
+**/target/

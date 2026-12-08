@@ -181,7 +181,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 Sign in to Lokoon IAM Admin Console
               </h1>
               <p className="mt-2 max-w-xl text-sm text-slate-600">
-                Confidential BFF authentication via Keycloak OIDC + PKCE. Administrative roles
+                Confidential BFF authentication via Lokoon ID (OIDC + PKCE). Administrative roles
                 and MFA verification are enforced server-side.
               </p>
               {signInError && (
@@ -197,7 +197,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 className="mt-6 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
               >
                 <LogIn className="h-4 w-4" />
-                Sign in with Keycloak Admin SSO
+                Sign in with Lokoon Admin SSO
               </button>
             </div>
           ) : (

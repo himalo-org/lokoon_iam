@@ -56,7 +56,7 @@ server {
         access_log off;
         default_type application/json;
         include /etc/nginx/snippets/security-cors.conf;
-        return 200 '{"status":"ok","service":"lokoon-api-gateway","routes":["/healthz","/api/auth/","/api/iam/","/api/users/","/api/notifications/","/api/audit/","/api/events/","/api/places/","/api/admin/"],"portals":{"account":"http://localhost:3101","admin":"http://localhost:3102","keycloak":"http://localhost:8180"}}';
+        return 200 '{"status":"ok","service":"lokoon-api-gateway","routes":["/healthz","/api/auth/","/api/iam/","/api/users/","/api/notifications/","/api/audit/","/api/events/","/api/places/","/api/admin/"],"portals":{"account":"http://localhost:3101","admin":"http://localhost:3102","auth":"http://localhost:8005"}}';
     }
 
     location = /healthz {
@@ -70,8 +70,18 @@ server {
         return 404;
     }
 
-    # OIDC / Auth endpoints -> Keycloak
-    # Strict rate limit and small body limit on authentication routes
+    # OIDC / Auth endpoints -> auth-service. Login pages and the account console use
+    # root-relative /realms/... links, so they are served unprefixed; /api/auth/ keeps the API alias.
+    # Admin REST (/admin/realms) is internal-only: iam-management-api calls auth-service directly.
+    location ~ ^/(realms|resources)/ {
+        limit_req zone=auth_limit burst=20 nodelay;
+        client_max_body_size 64k;
+
+        include /etc/nginx/snippets/proxy-headers.conf;
+        set $auth_upstream "http://auth-service${GW_SVC_SUFFIX}:8005";
+        proxy_pass $auth_upstream;
+    }
+
     location /api/auth/ {
         if ($request_method = OPTIONS) {
             return 418;
@@ -83,9 +93,9 @@ server {
         include /etc/nginx/snippets/proxy-headers.conf;
         proxy_set_header X-Forwarded-Prefix /api/auth;
 
-        set $keycloak_upstream "http://keycloak${GW_SVC_SUFFIX}:8080";
+        set $auth_upstream "http://auth-service${GW_SVC_SUFFIX}:8005";
         rewrite ^/api/auth/(.*)$ /$1 break;
-        proxy_pass $keycloak_upstream;
+        proxy_pass $auth_upstream;
     }
 
     # IAM Management API

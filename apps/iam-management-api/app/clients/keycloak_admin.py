@@ -1,4 +1,5 @@
-"""Async Keycloak 26 Admin REST client with service-account and bootstrap-admin auth."""
+"""Async client for the auth-service Admin REST API (Keycloak-compatible): realm service account,
+plus the master-realm platform-admin client for explicit cross-realm operations."""
 
 from __future__ import annotations
 
@@ -107,8 +108,7 @@ class KeycloakAdminClient:
         realm: str,
         client_id: str | None = None,
         client_secret: str | None = None,
-        admin_username: str | None = None,
-        admin_password: str | None = None,
+        platform_admin_secret: str | None = None,
         timeout_seconds: float = 10.0,
         async_client: httpx.AsyncClient | None = None,
     ) -> None:
@@ -116,8 +116,7 @@ class KeycloakAdminClient:
         self.realm = realm
         self.client_id = client_id
         self.client_secret = client_secret
-        self.admin_username = admin_username
-        self.admin_password = admin_password
+        self.platform_admin_secret = platform_admin_secret
         self.timeout_seconds = timeout_seconds
         self._external_client = async_client
         self._token: _CachedToken | None = None
@@ -129,7 +128,7 @@ class KeycloakAdminClient:
         return httpx.AsyncClient(timeout=self.timeout_seconds)
 
     async def _fetch_token(self, *, force_bootstrap: bool = False) -> str:
-        # Master bootstrap admin is used ONLY for explicit cross-realm operations and is never
+        # The master platform-admin client is used ONLY for explicit cross-realm operations and is never
         # cached or used as a fallback: a 401/403 for the service account must surface, not escalate.
         if force_bootstrap:
             return await self._fetch_token_unlocked_bootstrap()
@@ -170,17 +169,16 @@ class KeycloakAdminClient:
             return access_token
 
     async def _fetch_token_unlocked_bootstrap(self) -> str:
-        if not (self.admin_username and self.admin_password):
+        if not self.platform_admin_secret:
             raise KeycloakSyncError(
-                "Cross-realm operation needs Keycloak bootstrap admin credentials; "
+                "Cross-realm operation needs the platform-admin client secret (AUTH_PLATFORM_ADMIN_SECRET); "
                 "in production create isolated realms as an operator task"
             )
         token_url = f"{self.base_url}/realms/master/protocol/openid-connect/token"
         data = {
-            "grant_type": "password",
-            "client_id": "admin-cli",
-            "username": self.admin_username,
-            "password": self.admin_password,
+            "grant_type": "client_credentials",
+            "client_id": "lokoon-platform-admin",
+            "client_secret": self.platform_admin_secret,
         }
         try:
             if self._external_client is not None:
@@ -191,7 +189,7 @@ class KeycloakAdminClient:
             resp.raise_for_status()
             body = resp.json()
         except Exception as exc:
-            raise KeycloakSyncError(f"Keycloak bootstrap admin authentication failed: {exc}") from exc
+            raise KeycloakSyncError(f"Platform-admin authentication failed: {exc}") from exc
 
         return str(body["access_token"])
 

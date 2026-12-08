@@ -25,12 +25,12 @@ class Settings(BaseSettings):
         alias="IAM_DATABASE_URL",
     )
 
-    kc_public_url: str = Field(default="http://localhost:8180", alias="KC_PUBLIC_URL")
-    kc_internal_url: str = Field(default="http://localhost:8180", alias="KC_INTERNAL_URL")
+    kc_public_url: str = Field(default="http://localhost:8005", alias="KC_PUBLIC_URL")
+    kc_internal_url: str = Field(default="http://localhost:8005", alias="KC_INTERNAL_URL")
     kc_realm: str = Field(default="lokoon", alias="KC_REALM")
-    kc_issuer_url: str = Field(default="http://localhost:8180/realms/lokoon", alias="KC_ISSUER_URL")
+    kc_issuer_url: str = Field(default="http://localhost:8005/realms/lokoon", alias="KC_ISSUER_URL")
     kc_jwks_url: str = Field(
-        default="http://localhost:8180/realms/lokoon/protocol/openid-connect/certs",
+        default="http://localhost:8005/realms/lokoon/protocol/openid-connect/certs",
         alias="KC_JWKS_URL",
     )
     kc_client_id: str = Field(default="lokoon-iam-management-api", alias="KC_CLIENT_ID")
@@ -38,15 +38,8 @@ class Settings(BaseSettings):
         default="dev_iam_mgmt_api_secret_change_me",
         alias="KC_CLIENT_IAM_MGMT_API_SECRET",
     )
-    # Master-realm admin: only for explicit cross-realm ops (isolated realms). Unset in production.
-    kc_bootstrap_admin_username: str = Field(
-        default="",
-        alias="KC_BOOTSTRAP_ADMIN_USERNAME",
-    )
-    kc_bootstrap_admin_password: str = Field(
-        default="",
-        alias="KC_BOOTSTRAP_ADMIN_PASSWORD",
-    )
+    # Master-realm platform-admin client: only for explicit cross-realm ops (isolated realms). Unset in production.
+    platform_admin_secret: str = Field(default="", alias="AUTH_PLATFORM_ADMIN_SECRET")
     kc_request_timeout_seconds: float = Field(default=10.0, alias="KC_REQUEST_TIMEOUT_SECONDS")
 
     auth_audience: str = Field(default="lokoon-iam-management-api", alias="AUTH_AUDIENCE")

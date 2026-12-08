@@ -35,8 +35,8 @@ from sqlalchemy.ext.asyncio import (
 )
 
 TEST_SCHEMA = "iam_test"
-TEST_ISSUER = "http://localhost:8180/realms/lokoon"
-TEST_JWKS_URL = "http://localhost:8180/realms/lokoon/protocol/openid-connect/certs"
+TEST_ISSUER = "http://localhost:8005/realms/lokoon"
+TEST_JWKS_URL = "http://localhost:8005/realms/lokoon/protocol/openid-connect/certs"
 TEST_AUDIENCE = "lokoon-iam-management-api"
 TEST_KID = "test-rs256-key-1"
 

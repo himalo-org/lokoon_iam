@@ -401,17 +401,17 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
 
   it("builds realm-isolated OidcConfig with distinct issuer and JWKS endpoints", () => {
     const cfg = createKeycloakRealmConfig({
-      baseUrl: "http://localhost:8180/",
+      baseUrl: "http://localhost:8005/",
       realm: "partner-booking",
       clientId: "partner-booking-web",
       redirectUri: "http://localhost:3200/auth/callback",
     });
-    expect(cfg.issuer).toBe("http://localhost:8180/realms/partner-booking");
+    expect(cfg.issuer).toBe("http://localhost:8005/realms/partner-booking");
     expect(cfg.endpoints?.jwksUri).toBe(
-      "http://localhost:8180/realms/partner-booking/protocol/openid-connect/certs"
+      "http://localhost:8005/realms/partner-booking/protocol/openid-connect/certs"
     );
     expect(cfg.endpoints?.authorizationEndpoint).toBe(
-      "http://localhost:8180/realms/partner-booking/protocol/openid-connect/auth"
+      "http://localhost:8005/realms/partner-booking/protocol/openid-connect/auth"
     );
   });
 });

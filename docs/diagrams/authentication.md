@@ -6,7 +6,7 @@
 sequenceDiagram
     actor User
     participant App as "Web / Flutter Mobile\n(@himalo-org/auth-sdk)"
-    participant KC as "Keycloak 26\n(Realm: lokoon)"
+    participant KC as "auth-service (Rust)\n(Realm: lokoon)"
     participant GW as "NGINX Gateway"
     participant API as "Product / IAM API\n(lokoon-auth-sdk)"
 
@@ -34,7 +34,7 @@ sequenceDiagram
 sequenceDiagram
     actor Admin
     participant Portal as "lokoon-admin-web"
-    participant KC as "Keycloak 26"
+    participant KC as "auth-service"
     participant IAM as "iam-management-api"
 
     Admin->>Portal: Trigger privileged op (assign super_admin / rotate secret)
@@ -57,7 +57,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant Caller as "Events / Places API"
-    participant KC as "Keycloak 26"
+    participant KC as "auth-service"
     participant US as "user-service (gRPC v1)"
 
     Caller->>KC: POST /token (grant_type=client_credentials, client_id, client_secret)

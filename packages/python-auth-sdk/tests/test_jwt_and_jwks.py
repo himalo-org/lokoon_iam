@@ -290,17 +290,17 @@ async def test_auth_config_for_realm_isolates_issuers_and_multi_issuer_validator
     priv_iso, jwk_iso = _generate_rsa_pair("iso-kid-1")
 
     cfg_shared = AuthConfig.for_realm(
-        base_url="http://localhost:8180",
+        base_url="http://localhost:8005",
         realm="lokoon",
         audiences=("lokoon-places-api",),
     )
     cfg_iso = AuthConfig.for_realm(
-        base_url="http://localhost:8180",
+        base_url="http://localhost:8005",
         realm="partner-app",
         audiences=("partner-app-api",),
     )
-    assert cfg_shared.issuer == "http://localhost:8180/realms/lokoon"
-    assert cfg_iso.issuer == "http://localhost:8180/realms/partner-app"
+    assert cfg_shared.issuer == "http://localhost:8005/realms/lokoon"
+    assert cfg_iso.issuer == "http://localhost:8005/realms/partner-app"
 
     shared_cache = JWKSCache(
         cfg_shared.jwks_url,

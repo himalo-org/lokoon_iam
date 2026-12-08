@@ -66,9 +66,9 @@ async def _all_ready(client: httpx.AsyncClient) -> bool:
     return all(code == 200 for code in codes)
 
 
-async def test_keycloak_outage_does_not_break_or_slow_token_validation() -> None:
+async def test_auth_service_outage_does_not_break_or_slow_token_validation() -> None:
     token = await ClientCredentialsTokenProvider(
-        token_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/token",
+        token_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/token",
         client_id="lokoon-iam-management-api",
         client_secret="dev_iam_mgmt_api_secret_change_me",
         scopes=("iam:read", "users:read"),
@@ -79,7 +79,7 @@ async def test_keycloak_outage_does_not_break_or_slow_token_validation() -> None
         before = {u: (await client.get(u, headers=auth)).status_code for u in PROTECTED_URLS}  # warms JWKS caches
         assert any(code != 401 for code in before.values()), f"token not accepted anywhere: {before}"
 
-        with paused("lokoon-iam-keycloak"):
+        with paused("lokoon-iam-auth-service"):
             for url in PROTECTED_URLS:
                 start = time.perf_counter()
                 code = (await client.get(url, headers=auth)).status_code
@@ -88,7 +88,7 @@ async def test_keycloak_outage_does_not_break_or_slow_token_validation() -> None
                 assert elapsed < FAST_S, f"{url}: {elapsed:.1f}s during Keycloak outage"
 
         assert await _wait_until(
-            lambda: _ok(client, "http://localhost:8180/realms/lokoon/.well-known/openid-configuration"), 60
+            lambda: _ok(client, "http://localhost:8005/realms/lokoon/.well-known/openid-configuration"), 60
         ), "Keycloak did not recover"
 
 
@@ -143,5 +143,5 @@ async def test_rabbitmq_outage_consumers_reconnect() -> None:
 @pytest.fixture(autouse=True)
 def _never_leave_paused() -> Iterator[None]:
     yield
-    for c in ("lokoon-iam-keycloak", "lokoon-iam-postgres", "lokoon-iam-rabbitmq"):
+    for c in ("lokoon-iam-auth-service", "lokoon-iam-postgres", "lokoon-iam-rabbitmq"):
         subprocess.run(["docker", "unpause", c], capture_output=True, check=False)  # no-op if running

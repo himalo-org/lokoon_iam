@@ -8,7 +8,7 @@ flowchart TB
         WEB["Web Apps & Portals\n(Places, Events, Account, Admin)"]
         MOB["Mobile App\n(Flutter PKCE)"]
         NGX["NGINX API Gateway\n(Rate Limit, CORS, Strip X-User-*)"]
-        KC["Keycloak 26\n(Realm: lokoon, OIDC, JWKS, MFA)"]
+        KC["auth-service (Rust)\n(Realm: lokoon, OIDC, JWKS, MFA)"]
     end
 
     subgraph IAM["Lokoon IAM Core Services"]
@@ -24,7 +24,7 @@ flowchart TB
     end
 
     subgraph Storage["Isolated Databases & Brokers"]
-        DB_KC[("PostgreSQL: keycloak")]
+        DB_KC[("PostgreSQL: lokoon_auth")]
         DB_US[("PostgreSQL: lokoon_user_service")]
         DB_IAM[("PostgreSQL: lokoon_iam")]
         DB_AUD[("PostgreSQL: lokoon_audit")]
@@ -53,7 +53,7 @@ flowchart TB
     IAMAPI --- REDIS
     NGX --- REDIS
 
-    IAMAPI -->|"Keycloak Admin API"| KC
+    IAMAPI -->|"Admin REST (Keycloak-compatible)"| KC
     US -->|"Outbox"| RMQ
     IAMAPI -->|"Outbox"| RMQ
     RMQ --> AUD

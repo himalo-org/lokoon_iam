@@ -9,7 +9,13 @@
 
 | Scope | Last Executed | Result | Observed Details |
 | :--- | :--- | :--- | :--- |
-| Phase 1 Infrastructure & Keycloak 26 | `2026-12-06` | `Passed` | Core containers healthy; OIDC discovery, JWKS, gateway `/`, `/healthz`, and `/api/*/healthz` returned HTTP `200` |
+| auth-service unit (Rust) | `2026-12-08` | `Passed` | `cargo fmt` + `cargo clippy --all-targets -D warnings` clean; `cargo test`: `17 passed` |
+| auth-service conformance (live, `:8005`, mailpit) | `2026-12-08` | `Passed` | `pytest -q`: `42 passed in 27.16s` (OIDC core, MFA/recovery/step-up, email verify/reset/magic link/execute-actions, Admin REST least privilege + realms, Account REST, passkeys via software authenticator, OIDC brokering) |
+| Root `tests/` against auth-service | `2026-12-08` | `Passed` | `pytest -q tests`: `24 passed` (admin MFA enforcement 8, outages, gRPC/RabbitMQ/OIDC E2E, gateway security, migrations/adapters, backup/restore) |
+| Service suites after cut-over | `2026-12-08` | `Passed` | iam-management-api `25 passed`, user-service `13`, notification-service `20`, audit-service `7`, python-auth-sdk `16`, TS SDK `15`, account-portal `5`, admin-console `8`; both portals `tsc --noEmit` clean |
+| Keycloak → auth-service import | `2026-12-08` | `Passed` | Live realm: `imported=1 skipped=0`, id kept. Copy of the Keycloak DB with a seeded Argon2 user: correct password logs in, wrong one 401, hash upgraded to Argon2id `m=19456,t=2` |
+| Browser (Chrome DevTools, real Chrome) | `2026-12-08` | `Passed` after 4 fixes | Portal: register → verify via emailed link → signed in; TOTP from displayed key; recovery codes; sign-in with recovery code; sessions/credentials/apps pages; sign-out. Admin console: super_admin forced TOTP enrollment → "MFA Fresh"; users list; JWKS; dry-run reconcile 9/9 clients. Fixed: bare-origin post-logout redirect, discoverable passkeys, password "last changed", reconcile route. Passkey ceremony in real Chrome not run (no virtual authenticator in this tool) |
+| Phase 1 Infrastructure & Keycloak 26 (historical) | `2026-12-06` | `Passed` | Core containers healthy; OIDC discovery, JWKS, gateway `/`, `/healthz`, and `/api/*/healthz` returned HTTP `200` |
 | Phase 2 `packages/proto` | `2026-12-06` | `Passed` | `pytest -q`: `4 passed in 0.13s` |
 | Phase 2 `packages/event-contracts` | `2026-12-06` | `Passed` | `pytest -q`: `6 passed in 0.43s` |
 | Phase 2 `packages/python-auth-sdk` | `2026-12-06` | `Passed` | `pytest -q`: `12 passed, 1 warning in 1.22s` (Bloom filter, JTI revocation, `AuthConfig.for_realm` & `MultiIssuerJWTValidator`) |

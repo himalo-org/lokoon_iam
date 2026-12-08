@@ -5,7 +5,7 @@ resources:
   - network-policies.yaml
   - data-tier.yaml
   - backup.yaml
-  - keycloak.yaml
+  - auth-service.yaml
   - services.yaml
   - pdb.yaml
   - hpa.yaml
@@ -13,7 +13,6 @@ resources:
   - secrets-templates.yaml
   # ConfigMaps generated from the same files Docker Compose mounts (no copies to drift).
   - ../../nginx
-  - ../../keycloak
   - ../../postgresql
 configMapGenerator:
   - name: lokoon-iam-config
@@ -22,6 +21,8 @@ configMapGenerator:
       - config.env
 # CI pins these to the commit SHA (kustomize edit set image ...). Never deploy :latest.
 images:
+  - name: ghcr.io/lokoon/auth-service
+    newTag: REPLACE_WITH_GIT_SHA
   - name: ghcr.io/lokoon/iam-management-api
     newTag: REPLACE_WITH_GIT_SHA
   - name: ghcr.io/lokoon/user-service

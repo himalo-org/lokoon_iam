@@ -47,7 +47,7 @@ async def test_live_grpc_user_service_and_benchmark() -> None:
 
     # 3. Authenticated gRPC call using live Keycloak M2M token + latency benchmark
     m2m = ClientCredentialsTokenProvider(
-        token_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/token",
+        token_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/token",
         client_id="lokoon-user-service",
         client_secret="dev_user_service_secret_change_me",
         scopes=("users:read",),
@@ -119,7 +119,7 @@ async def test_live_oidc_pkce_bff_login_and_auth_guards() -> None:
         login_resp = await client.get("http://localhost:3102/api/auth/login?returnTo=/users")
         assert login_resp.status_code in {302, 307}
         loc = login_resp.headers["location"]
-        assert "http://localhost:8180/realms/lokoon/protocol/openid-connect/auth" in loc
+        assert "http://localhost:8005/realms/lokoon/protocol/openid-connect/auth" in loc
         assert "code_challenge_method=S256" in loc
         assert "client_id=lokoon-admin-web" in loc
         assert "lokoon_admin_pkce=" in login_resp.headers.get("set-cookie", "")

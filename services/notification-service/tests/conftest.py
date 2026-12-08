@@ -109,7 +109,7 @@ def jwt_factory(rsa_keypair: dict[str, Any]):
         roles: list[str] | None = None,
         scopes: str = "openid profile",
         aud: str = "lokoon-notification-service",
-        iss: str = "http://localhost:8180/realms/lokoon",
+        iss: str = "http://localhost:8005/realms/lokoon",
         exp_delta: timedelta = timedelta(minutes=10),
     ) -> str:
         now = datetime.now(UTC)
@@ -146,8 +146,8 @@ async def notif_app(tmp_path, rsa_keypair: dict[str, Any]):
         rabbitmq_url="amqp://test:test-only-pass@localhost:5672/",
         webhook_signing_master_key="test-only-webhook-signing-key-0123456789",
         rabbitmq_enabled=False,
-        auth_issuer="http://localhost:8180/realms/lokoon",
-        auth_jwks_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/certs",
+        auth_issuer="http://localhost:8005/realms/lokoon",
+        auth_jwks_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/certs",
         auth_audiences="lokoon-notification-service",
         ssrf_block_private_ips=True,
         delivery_max_attempts=3,
