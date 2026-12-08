@@ -110,13 +110,23 @@ Set client attributes through the Admin REST API (`POST/PUT /admin/realms/{realm
     "claim.tenant": "attr:tenant",      // first value of user attribute "tenant"
     "claim.teams":  "attrs:teams",      // the whole list
     "claim.plan":   "static:pro",       // constant
-    "access.token.lifespan": "900"      // per-client access token TTL, 60..86400 s
+    "access.token.lifespan": "900",     // per-client access token TTL, 60..86400 s
+    "pkce.code.challenge.method": "S256" // require PKCE for this confidential client too
 } }
 ```
 
 Mapped claims go into access tokens, ID tokens and userinfo for that client. Identity and authorization
 claims (`sub`, `iss`, `aud`, `exp`, `scope`, `realm_access`, `resource_access`, `email`,
 `global_user_id`, `org_*`, …) can't be overridden. A mapper that names one is ignored.
+
+Public clients (SPAs, mobile) always require PKCE S256. A `code_verifier` sent for a code that was
+issued without a challenge is rejected (PKCE downgrade, RFC 9700 §2.1.1).
+
+### Overload
+
+When the database pool is exhausted, endpoints answer `503` with `Retry-After: 1` instead of `500`.
+Load balancers and the SDKs' M2M clients retry once; raise `DB_MAX_CONNECTIONS` or add replicas if it
+persists (mind the role's `CONNECTION LIMIT`).
 
 ### Token introspection (RFC 7662)
 

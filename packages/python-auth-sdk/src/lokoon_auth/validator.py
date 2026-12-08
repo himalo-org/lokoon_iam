@@ -9,7 +9,7 @@ from typing import Any
 import jwt
 from jwt import InvalidTokenError
 
-from lokoon_auth.bloom import RevokedTokenBloomFilter
+from lokoon_auth.bloom import RevokedTokenBloomFilter, revocation_keys
 from lokoon_auth.exceptions import (
     InvalidAlgorithmError,
     InvalidAudienceError,
@@ -181,12 +181,11 @@ class JWTValidator:
         signing_key = await self.jwks_cache.get_signing_key(kid)
         claims = self._decode_and_verify(token, signing_key, alg)
         principal = self._build_principal(claims)
-        if (
-            self.revocation_filter is not None
-            and principal.jti
-            and await self.revocation_filter.is_revoked(principal.jti)
-        ):
-            raise TokenInvalidError("JWT has been revoked")
+        if self.revocation_filter is not None:
+            iat = _iat(claims)
+            for key, by_time in revocation_keys(claims):
+                if await self.revocation_filter.is_revoked(key, iat if by_time else None):
+                    raise TokenInvalidError("JWT has been revoked")
         if self.extra_check is not None:
             self.extra_check(principal)
         return principal
@@ -196,12 +195,11 @@ class JWTValidator:
         signing_key = self.jwks_cache.get_signing_key_sync(kid)
         claims = self._decode_and_verify(token, signing_key, alg)
         principal = self._build_principal(claims)
-        if (
-            self.revocation_filter is not None
-            and principal.jti
-            and self.revocation_filter.is_revoked_sync(principal.jti)
-        ):
-            raise TokenInvalidError("JWT has been revoked")
+        if self.revocation_filter is not None:
+            iat = _iat(claims)
+            for key, by_time in revocation_keys(claims):
+                if self.revocation_filter.is_revoked_sync(key, iat if by_time else None):
+                    raise TokenInvalidError("JWT has been revoked")
         if self.extra_check is not None:
             self.extra_check(principal)
         return principal
@@ -249,6 +247,11 @@ class MultiIssuerJWTValidator:
 
     def validate_token_sync(self, token: str) -> AuthenticatedPrincipal:
         return self._select_validator(token).validate_token_sync(token)
+
+
+def _iat(claims: dict[str, Any]) -> float | None:
+    iat = claims.get("iat")
+    return float(iat) if isinstance(iat, (int, float)) else None
 
 
 def _opt_str(value: Any) -> str | None:

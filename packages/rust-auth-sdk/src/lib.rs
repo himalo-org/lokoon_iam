@@ -137,11 +137,10 @@ pub struct Principal {
 }
 
 impl Principal {
-    /// Realm, client or organization role.
+    /// Realm or organization role. Client roles only count through [`Principal::has_client_role`]:
+    /// a role named "admin" on some other app's client must not pass here.
     pub fn has_role(&self, role: &str) -> bool {
-        self.realm_roles.contains(role)
-            || self.organization_roles.contains(role)
-            || self.client_roles.values().any(|r| r.contains(role))
+        self.realm_roles.contains(role) || self.organization_roles.contains(role)
     }
     pub fn has_any_role(&self, roles: &[&str]) -> bool {
         roles.iter().any(|r| self.has_role(r))
@@ -267,7 +266,12 @@ impl Validator {
 
     /// Accepts a raw token or an `Authorization` header value (`Bearer ...`).
     pub async fn validate(&self, token: &str) -> Result<Principal, Error> {
-        let token = token.strip_prefix("Bearer ").unwrap_or(token).trim();
+        let token = token.trim();
+        // The auth scheme is case-insensitive (RFC 7235).
+        let token = match token.get(..7) {
+            Some(p) if p.eq_ignore_ascii_case("bearer ") => token[7..].trim(),
+            _ => token,
+        };
         if token.is_empty() {
             return Err(Error::Missing);
         }
@@ -331,8 +335,17 @@ impl Validator {
         if let Some(hit) = self.cached(kid).await {
             return Ok(hit);
         }
-        // Single-flight; a stale cache keeps serving known kids while the IdP is down.
-        let _g = self.refresh.lock().await;
+        // Single-flight. A known kid with a stale cache doesn't queue behind a refresh that may be
+        // hanging on a down IdP: it's served from cache while that refresh runs.
+        let _g = match self.refresh.try_lock() {
+            Ok(g) => g,
+            Err(_) => {
+                if let Some(hit) = self.keys.read().await.by_kid.get(kid).cloned() {
+                    return Ok(hit);
+                }
+                self.refresh.lock().await
+            }
+        };
         if let Some(hit) = self.cached(kid).await {
             return Ok(hit);
         }
@@ -449,23 +462,41 @@ impl ClientCredentials {
         if let Some(s) = &self.scope {
             form.push(("scope", s));
         }
-        let resp = self
-            .http
-            .post(&self.token_url)
-            .form(&form)
-            .send()
-            .await
-            .map_err(|e| Error::Upstream(e.to_string()))?;
-        let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| Error::Upstream(e.to_string()))?;
+        let mut attempt = 0;
+        let (status, body) = loop {
+            let resp = self
+                .http
+                .post(&self.token_url)
+                .form(&form)
+                .send()
+                .await
+                .map_err(|e| Error::Upstream(e.to_string()))?;
+            let status = resp.status();
+            // Overloaded or rate-limited: one retry after Retry-After (at most 2 s).
+            let wait = matches!(status.as_u16(), 429 | 503)
+                .then(|| {
+                    resp.headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                        .unwrap_or(1)
+                })
+                .filter(|s| *s <= 2);
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            match wait {
+                Some(secs) if attempt == 0 => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(secs)).await;
+                }
+                _ => break (status, body),
+            }
+        };
         let token = body["access_token"]
             .as_str()
             .ok_or_else(|| Error::Upstream(format!("token endpoint {status}: {body}")))?
             .to_string();
-        let ttl = body["expires_in"].as_u64().unwrap_or(60).saturating_sub(30);
+        let expires_in = body["expires_in"].as_u64().unwrap_or(60);
+        // Refresh 30 s early, but short-lived tokens are still cached for half their life.
+        let ttl = expires_in.saturating_sub(30).max(expires_in / 2);
         *c = Some((token.clone(), Instant::now() + Duration::from_secs(ttl)));
         Ok(token)
     }
@@ -542,6 +573,13 @@ pub mod axum {
     impl Authenticated {
         pub fn require_role(&self, role: &str) -> Result<&Principal, Rejection> {
             self.require(|p| p.has_role(role))
+        }
+        pub fn require_client_role(
+            &self,
+            client: &str,
+            role: &str,
+        ) -> Result<&Principal, Rejection> {
+            self.require(|p| p.has_client_role(client, role))
         }
         pub fn require_scope(&self, scope: &str) -> Result<&Principal, Rejection> {
             self.require(|p| p.has_scope(scope))

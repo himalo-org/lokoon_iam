@@ -63,6 +63,37 @@ Postgres. Login = full browser flow (authorize page → POST credentials → 302
   The last one is reproduced exactly by 4 × 20 connections: the last two replicas starved with pool timeouts.
   K8s now sets `DB_MAX_CONNECTIONS=8`.
 
+## 2c. Re-run after the SDK and PKCE changes (`2026-12-08`, round 2)
+
+Reproducible with [`tools/loadgen`](tools/loadgen/main.go) (closed-loop, comma-separated URLs round-robin):
+`go run tools/loadgen/main.go -url <url>[,<url>...] -c 200 -n 60000 [-method POST -basic id:secret -body ...]`.
+Same setup as §2b: pod-sized replicas (1 CPU, 512 MiB, `DB_MAX_CONNECTIONS=8`, rate limits off), one Postgres,
+everything on one host.
+
+| Replicas | JWKS (c=200) | `client_credentials` (c=200) | `username-available` (c=200) | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | 41,332 rps · p99 10.0 ms | 656 rps · p99 339 ms | 32,242 rps · p99 13.9 ms | 0 |
+| 2 | 35,752 rps · p99 35.0 ms | 995 rps · p99 294 ms | 70,082 rps · p99 29.0 ms | 0 |
+| 4 | 78,163 rps · p99 31.9 ms | 1,977 rps · p99 149 ms | 81,697 rps · p99 29.5 ms | 0 |
+
+- M2M token issuing scales 3.0× from 1 to 4 replicas, and p99 latency halves. JWKS and username checks
+  need no DB on the hot path and are bounded by the shared host and load generator (hence the noisy JWKS row).
+- With rate limits on (the default), the same load gets `429` after the per-IP budget: that's intended.
+- An accidental overcommit (a 5th replica with a 20-connection pool, 52 > the role's `CONNECTION LIMIT 50`)
+  produced 6 pool timeouts as `500`. They are now `503` + `Retry-After: 1`, and the SDK M2M clients retry once.
+
+**SDK validation cost** (warm JWKS cache, per request):
+
+| SDK | Token | 1 core | Parallel |
+| :--- | :--- | :--- | :--- |
+| Go (`go test -bench .`) | RS256 | 40 µs (25k/s) | 12.4 µs/op at 4 cores (~80k/s) |
+| Go | ES256 | 72 µs (14k/s) | 14.7 µs/op at 8 cores |
+| Python (`JWTValidator`) | RS256 | 121 µs (8.2k/s) | per process |
+| Python + revocation filter (100k revoked keys) | RS256 | 145 µs (6.9k/s) | per process |
+
+**Revocation propagation** (live): a session revoked in auth-service is rejected by notification-service
+~0.5 s later, through the per-replica `follow_revocations` queue; a fresh sign-in is accepted.
+
 ## 2. Measured Benchmark Runs (`2026-12-06`)
 
 Executed via `D:\lokoon_iam\.venv\Scripts\python.exe -m pytest -s -v`:

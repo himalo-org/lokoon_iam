@@ -4,6 +4,33 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Production readiness (2026-12-08)
+- **auth-service didn't announce sign-ups or disable/enable.** Only deletions, credentials, sessions and security alerts reached the bus, so user-service kept disabled users `active` (and would have kept them active for Places/Events) and created profiles without username or verified status. Migration `0004_user_lifecycle_events` publishes `iam.user.created`, `iam.user.verified`, `iam.user.suspended` and `iam.user.reactivated` (service accounts excluded). Verified live: disable → `suspended` in user-service; a suspended user's tokens are also revoked on every pod via the revocation feed. Conformance `test_user_lifecycle_is_announced`.
+- Correction: user-service *does* apply auth-service deletions (all user events carry version 1); the earlier "version-gated" concern was wrong. Verified live.
+- RabbitMQ (Compose): removed the dead `iam.audit.events` / `iam.notifications.events` queues from the definitions (they had no consumer and grew forever); the unconsumed `iam.places.sync` / `iam.events.sync` queues are capped by a policy (7 days, 100k messages, oldest dropped; publishers are never refused). The revocation feed survived a broker restart (re-verified: rejected 0.25 s after revoke).
+- Checked: kubeconform strict on the rendered manifests (57 valid, 12 CRDs skipped); `cargo audit`, `pip-audit` (7 projects) and `pnpm audit` (3 projects) clean apart from the documented `rsa` ignore (auth-service never does a private-key operation with it; in the Rust SDK it's a test-only dependency).
+
+### Expert review round 2 (2026-12-08) ([review §6](docs/reviews/2026-12-08-expert-review.md#6-round-2-same-day-sdks-usernames-push-devices-native-apps), [benchmarks §2c](BENCHMARKS.md))
+- **Security:** PKCE downgrade rejected (`code_verifier` for a code issued without a challenge, RFC 9700 §2.1.1). Confidential clients can require PKCE with `pkce.code.challenge.method=S256`; the Admin API no longer claims PKCE for clients where it isn't enforced.
+- **Revocation reaches every replica:** `lokoon_events.follow_revocations` (exclusive queue per process) + `RevokedTokenBloomFilter.apply_event` (session revoke, revoke-all, user suspended/deleted). Wired into user-service and notification-service. Measured: rejected ~0.5 s after revoke.
+- **Overload:** DB pool exhaustion returns `503` + `Retry-After: 1` (was `500`). Go/Rust/Python M2M clients retry once on `429`/`503`.
+- **Benchmarks reproducible:** `tools/loadgen`; Go `BenchmarkValidate`. 1→4 pod-sized replicas: M2M 656→1,977 tokens/s, 0 errors.
+
+### Fixed (2026-12-08) — SDK bug hunt
+- **Go/Rust: client roles passed realm-role checks.** `HasRole`/`RequireRole` (Go) and `has_role`/`require_role` (Rust) matched any client's roles, so "admin" on another app's client passed `RequireRole("admin")`. Now realm + organization roles only; new `RequireClientRole` / `require_client_role`. TypeScript `hasRole`/`hasAnyRole`/`hasAllRoles` without `clientId` had the same bug (UI gating) and now follow the same rule. All four SDKs now agree. **Breaking** for callers that relied on it (none in this repo; admin-console roles are realm roles).
+- **Python: session and user revocation did nothing.** iam-management-api revokes `user:<id>` and session ids, but the validator only checked `jti`. It now checks `jti`, `sid` and `user:<sub|global_user_id>`; session/user revocations reject tokens issued before them (re-login works). The exact record is now pruned after `retention_seconds` (was unbounded).
+- Go/Rust: `bearer` (lowercase) scheme was rejected (RFC 7235: case-insensitive).
+- Go/Rust: with a stale JWKS cache and a hanging IdP, every request queued behind the refresh (up to the 5 s timeout). Known kids are now served from cache while a refresh is in flight.
+- Go: JWKS body read without a size limit (now 1 MiB).
+- Go/Rust/Python M2M: tokens with `expires_in` ≤ 30 s were never cached (a token request per call). Now cached for at least half their life.
+- TypeScript: two tabs refreshing at once replayed the rotated refresh token, which auth-service treats as theft and revokes the session. Refresh now holds a Web Lock and reuses the other tab's result.
+- TypeScript: a forged/stray callback (`state` mismatch) deleted the pending PKCE state, cancelling the real login. It's now kept until the state matches.
+- TypeScript: discovery didn't check that the document's `issuer` equals the configured one (mix-up protection, OIDC Discovery 4.3).
+
+### Fixed (2026-12-08) — found by browser testing (emulated Pixel 8)
+- Auth pages overflowed phone screens (card 92vw + padding, cut off on the right). Card is now border-box with responsive padding: sign-in, sign-up, hand-off and every other auth page fit a 412 px screen.
+- Deleting a user in auth-service (Admin API or realm deletion) published nothing, so user-service and notification-service never learned of it, and push tokens survived. Migration `0003_user_deleted_event` adds a trigger that publishes `iam.user.deleted` with the global user id. Verified live: token removed ~1 s after deletion.
+
 ### Added (2026-12-08) — push device token sync
 - notification-service stores users' push tokens (FCM/APNs/Web Push): `PUT/GET/DELETE /api/v1/notifications/devices` for apps, `GET /api/v1/notifications/users/{id}/devices` for senders (`notifications:send`, now granted to `lokoon-places-api`/`lokoon-events-api`). Upsert by token (moves between accounts), 20 per user, stale (>270 days) hidden from senders, deleted on `iam.user.deleted`. Storage only: no push sending. Migration `0002_push_devices` ([docs](services/notification-service/PUSH_DEVICES.md)).
 

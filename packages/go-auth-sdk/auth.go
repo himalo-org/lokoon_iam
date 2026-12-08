@@ -25,6 +25,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -120,17 +121,10 @@ type Principal struct {
 	Claims            map[string]any
 }
 
-// HasRole checks realm, client and organization roles.
+// HasRole checks realm and organization roles. Client roles only count through
+// HasClientRole: a role named "admin" on some other app's client must not pass here.
 func (p *Principal) HasRole(role string) bool {
-	if p.RealmRoles[role] || p.OrganizationRoles[role] {
-		return true
-	}
-	for _, r := range p.ClientRoles {
-		if r[role] {
-			return true
-		}
-	}
-	return false
+	return p.RealmRoles[role] || p.OrganizationRoles[role]
 }
 
 func (p *Principal) HasAnyRole(roles ...string) bool {
@@ -174,7 +168,10 @@ var b64 = base64.RawURLEncoding
 
 // Validate accepts a raw token or an Authorization header value ("Bearer ...").
 func (v *Validator) Validate(ctx context.Context, token string) (*Principal, error) {
-	token = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(token), "Bearer "))
+	token = strings.TrimSpace(token)
+	if len(token) > 7 && strings.EqualFold(token[:7], "bearer ") { // scheme is case-insensitive
+		token = strings.TrimSpace(token[7:])
+	}
 	if token == "" {
 		return nil, ErrMissing
 	}
@@ -381,7 +378,17 @@ func (v *Validator) key(ctx context.Context, kid string) (key, error) {
 	if k, ok := v.cached(kid); ok {
 		return k, nil
 	}
-	v.refresh.Lock() // single-flight
+	// Single-flight. A known kid with a stale cache doesn't queue behind a refresh that may be
+	// hanging on a down IdP: it's served from cache while that refresh runs.
+	if !v.refresh.TryLock() {
+		v.mu.RLock()
+		k, ok := v.keys[kid]
+		v.mu.RUnlock()
+		if ok {
+			return k, nil
+		}
+		v.refresh.Lock()
+	}
 	defer v.refresh.Unlock()
 	if k, ok := v.cached(kid); ok {
 		return k, nil
@@ -424,7 +431,7 @@ func (v *Validator) fetch(ctx context.Context) (map[string]key, error) {
 		return nil, fmt.Errorf("%w: JWKS status %d", ErrUpstream, resp.StatusCode)
 	}
 	var set struct{ Keys []jwk }
-	if err := json.NewDecoder(resp.Body).Decode(&set); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&set); err != nil {
 		return nil, fmt.Errorf("%w: JWKS json", ErrUpstream)
 	}
 	num := func(s string) *big.Int {
@@ -521,9 +528,21 @@ func Require(allow func(*Principal) bool) func(http.Handler) http.Handler {
 	}
 }
 
-// RequireRole allows callers holding any of the realm roles.
+// RequireRole allows callers holding any of the realm (or organization) roles.
 func RequireRole(roles ...string) func(http.Handler) http.Handler {
 	return Require(func(p *Principal) bool { return p.HasAnyRole(roles...) })
+}
+
+// RequireClientRole allows callers holding any of the roles on that client (resource_access).
+func RequireClientRole(client string, roles ...string) func(http.Handler) http.Handler {
+	return Require(func(p *Principal) bool {
+		for _, r := range roles {
+			if p.HasClientRole(client, r) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // RequireScope allows callers whose token carries every listed scope.
@@ -542,6 +561,21 @@ func RequireScope(scopes ...string) func(http.Handler) http.Handler {
 func FromContext(ctx context.Context) *Principal {
 	p, _ := ctx.Value(ctxKey{}).(*Principal)
 	return p
+}
+
+// retryAfter reports whether a 429/503 is worth one retry, and how long to wait (≤ 2 s).
+func retryAfter(resp *http.Response) (time.Duration, bool) {
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
+		return 0, false
+	}
+	secs, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+	if err != nil || secs < 0 {
+		secs = 1
+	}
+	if secs > 2 {
+		return 0, false // longer than a caller should block; surface the error
+	}
+	return time.Duration(secs) * time.Second, true
 }
 
 // ClientCredentials fetches and caches a client_credentials token for service-to-service calls.
@@ -574,28 +608,39 @@ func (c *ClientCredentials) Token(ctx context.Context) (string, error) {
 	if c.Scope != "" {
 		form.Set("scope", c.Scope)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.TokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrUpstream, err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrUpstream, err)
-	}
-	defer resp.Body.Close()
 	var body struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int64  `json:"expires_in"`
 		Error       string `json:"error"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.TokenURL, strings.NewReader(form.Encode()))
+		if err != nil {
+			return "", fmt.Errorf("%w: %v", ErrUpstream, err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if resp, err = c.HTTPClient.Do(req); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrUpstream, err)
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body)
+		resp.Body.Close()
+		wait, retry := retryAfter(resp)
+		if !retry || attempt > 0 {
+			break
+		}
+		select { // overloaded or rate-limited: one retry after Retry-After (max 2 s)
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return "", fmt.Errorf("%w: %v", ErrUpstream, ctx.Err())
+		}
+	}
 	if resp.StatusCode != http.StatusOK || body.AccessToken == "" {
 		return "", fmt.Errorf("%w: token endpoint %d %s", ErrUpstream, resp.StatusCode, body.Error)
 	}
 	ttl := body.ExpiresIn - 30
-	if ttl < 0 {
-		ttl = 0
+	if ttl < body.ExpiresIn/2 { // short-lived tokens: still cache for half their life
+		ttl = body.ExpiresIn / 2
 	}
 	c.token, c.until = body.AccessToken, time.Now().Add(time.Duration(ttl)*time.Second)
 	return c.token, nil

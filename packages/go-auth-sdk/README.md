@@ -17,8 +17,12 @@ func api(w http.ResponseWriter, r *http.Request) {
 }
 
 m2m := lokoonauth.NewClientCredentials(issuer, "lokoon-places-api", secret)
-token, err := m2m.Token(ctx) // cached until 30 s before expiry
+token, err := m2m.Token(ctx) // cached until 30 s before expiry; one retry on 429/503 (Retry-After ≤ 2 s)
 ```
+
+Guards: `RequireRole` (realm or organization roles; a role on some other app's client never counts),
+`RequireClientRole(client, roles...)`, `RequireScope`, `Require(func(*Principal) bool)`. Custom acceptance
+rules: `Config.Check`. Tokens from cookies / own error format: `MiddlewareWith{Extract, OnError}`.
 
 Enforced: RS256/ES256 only (`none`/HS* rejected, algorithm must match the key), `iss`, `aud`,
 `exp`/`nbf` (30 s leeway), access tokens only (ID tokens rejected). JWKS cached 5 min, refetched on

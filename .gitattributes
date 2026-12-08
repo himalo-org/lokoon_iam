@@ -3,3 +3,5 @@
 *.template text eol=lf
 *.conf text eol=lf
 Dockerfile text eol=lf
+# sqlx checksums migrations: a CRLF checkout would make auth-service refuse to start.
+*.sql text eol=lf

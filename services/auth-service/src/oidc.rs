@@ -51,9 +51,30 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
 }
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        // Pool exhaustion is overload, not a bug: 503 + Retry-After lets load balancers and
+        // clients back off and retry (another replica may have capacity).
+        if matches!(self.0.downcast_ref(), Some(sqlx::Error::PoolTimedOut)) {
+            tracing::warn!("overloaded: database pool exhausted");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::RETRY_AFTER, "1")],
+                "Temporarily overloaded, retry shortly",
+            )
+                .into_response();
+        }
         tracing::error!("internal error: {:#}", self.0);
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pool_exhaustion_is_503() {
+    let r = AppError::from(sqlx::Error::PoolTimedOut).into_response();
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+    let r = AppError::from(anyhow::anyhow!("boom")).into_response();
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 pub type R = Result<Response, AppError>;
 
@@ -636,10 +657,15 @@ async fn token(
             if p(&f, "redirect_uri") != code.redirect_uri {
                 return bad("Incorrect redirect_uri");
             }
-            if let Some(ch) = &code.code_challenge {
-                if !pkce_matches(p(&f, "code_verifier"), ch) {
+            match &code.code_challenge {
+                Some(ch) if !pkce_matches(p(&f, "code_verifier"), ch) => {
                     return bad("PKCE verification failed");
                 }
+                // PKCE downgrade (RFC 9700 §2.1.1): a verifier for a code issued without a challenge.
+                None if !p(&f, "code_verifier").is_empty() => {
+                    return bad("code_verifier sent for a code issued without PKCE");
+                }
+                _ => {}
             }
             let sess = store::get_session(&mut conn, code.session_id)
                 .await?

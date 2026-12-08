@@ -173,3 +173,22 @@ async def test_m2m_client_credentials_and_token_exchange() -> None:
     )
     assert exchanged.access_token == "delegated-token-1"
     assert calls["exchange"] == 1
+
+
+async def test_m2m_retries_overload_once_and_caches_short_tokens() -> None:
+    calls = 0
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503, headers={"Retry-After": "0"}, text="overloaded")
+        return httpx.Response(200, json={"access_token": "t1", "expires_in": 20})
+
+    provider = ClientCredentialsTokenProvider(
+        "https://auth.lokoon.local/token", "c", "s",
+        async_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    assert await provider.get_token() == "t1"
+    assert await provider.get_token() == "t1"
+    assert calls == 2  # one retry, then the 20 s token is served from cache

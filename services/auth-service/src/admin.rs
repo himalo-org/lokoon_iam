@@ -226,7 +226,9 @@ fn client_rep(c: &Client) -> Value {
         "post.logout.redirect.uris".into(),
         json!(c.post_logout_uris.join("##")),
     );
-    attrs.insert("pkce.code.challenge.method".into(), json!("S256"));
+    if c.public {
+        attrs.insert("pkce.code.challenge.method".into(), json!("S256")); // always enforced
+    }
     json!({
         "id": c.id, "clientId": c.client_id, "name": c.name, "description": c.description, "enabled": c.enabled,
         "publicClient": c.public, "standardFlowEnabled": c.standard_flow, "serviceAccountsEnabled": c.service_accounts,

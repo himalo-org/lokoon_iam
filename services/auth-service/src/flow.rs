@@ -246,7 +246,10 @@ async fn authorize_impl(
         return fail("unsupported_response_type", None);
     }
     let challenge = q.get("code_challenge").filter(|c| !c.is_empty());
-    if (challenge.is_some() || client.public)
+    // Public clients always need PKCE; confidential ones opt in with the
+    // `pkce.code.challenge.method = S256` client attribute.
+    let pkce_required = client.public || client.attributes["pkce.code.challenge.method"] == "S256";
+    if (challenge.is_some() || pkce_required)
         && (challenge.is_none() || p(q, "code_challenge_method") != "S256")
     {
         return fail(

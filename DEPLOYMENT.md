@@ -78,6 +78,13 @@ Before the first deploy, run `scripts/check_auth_service_production.sh` (needs t
 - The IAM API authenticates as its own service account with realm-scoped admin roles. It has no master-realm credentials, so creating isolated realms is an operator task in production (set `AUTH_PLATFORM_ADMIN_SECRET` only for that task, then unset it).
 - Only `/realms` and `/resources` of auth-service are public. The Admin REST API (`/admin/realms`) is internal; reach it with `kubectl -n lokoon-iam port-forward svc/auth-service 8005`.
 - NetworkPolicy: default-deny in `lokoon-iam` and `lokoon-data`. Traffic is open inside `lokoon-iam`, and every cross-namespace path is listed.
+- Scaling: auth-service pods use `DB_MAX_CONNECTIONS=8`, so the HPA maximum of 6 stays under the DB role's
+  `CONNECTION LIMIT 50`. Before raising `maxReplicas`, raise that limit or put PgBouncer in front. Pool exhaustion
+  answers `503` + `Retry-After` (not `500`).
+- Events: auth-service publishes the user lifecycle (`iam.user.created/verified/suspended/reactivated/deleted`),
+  credential, session and security events to `iam.events`. It declares the exchange itself, so a fresh broker works.
+  user-service and notification-service each also bind a per-pod queue for revocations, so a logout or a disabled
+  user is rejected by every pod within about a second.
 - Backups: the `postgres-backup` CronJob writes nightly `pg_dump -Fc` of every database plus globals to the `postgres-backups` PVC (14-day retention) and verifies each dump with `pg_restore --list`. **Copy that PVC off-cluster** (Velero or snapshots).
 
 ### Restore drill (run quarterly)

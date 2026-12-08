@@ -94,3 +94,42 @@ unlimited-CPU benchmark (§2a), and all three are fixed and re-verified:
   `iam.places.sync`, `iam.events.sync`) are accumulating messages. They predate this work (the live consumers
   use `audit.iam.events`, `notifications.iam.events`, `user-service.iam.events`); delete them or give them
   consumers.
+
+## 6. Round 2 (same day): SDKs, usernames, push devices, native apps
+
+The second pass reviewed what changed after round 1: the four SDKs (after the [SDK bug hunt](../../CHANGELOG.md)),
+usernames and the bloom filter, push-device sync and native-app redirects. Measurements:
+[BENCHMARKS §2c](../../BENCHMARKS.md#2c-re-run-after-the-sdk-and-pkce-changes-2026-12-08-round-2).
+
+### Security panel (10)
+
+| # | Finding | Outcome |
+|---|---|---|
+| R2-S1 | **PKCE downgrade:** a code issued without a challenge was redeemable with any `code_verifier` (RFC 9700 §2.1.1). | **Fixed.** Rejected. Conformance `test_pkce_downgrade_rejected_and_required_per_client`. |
+| R2-S2 | The Admin API reported `pkce.code.challenge.method=S256` for every client; confidential clients weren't held to it. | **Fixed.** Reported only where enforced; setting it on a confidential client now enforces PKCE. |
+| R2-S3 | **Revocation reached one replica at most.** The Python filter was per process, fed only by the replica that revoked; services' event queues are shared, so each event reaches one replica. | **Fixed.** `lokoon_events.follow_revocations` binds an exclusive queue per replica; `RevokedTokenBloomFilter.apply_event` handles session revoke, revoke-all, suspend, delete. Wired into user-service and notification-service. Live: rejected ~0.5 s after revoke. |
+| R2-S4 | Role confusion in Go/Rust/TS `hasRole` (another app's client role passed realm-role checks). | **Fixed** (bug hunt); all four SDKs now agree. |
+| R2-S5 | Two browser tabs refreshing at once triggered refresh-token reuse detection and revoked the session. | **Fixed** (Web Lock). |
+| R2-S6 | `username-available` allows probing which usernames exist. | **Accepted.** Rate-limited with the interactive budget, and registration reveals the same fact. Choosing a username is inherently public. |
+| R2-S7 | Push tokens are upserted by token, so registering someone else's token moves it to your account. | **Accepted.** Needs the victim's device token (a device secret); impact is misrouted pushes, not data access. Revisit if tokens are ever exposed in an API. |
+| R2-S8 | App-scheme redirects can be claimed by another Android app. | **Mitigated:** PKCE is mandatory for public clients, so an intercepted code is useless. For production apps, prefer verified App Links / Universal Links (`https://` redirect URIs already work). |
+
+### CIAM platform panel (30)
+
+| # | Request | Outcome |
+|---|---|---|
+| R2-C1 | Pool exhaustion surfaced as `500`. | **Done.** `503` + `Retry-After: 1`; unit test `pool_exhaustion_is_503`. |
+| R2-C2 | Benchmarks weren't reproducible (the load generator wasn't in the repo). | **Done.** `tools/loadgen`. |
+| R2-C3 | Per-client security policy. | **Done** for PKCE (`pkce.code.challenge.method`). |
+| R2-C4 | Legacy RabbitMQ queues still accumulating (`iam.events.sync` had 348 messages). | **Open**, owner decision (same as §5). |
+
+### Developer panel (300)
+
+| # | Request | Outcome |
+|---|---|---|
+| R2-D1 | M2M clients fail the caller on a brief overload or rate limit. | **Done.** Go, Rust, Python retry once on `429`/`503` when `Retry-After` ≤ 2 s. |
+| R2-D2 | Short-lived M2M tokens (≤ 30 s) were never cached. | **Done** (bug hunt): cached for half their life. |
+| R2-D3 | App-specific role guards in Go/Rust. | **Done.** `RequireClientRole` / `require_client_role`. |
+| R2-D4 | Customizable revocation. | **Done.** `retention_seconds`, custom `exact_verifier`, `follow_revocations(event_types=…)`, or feed `apply_event` from your own consumer. |
+| R2-D5 | What does validation cost? | **Measured.** Go RS256 40 µs/core, Python 121 µs (+24 µs with revocation); see BENCHMARKS §2c. |
+| R2-D6 | A README for the Python SDK. | **Partly.** Install and revocation are in `packages/README.md`; a full Python API reference is deferred until there's an external consumer. |

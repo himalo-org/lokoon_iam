@@ -12,7 +12,7 @@ import secrets
 import httpx
 import pytest
 
-from conftest import BASE, IAM_SECRET, OIDC, PASSWORD, admin_token, create_user, exchange, form_action, login, pkce, query
+from conftest import BASE, IAM_SECRET, OIDC, PASSWORD, admin_token, create_user, exchange, form_action, login, pkce, query, start_auth
 
 ADMIN = f"{BASE}/admin/realms"
 INTERACTIVE_LIMIT = int(os.environ.get("RATE_LIMIT_INTERACTIVE_PER_MINUTE", "30"))
@@ -181,3 +181,74 @@ async def test_chosen_username_and_availability(client):
     assert dup.status_code == 400 and "already in use" in dup.text
     assert (await client.get(f"{BASE}/realms/no-such-realm/username-available",
                              params={"username": "free-name-1"})).status_code == 404
+
+
+async def test_user_deletion_is_announced(client):
+    """Deleting a user publishes iam.user.deleted with the global id (user-service and push tokens
+    are keyed on it); service accounts don't."""
+    h = await admin_token(client)
+    gid = f"gid-{secrets.token_hex(6)}"
+    user_id, _ = await create_user(client, h, attributes={"global_user_id": [gid]})
+    assert (await client.delete(f"{ADMIN}/lokoon/users/{user_id}", headers=h)).status_code == 204
+    for _ in range(20):
+        r = (await client.get(f"{ADMIN}/lokoon/events", headers=h,
+                              params={"user": user_id, "type": "iam.user.deleted"})).json()
+        if r and r[0].get("delivered"):
+            break
+        await asyncio.sleep(0.5)
+    assert r[0]["payload"] == {"user_id": gid, "deletion_mode": "hard_delete", "requested_by": "auth-service"}
+    assert r[0]["delivered"], r
+
+
+async def test_user_lifecycle_is_announced(client):
+    """Created, suspended (disabled), reactivated, verified: so user-service and the Places/Events
+    sync queues track users created and changed in auth-service, not only deletions."""
+    h = await admin_token(client)
+    gid = f"gid-{secrets.token_hex(6)}"
+    user_id, username = await create_user(client, h, attributes={"global_user_id": [gid]})
+    u = f"{ADMIN}/lokoon/users/{user_id}"
+    assert (await client.put(u, headers=h, json={"enabled": False})).status_code == 204
+    assert (await client.put(u, headers=h, json={"enabled": True})).status_code == 204
+
+    async def event(kind: str) -> dict:
+        for _ in range(20):
+            r = (await client.get(f"{ADMIN}/lokoon/events", headers=h, params={"user": user_id, "type": kind})).json()
+            if r and r[0].get("delivered"):
+                return r[0]["payload"]
+            await asyncio.sleep(0.5)
+        raise AssertionError(f"{kind} not delivered: {r}")
+
+    created = await event("iam.user.created")
+    assert created["user_id"] == gid and created["idp_id"] == user_id and created["username"] == username.lower()
+    assert (await event("iam.user.suspended")) == {"user_id": gid, "reason_code": "disabled", "suspended_by": "auth-service"}
+    assert (await event("iam.user.reactivated")) == {"user_id": gid, "reactivated_by": "auth-service"}
+
+
+async def test_pkce_downgrade_rejected_and_required_per_client(client):
+    """RFC 9700 §2.1.1: a code issued without a challenge can't be redeemed with a code_verifier.
+    Confidential clients opt into mandatory PKCE with `pkce.code.challenge.method = S256`."""
+    h = await admin_token(client)
+    _, user = await create_user(client, h)
+    cid, cb = f"web-{secrets.token_hex(3)}", "https://app.example/cb"
+    created = await client.post(f"{ADMIN}/lokoon/clients", headers=h, json={
+        "clientId": cid, "publicClient": False, "standardFlowEnabled": True, "redirectUris": [cb]})
+    assert created.status_code == 201
+    uuid = created.headers["location"].rsplit("/", 1)[-1]
+    secret = (await client.post(f"{ADMIN}/lokoon/clients/{uuid}/client-secret", headers=h)).json()["value"]
+    try:
+        rep = (await client.get(f"{ADMIN}/lokoon/clients/{uuid}", headers=h)).json()
+        assert "pkce.code.challenge.method" not in rep["attributes"], "admin API must not claim PKCE is enforced"
+
+        page = await start_auth(client, client_id=cid, redirect=cb)  # no PKCE: allowed for confidential
+        r = await client.post(form_action(page.text, "auth-form-login"), data={"username": user, "password": PASSWORD})
+        code = query(r.headers["location"])["code"]
+        t = await client.post(f"{OIDC}/token", auth=(cid, secret), data={
+            "grant_type": "authorization_code", "code": code, "redirect_uri": cb, "code_verifier": "v" * 43})
+        assert t.status_code == 400 and t.json()["error"] == "invalid_grant"
+
+        assert (await client.put(f"{ADMIN}/lokoon/clients/{uuid}", headers=h, json={
+            "attributes": {"pkce.code.challenge.method": "S256"}})).status_code == 204
+        no_pkce = await start_auth(client, client_id=cid, redirect=cb)
+        assert query(no_pkce.headers["location"])["error"] == "invalid_request"
+    finally:
+        await client.delete(f"{ADMIN}/lokoon/clients/{uuid}", headers=h)

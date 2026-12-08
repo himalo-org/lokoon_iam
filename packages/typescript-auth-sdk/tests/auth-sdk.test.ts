@@ -178,6 +178,28 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
     ).rejects.toMatchObject({ code: "state_mismatch" });
   });
 
+  it("a forged callback does not cancel the pending login", async () => {
+    const { client } = createMockClient();
+    const { state } = await client.buildLoginUrl();
+    await expect(
+      client.handleCallback("https://places.lokoon.local/auth/callback?code=abc&state=forged")
+    ).rejects.toMatchObject({ code: "state_mismatch" });
+    const { session } = await client.handleCallback(
+      `https://places.lokoon.local/auth/callback?code=auth-code-1&state=${encodeURIComponent(state)}`
+    );
+    expect(session.claims.sub).toBe("user-123");
+  });
+
+  it("rejects a discovery document naming another issuer (mix-up)", async () => {
+    const { client } = createMockClient(async () =>
+      new Response(
+        JSON.stringify({ issuer: "https://evil.example", authorization_endpoint: "https://evil.example/auth", token_endpoint: "https://evil.example/token" }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    await expect(client.buildLoginUrl()).rejects.toMatchObject({ code: "discovery_invalid" });
+  });
+
   it("rejects ID token missing nonce", async () => {
     const { client } = createMockClient(async (input) => {
       const url = String(input);
@@ -288,6 +310,8 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
     const session = client.getSession();
     expect(hasRole(session, "developer")).toBe(true);
     expect(hasRole(session, "places.editor", "lokoon-places-web")).toBe(true);
+    expect(hasRole(session, "places.editor")).toBe(false); // client role isn't a realm role
+    expect(hasRole(session, "organization.admin")).toBe(true);
     expect(hasAnyRole(session, ["super_admin", "developer"])).toBe(true);
     expect(hasAllRoles(session, ["user", "developer"])).toBe(true);
     expect(hasPermission(session, "places:edit")).toBe(true);

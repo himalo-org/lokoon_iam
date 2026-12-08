@@ -11,7 +11,7 @@ const BASE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }} · Lokoon</title>
 <style>
 body{font-family:system-ui,sans-serif;background:#f5f5f4;margin:0;display:grid;place-items:center;min-height:100vh;color:#1c1917}
-main{background:#fff;padding:2rem;border-radius:12px;box-shadow:0 1px 3px #0002;width:min(420px,92vw);margin:2rem 0}
+main{box-sizing:border-box;background:#fff;padding:clamp(1.25rem,5vw,2rem);border-radius:12px;box-shadow:0 1px 3px #0002;width:min(420px,92vw);margin:2rem 0;overflow-wrap:anywhere}
 main.wide{width:min(760px,94vw)}
 h1{font-size:1.4rem;margin:0 0 1rem}h2{font-size:1.1rem;margin:1.75rem 0 .5rem;border-top:1px solid #e7e5e4;padding-top:1.25rem}
 label{display:block;margin:.75rem 0 .25rem;font-size:.9rem}

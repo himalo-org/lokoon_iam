@@ -15,8 +15,11 @@ let p = v.validate(auth_header).await?;          // "Bearer ..." or the bare tok
 if !p.has_client_role("lokoon-places-api", "places.editor") { /* 403 */ }
 
 let m2m = ClientCredentials::new(issuer, "lokoon-places-api", &secret);
-let token = m2m.token().await?;                  // cached until 30 s before expiry
+let token = m2m.token().await?;                  // cached until 30 s before expiry; one retry on 429/503
 ```
+
+`has_role` / `require_role` check realm and organization roles only; app roles go through
+`has_client_role` / `require_client_role`. Custom rules: `Validator::with_check`.
 
 Enforced: RS256/ES256 only (`none`/HS* rejected), `iss`, `aud`, `exp`/`nbf` (30 s leeway), access
 tokens only (ID tokens rejected). JWKS is cached 5 min, refetched on an unknown `kid` (key rotation,
