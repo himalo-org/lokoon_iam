@@ -3,10 +3,9 @@
 Services outside this repo install the SDKs as versioned packages. They don't need a clone.
 Releases are cut by pushing a tag `sdk-vX.Y.Z` (see `.github/workflows/release-sdk.yml`).
 
-The repo is private, so consumers need a GitHub token with `read:packages` (npm) and repo
-read access (Python release assets). In GitHub Actions of another `himalo-org` repo, grant that repo
-access under the package's settings → *Manage Actions access*, then use `secrets.GITHUB_TOKEN`.
-Elsewhere, use a fine-grained PAT stored as a secret.
+The repo is public: Go, Rust and the Python wheels install without any token. Only npm needs one,
+because GitHub Packages requires authentication even for public packages: any GitHub token with
+`read:packages` (in Actions, `secrets.GITHUB_TOKEN`).
 
 ## TypeScript / Next.js: `@himalo-org/auth-sdk`
 
@@ -54,24 +53,18 @@ Tokens issued before a revocation are rejected (~0.5 s after it, measured); a ne
 
 ## Go: `github.com/himalo-org/lokoon_iam/packages/go-auth-sdk`
 
-The repo is private, so tell Go not to use the public proxy, and give git a token:
+Served by the public Go module proxy:
 
 ```sh
-go env -w GOPRIVATE=github.com/himalo-org/*
-git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
 go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v0.2.1
 ```
 
 ## Rust: crate `lokoon-auth`
 
-Not on crates.io (private). Depend on the release tag; let cargo use git's credentials:
+Not on crates.io yet. Depend on the release tag:
 
 ```toml
 lokoon-auth = { git = "https://github.com/himalo-org/lokoon_iam", tag = "sdk-v0.2.1", features = ["axum"] }
-```
-
-```sh
-export CARGO_NET_GIT_FETCH_WITH_CLI=true   # plus the same git insteadOf token setup as for Go
 ```
 
 ## Releasing a new version
