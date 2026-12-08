@@ -567,7 +567,7 @@ async fn login_get(
 }
 
 /// Counts a failed factor; the lockout itself is never disclosed.
-async fn record_failure(
+pub async fn record_failure(
     conn: &mut PgConnection,
     cfg: &Config,
     user_id: Uuid,
@@ -586,7 +586,7 @@ async fn record_failure(
     Ok(())
 }
 
-fn locked(user: &User) -> bool {
+pub fn locked(user: &User) -> bool {
     user.locked_until.is_some_and(|t| t > Utc::now())
 }
 
@@ -684,6 +684,194 @@ async fn login_post(
     flow.amr.push("pwd".into());
     flow.remember = p(&f, "rememberMe") == "on" || p(&f, "remember") == "on";
     advance(&st, &mut conn, jar, &headers, flow).await
+}
+
+/// `action_required` answer to the password grant; CONFIGURE_TOTP carries a fresh enrollment.
+fn action_required(actions: &[&str], totp: Option<(String, String)>) -> Response {
+    let mut body = json!({
+        "error": "action_required",
+        "error_description": "Finish setting up the account before signing in.",
+        "required_actions": actions,
+    });
+    if let Some((secret, account)) = totp {
+        let (uri, qr) = totp_enrollment(&secret, &account);
+        body["totp_secret"] = json!(secret);
+        body["totp_uri"] = json!(uri);
+        body["totp_qr_svg"] = json!(qr);
+    }
+    crate::oidc::no_store((StatusCode::BAD_REQUEST, axum::Json(body)).into_response())
+}
+
+/// Failed password-grant attempt: metrics, event, lockout counter, generic error.
+async fn grant_failure(
+    conn: &mut PgConnection,
+    (st, realm, client_id, headers): (&AppState, &str, &str, &HeaderMap),
+    user: Option<&User>,
+    reason: &str,
+    desc: &str,
+) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
+    crate::oidc::count(&crate::oidc::LOGIN_FAILURE);
+    let ip = crate::oidc::client_ip(headers);
+    crate::events::record(
+        conn,
+        realm,
+        crate::events::LOGIN_FAILED,
+        user.map(|u| u.id),
+        Some(client_id),
+        &ip,
+        json!({ "reason": reason }),
+    )
+    .await?;
+    if let Some(u) = user.filter(|u| !locked(u)) {
+        record_failure(conn, &st.cfg, u.id).await?;
+    }
+    Ok(Err(crate::oidc::oauth_error(
+        "invalid_grant",
+        desc,
+        StatusCode::BAD_REQUEST,
+    )))
+}
+
+/// The app's own sign-in form (`grant_type=password`): the same checks as the login page
+/// (lockout, events, MFA policy, required actions), answered as OAuth errors instead of pages.
+/// Ok(Ok((user, amr))) means: issue tokens.
+pub async fn password_login(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &Realm,
+    client_id: &str,
+    headers: &HeaderMap,
+    f: &Params,
+) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
+    use crate::oidc::oauth_error;
+    let username = p(f, "username");
+    let user = store::find_login_user(conn, &realm.name, username).await?;
+    let ok = crypto::verify_password_async(
+        user.as_ref().and_then(|u| u.password_hash.as_deref()),
+        p(f, "password"),
+    )
+    .await;
+    let Some(u) = user.as_ref().filter(|u| ok && !locked(u)) else {
+        let ctx = (st, realm.name.as_str(), client_id, headers);
+        return grant_failure(
+            conn,
+            ctx,
+            user.as_ref(),
+            "invalid_credentials",
+            "Invalid user credentials",
+        )
+        .await;
+    };
+    if !u.enabled {
+        return Ok(Err(oauth_error(
+            "invalid_grant",
+            "Account disabled",
+            StatusCode::BAD_REQUEST,
+        )));
+    }
+    let refused =
+        |error: &str, desc: &str| Ok(Err(oauth_error(error, desc, StatusCode::BAD_REQUEST)));
+    if crypto::needs_rehash(u.password_hash.as_deref().unwrap_or("")) {
+        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+            .bind(u.id)
+            .bind(crypto::hash_password_async(p(f, "password")).await)
+            .execute(&mut *conn)
+            .await?;
+    }
+    // Asked for (and checked) before the second factor, so a one-time code is never used up by a
+    // request that can't finish. Applied only after the second factor.
+    let new_password = p(f, "new_password");
+    let must_change = u.required_actions.iter().any(|a| a == UPDATE_PASSWORD);
+    if must_change {
+        if new_password.is_empty() {
+            return Ok(Err(action_required(&[UPDATE_PASSWORD], None)));
+        }
+        let email = u.email.as_deref().unwrap_or("");
+        let mut errors =
+            crypto::policy_errors(new_password, st.cfg.password_min_length, &u.username, email);
+        if errors.is_empty() && st.cfg.password_breach_check && crypto::breached(new_password).await
+        {
+            errors.push(crypto::BREACHED);
+        }
+        if !errors.is_empty() {
+            return refused("password_rejected", &errors.join(" "));
+        }
+    }
+    if verify_required(realm, u) {
+        send_verify_email(st, u, None).await;
+        return Ok(Err(action_required(&[VERIFY_EMAIL], None)));
+    }
+
+    let mut amr = vec!["pwd".to_string()];
+    let creds = store::credentials(conn, u.id).await?;
+    if store::has_second_factor(&creds) {
+        let (otp, recovery) = (p(f, "otp"), p(f, "recovery_code"));
+        if otp.is_empty() && recovery.is_empty() {
+            return refused(
+                "mfa_required",
+                "Enter the code from your authenticator app or a recovery code.",
+            );
+        }
+        let good = if recovery.is_empty() {
+            verify_otp(conn, &st.cfg, u.id, otp).await?
+        } else {
+            verify_recovery(conn, u.id, recovery).await?
+        };
+        if !good {
+            let ctx = (st, realm.name.as_str(), client_id, headers);
+            let desc = "Invalid authenticator or recovery code";
+            return grant_failure(conn, ctx, Some(u), "invalid_second_factor", desc).await;
+        }
+        amr.push(if recovery.is_empty() { "otp" } else { "mfa" }.into());
+    }
+    let wants_mfa = p(f, "acr_values")
+        .split_whitespace()
+        .any(|a| MFA_ACR.contains(&a));
+    let configure = u.required_actions.iter().any(|a| a == CONFIGURE_TOTP);
+    if !is_mfa(&amr) && (configure || wants_mfa || has_mfa_role(conn, &st.cfg, u).await?) {
+        // Enrollment from the app: it shows the QR code, then sends the secret back with the
+        // first code (the hosted setup page trusts its hidden secret field the same way).
+        let secret = p(f, "totp_secret");
+        if secret.is_empty() {
+            let secret = crypto::new_totp_secret();
+            let account = u.email.clone().unwrap_or(u.username.clone());
+            return Ok(Err(action_required(
+                &[CONFIGURE_TOTP],
+                Some((secret, account)),
+            )));
+        }
+        let label = "Authenticator";
+        if let Some(err) = enroll_totp(conn, &st.cfg, u.id, secret, p(f, "otp"), label).await? {
+            return refused("invalid_grant", err);
+        }
+        amr.push("otp".into());
+    }
+    if must_change {
+        let errors = change_password(conn, &st.cfg, u, new_password, new_password).await?;
+        if !errors.is_empty() {
+            return refused("password_rejected", &errors.join(" "));
+        }
+    }
+    // Left: actions an app can't do (passkey registration needs the auth-service's origin).
+    if u.required_actions.iter().any(|a| a == REGISTER_PASSKEY) {
+        return Ok(Err(action_required(&[REGISTER_PASSKEY], None)));
+    }
+    sqlx::query("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1")
+        .bind(u.id)
+        .execute(&mut *conn)
+        .await?;
+    crate::oidc::count(&crate::oidc::LOGIN_SUCCESS);
+    crate::events::record(
+        conn,
+        &realm.name,
+        crate::events::LOGIN,
+        Some(u.id),
+        Some(client_id),
+        &crate::oidc::client_ip(headers),
+        json!({ "amr": amr }),
+    )
+    .await?;
+    Ok(Ok((u.clone(), amr)))
 }
 
 // ---------- second factor ----------
@@ -818,6 +1006,23 @@ async fn otp_post(
 
 // ---------- required actions ----------
 
+/// otpauth URI and its QR code (SVG) for an authenticator-app enrollment.
+pub fn totp_enrollment(secret: &str, account: &str) -> (String, String) {
+    let uri = format!(
+        "otpauth://totp/Lokoon:{}?secret={}&issuer=Lokoon&algorithm=SHA1&digits=6&period=30",
+        percent_encoding::utf8_percent_encode(account, percent_encoding::NON_ALPHANUMERIC),
+        crypto::totp_display_key(secret),
+    );
+    let qr = qrcode::QrCode::new(uri.as_bytes())
+        .map(|q| {
+            q.render::<qrcode::render::svg::Color>()
+                .min_dimensions(180, 180)
+                .build()
+        })
+        .unwrap_or_default();
+    (uri, qr)
+}
+
 pub fn totp_setup_page(
     action: &str,
     secret: &str,
@@ -827,17 +1032,7 @@ pub fn totp_setup_page(
     account: &str,
 ) -> Response {
     let display = crypto::totp_display_key(secret);
-    let uri = format!(
-        "otpauth://totp/Lokoon:{}?secret={display}&issuer=Lokoon&algorithm=SHA1&digits=6&period=30",
-        percent_encoding::utf8_percent_encode(account, percent_encoding::NON_ALPHANUMERIC)
-    );
-    let qr = qrcode::QrCode::new(uri.as_bytes())
-        .map(|q| {
-            q.render::<qrcode::render::svg::Color>()
-                .min_dimensions(180, 180)
-                .build()
-        })
-        .unwrap_or_default();
+    let (_, qr) = totp_enrollment(secret, account);
     let status = if error.is_empty() {
         StatusCode::OK
     } else {
@@ -1528,6 +1723,45 @@ async fn email_form_get(st: &AppState, realm: &str, q: &Params, jar: &CookieJar,
     Ok(email_form(p(q, "s"), realm, kind, ""))
 }
 
+/// Mails a 30-minute, single-use reset link (void after any password change).
+async fn send_reset_email(st: &AppState, realm: &str, user: &User, email: &str, s: Option<&str>) {
+    let link = action_link(
+        &st.cfg,
+        realm,
+        json!({
+            "typ": "reset-password", "uid": user.id, "s": s,
+            "ph": sha256_hex(user.password_hash.as_deref().unwrap_or("")),
+        }),
+        1800,
+    );
+    let body = format!("Someone just requested to change your Lokoon account's credentials. If this was you, \
+            click the link below to reset them.\n\n{link}\n\nThis link expires in 30 minutes.\n\
+            If you don't want to reset your credentials, just ignore this message and nothing will be changed.");
+    mail::send_quietly(&st.cfg, email, "Reset password", &body).await;
+}
+
+/// "Forgot password?" from an app's own sign-in form. Same answer whether or not the account exists.
+async fn forgot_password_api(
+    State(st): St,
+    Path(realm_name): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let Some(realm) = store::get_realm(&mut conn, &realm_name).await? else {
+        return Ok(not_found());
+    };
+    let username = body["username"].as_str().unwrap_or("");
+    let user = store::find_login_user(&mut conn, &realm_name, username)
+        .await?
+        .filter(|u| u.enabled && realm.reset_password_allowed);
+    drop(conn);
+    if let Some((user, email)) = user.and_then(|u| u.email.clone().map(|e| (u, e))) {
+        // Off the request path: the answer's timing mustn't reveal that a mail is being sent.
+        tokio::spawn(async move { send_reset_email(&st, &realm_name, &user, &email, None).await });
+    }
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
 async fn email_form_post(
     st: &AppState,
     realm_name: &str,
@@ -1550,19 +1784,7 @@ async fn email_form_post(
     if let Some((user, email)) = user.and_then(|u| u.email.clone().map(|e| (u, e))) {
         let s = seal_flow(&st.cfg, &flow);
         if kind == "reset-credentials" && realm.reset_password_allowed {
-            let link = action_link(
-                &st.cfg,
-                realm_name,
-                json!({
-                    "typ": "reset-password", "uid": user.id, "s": s,
-                    "ph": sha256_hex(user.password_hash.as_deref().unwrap_or("")),
-                }),
-                1800,
-            );
-            let body = format!("Someone just requested to change your Lokoon account's credentials. If this was you, \
-                click the link below to reset them.\n\n{link}\n\nThis link expires in 30 minutes.\n\
-                If you don't want to reset your credentials, just ignore this message and nothing will be changed.");
-            mail::send_quietly(&st.cfg, &email, "Reset password", &body).await;
+            send_reset_email(st, realm_name, &user, &email, Some(&s)).await;
         } else if kind == "magic-link" {
             let link = action_link(
                 &st.cfg,
@@ -1648,6 +1870,10 @@ pub fn router() -> Router<Arc<AppState>> {
             get(reset_get).post(reset_post),
         )
         .route(&format!("{la}/magic-link"), get(magic_get).post(magic_post))
+        .route(
+            &format!("{la}/forgot-password"),
+            axum::routing::post(forgot_password_api),
+        )
         .route(
             &format!("{la}/action-token"),
             get(action_token_get).post(action_token_post),

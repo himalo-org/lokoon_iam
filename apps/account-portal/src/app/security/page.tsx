@@ -1,15 +1,14 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, KeyRound, Link2, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { KeyRound, Link2, Trash2 } from "lucide-react";
 import { useAccountAuth } from "@/components/providers";
-import { getPortalAuthConfig } from "@/lib/auth-config";
 import { extractErrorMessage, formatDateTime } from "@/lib/utils";
 
 export default function SecurityPage() {
   const { api } = useAccountAuth();
   const queryClient = useQueryClient();
-  const { accountConsoleUrl } = getPortalAuthConfig();
 
   const credentialsQuery = useQuery({
     queryKey: ["account", "credentials"],
@@ -50,16 +49,9 @@ export default function SecurityPage() {
             Manage passwords, TOTP authenticators, WebAuthn passkeys, and social logins.
           </p>
         </div>
-        <a
-          href={`${accountConsoleUrl}/account-security/signing-in`}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-        >
-          Manage sign-in methods
-          <ExternalLink className="h-4 w-4" />
-        </a>
       </div>
+
+      <SignInMethods />
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="flex items-center gap-2">
@@ -198,5 +190,114 @@ export default function SecurityPage() {
         )}
       </section>
     </div>
+  );
+}
+
+const field =
+  "mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500";
+const button =
+  "rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60";
+
+/** Password, authenticator app and recovery codes, all in the portal. */
+function SignInMethods() {
+  const { api } = useAccountAuth();
+  const queryClient = useQueryClient();
+  const [current, setCurrent] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [setup, setSetup] = useState<{ secret: string; qr_svg: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = useMutation({
+    mutationFn: async (action: "password" | "totp-start" | "totp-finish" | "recovery") => {
+      setError(null);
+      setNotice(null);
+      if (action === "password") {
+        await api.changePassword(current, newPassword);
+        setNewPassword("");
+        setNotice("Password changed. Other devices were signed out.");
+      } else if (action === "totp-start") {
+        setSetup(await api.startAuthenticatorSetup(current));
+      } else if (action === "totp-finish" && setup) {
+        const done = await api.finishAuthenticatorSetup(current, setup.secret, code);
+        setSetup(null);
+        setCode("");
+        setCodes(done.recovery_codes);
+        setNotice("Authenticator app added.");
+      } else if (action === "recovery") {
+        setCodes((await api.newRecoveryCodes(current)).recovery_codes);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["account", "credentials"] });
+    },
+    onError: (err) => setError(extractErrorMessage(err)),
+  });
+
+  return (
+    <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+      <h2 className="text-base font-semibold text-slate-900">Sign-in methods</h2>
+      <label className="block max-w-sm text-sm font-medium text-slate-700">
+        Current password (needed for every change here)
+        <input className={field} type="password" autoComplete="current-password" value={current}
+          onChange={(e) => setCurrent(e.target.value)} />
+      </label>
+
+      <div className="flex max-w-sm items-end gap-2">
+        <label className="block flex-1 text-sm font-medium text-slate-700">
+          New password
+          <input className={field} type="password" autoComplete="new-password" value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)} />
+        </label>
+        <button type="button" className={button} disabled={run.isPending || !current || !newPassword}
+          onClick={() => run.mutate("password")}>
+          Change password
+        </button>
+      </div>
+
+      {setup ? (
+        <div className="max-w-sm space-y-2 text-sm text-slate-600">
+          <p>Scan this code with your authenticator app, then enter the code it shows.</p>
+          {/* Server-made SVG shown as an image: it can't run script. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img alt="Authenticator setup QR code" width={180} height={180}
+            src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qr_svg)}`} />
+          <p className="break-all font-mono text-xs">Key: {setup.secret}</p>
+          <div className="flex items-end gap-2">
+            <label className="block flex-1 font-medium text-slate-700">
+              Code
+              <input className={field} inputMode="numeric" autoComplete="one-time-code" value={code}
+                onChange={(e) => setCode(e.target.value)} />
+            </label>
+            <button type="button" className={button} disabled={run.isPending || !code}
+              onClick={() => run.mutate("totp-finish")}>
+              Add
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={button} disabled={run.isPending || !current}
+            onClick={() => run.mutate("totp-start")}>
+            Add authenticator app
+          </button>
+          <button type="button" className={button} disabled={run.isPending || !current}
+            onClick={() => run.mutate("recovery")}>
+            New recovery codes
+          </button>
+        </div>
+      )}
+
+      {codes.length > 0 && (
+        <div className="max-w-sm rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+          <p className="font-medium text-amber-900">Save these recovery codes. Each works once; they are shown only now.</p>
+          <ul className="mt-2 grid grid-cols-2 gap-1 font-mono text-xs">
+            {codes.map((c) => <li key={c}>{c}</li>)}
+          </ul>
+        </div>
+      )}
+      {notice && <p className="text-sm text-emerald-700">{notice}</p>}
+      {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+    </section>
   );
 }

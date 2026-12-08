@@ -7,7 +7,6 @@ import {
   Bell,
   KeyRound,
   LayoutDashboard,
-  LogIn,
   LogOut,
   MonitorSmartphone,
   Moon,
@@ -17,6 +16,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useAccountAuth } from "@/components/providers";
+import { SignInForm } from "@/components/sign-in-form";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
@@ -30,12 +30,8 @@ const NAV_ITEMS = [
 
 export function PortalShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { ready, authenticated, session, login, logout } = useAccountAuth();
+  const { ready, authenticated, session, logout } = useAccountAuth();
   const { resolvedTheme, setTheme } = useTheme();
-
-  if (pathname?.startsWith("/auth/")) {
-    return <main className="min-h-screen bg-slate-50">{children}</main>;
-  }
 
   const displayName =
     (typeof session?.claims.name === "string" && session.claims.name) ||
@@ -68,7 +64,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             >
               {resolvedTheme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
-            {ready && authenticated ? (
+            {ready && authenticated && (
               <>
                 <span className="hidden text-sm text-slate-600 sm:inline">{displayName}</span>
                 <button
@@ -80,15 +76,6 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   Sign out
                 </button>
               </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void login()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-indigo-700"
-              >
-                <LogIn className="h-4 w-4" />
-                Sign in with Lokoon ID
-              </button>
             )}
           </div>
         </div>
@@ -126,23 +113,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             </div>
           ) : !authenticated ? (
             <div className="rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
-              <h1 className="text-xl font-semibold text-slate-900">
-                Sign in to manage your Lokoon account
-              </h1>
-              <p className="mt-2 max-w-xl text-sm text-slate-600">
-                Authenticate securely via Lokoon ID (OIDC with PKCE) to manage your profile,
-                passkeys &amp; MFA, active sessions, notifications, and privacy consents.
-              </p>
-              <div className="mt-6 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => void login()}
-                  className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-                >
-                  <LogIn className="h-4 w-4" />
-                  Continue with Lokoon ID
-                </button>
-              </div>
+              <SignInForm />
             </div>
           ) : (
             children

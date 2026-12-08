@@ -113,21 +113,22 @@ async def test_live_rabbitmq_publish_consume_and_benchmark() -> None:
 
 
 @pytest.mark.asyncio
-async def test_live_oidc_pkce_bff_login_and_auth_guards() -> None:
+async def test_live_bff_sign_in_without_redirect_and_auth_guards() -> None:
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-        # Admin Console BFF /api/auth/login sets HttpOnly PKCE cookie and redirects to auth-service S256 PKCE
-        login_resp = await client.get("http://localhost:3102/api/auth/login?returnTo=/users")
-        assert login_resp.status_code in {302, 307}
-        loc = login_resp.headers["location"]
-        assert "http://localhost:8005/realms/lokoon/protocol/openid-connect/auth" in loc
-        assert "code_challenge_method=S256" in loc
-        assert "client_id=lokoon-admin-web" in loc
-        assert "lokoon_admin_pkce=" in login_resp.headers.get("set-cookie", "")
+        # The console signs in with its own form: no redirect endpoint any more.
+        assert (await client.get("http://localhost:3102/api/auth/login?returnTo=/users")).status_code == 405
+        assert (await client.get("http://localhost:3102/api/auth/callback")).status_code == 404
+
+        # Credentials are only accepted from the console's own origin (login CSRF).
+        body = {"username": "nobody", "password": "wrong"}
+        cross = await client.post("http://localhost:3102/api/auth/login", json=body,
+                                  headers={"Origin": "https://evil.example"})
+        assert cross.status_code == 403
+        wrong = await client.post("http://localhost:3102/api/auth/login", json=body,
+                                  headers={"Origin": "http://localhost:3102"})
+        assert wrong.status_code == 400 and wrong.json()["error"] == "invalid_grant"
+        assert "set-cookie" not in wrong.headers
 
         # Admin Console BFF proxy rejects unauthenticated callers
         proxy_resp = await client.get("http://localhost:3102/api/proxy/iam/roles")
         assert proxy_resp.status_code == 401
-
-        # auth-service authorization endpoint renders login page for both clients
-        idp_auth = await client.get(loc)
-        assert idp_auth.status_code == 200

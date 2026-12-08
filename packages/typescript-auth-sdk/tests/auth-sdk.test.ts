@@ -120,6 +120,24 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
               { status: 200, headers: { "content-type": "application/json" } }
             );
           }
+          if (params.get("grant_type") === "password") {
+            if (!params.get("otp")) {
+              return new Response(JSON.stringify({ error: "mfa_required", error_description: "Enter the code" }), {
+                status: 400,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            return new Response(
+              JSON.stringify({
+                access_token: makeJwt(makeAccessClaims()),
+                refresh_token: "rt-pw",
+                id_token: makeJwt({ sub: "user-123", iss: issuer, exp: Math.floor(Date.now() / 1000) + 300 }),
+                token_type: "Bearer",
+                expires_in: 300,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } }
+            );
+          }
           if (params.get("grant_type") === "refresh_token") {
             return new Response(
               JSON.stringify({
@@ -248,6 +266,26 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
       ([u, init]) => String(u).endsWith("/token") && String(init?.body).includes("refresh_token")
     );
     expect(refreshCalls).toHaveLength(1);
+  });
+
+  it("signs in from the app's own form, asking for the second factor", async () => {
+    const { client, fetchMock } = createMockClient();
+    await expect(client.signIn({ username: "ada", password: "pw" })).rejects.toMatchObject({ code: "mfa_required", name: "SignInError" });
+    const session = await client.signIn({ username: "ada", password: "pw", otp: "123456" });
+    expect(session.refreshToken).toBe("rt-pw");
+    expect(client.isAuthenticated()).toBe(true);
+
+    await client.logout();
+    const ended = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/logout"));
+    expect(String(ended?.[1]?.body)).toContain("id_token_hint=");
+    expect(client.getSession()).toBeNull();
+  });
+
+  it("asks for a reset email without revealing whether the account exists", async () => {
+    const { client, fetchMock } = createMockClient();
+    await client.forgotPassword("ada");
+    const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/login-actions/forgot-password"));
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ username: "ada" });
   });
 
   it("revokes token and clears session on logout", async () => {

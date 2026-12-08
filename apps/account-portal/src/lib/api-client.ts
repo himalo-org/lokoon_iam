@@ -189,6 +189,31 @@ export class AccountPortalApi {
     );
   }
 
+  // Sign-in methods: each change needs the current password (a stolen token alone can't).
+
+  changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    return this.api.post<void>("/account-api/password", {
+      current_password: currentPassword,
+      new_password: newPassword,
+    });
+  }
+
+  startAuthenticatorSetup(currentPassword: string): Promise<{ secret: string; uri: string; qr_svg: string }> {
+    return this.api.post("/account-api/totp", { current_password: currentPassword });
+  }
+
+  finishAuthenticatorSetup(
+    currentPassword: string,
+    secret: string,
+    code: string
+  ): Promise<{ recovery_codes: string[] }> {
+    return this.api.post("/account-api/totp", { current_password: currentPassword, secret, code });
+  }
+
+  newRecoveryCodes(currentPassword: string): Promise<{ recovery_codes: string[] }> {
+    return this.api.post("/account-api/recovery-codes", { current_password: currentPassword });
+  }
+
   getConnectedApplications(): Promise<IdpApplication[]> {
     return this.api.get<IdpApplication[]>("/account-api/applications");
   }

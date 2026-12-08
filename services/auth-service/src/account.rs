@@ -456,20 +456,26 @@ async fn passkey_post(
     }
 }
 
-async fn recovery_page(st: &AppState, conn: &mut PgConnection, ctx: &Ctx) -> R {
+/// Replaces the user's recovery codes; returns the new ones (shown once).
+async fn new_recovery_codes(conn: &mut PgConnection, user_id: Uuid) -> anyhow::Result<Vec<String>> {
     let codes = crypto::new_recovery_codes();
     let hashes: Vec<String> = codes
         .iter()
         .map(|c| sha256_hex(&crypto::normalize_recovery_code(c)))
         .collect();
     sqlx::query("DELETE FROM credentials WHERE user_id = $1 AND type = $2")
-        .bind(ctx.user.id)
+        .bind(user_id)
         .bind(RECOVERY)
         .execute(&mut *conn)
         .await?;
     sqlx::query("INSERT INTO credentials (id, user_id, type, user_label, credential_data) VALUES ($1,$2,$3,'Recovery codes',$4)")
-        .bind(Uuid::new_v4()).bind(ctx.user.id).bind(RECOVERY).bind(json!({ "hashes": hashes }))
+        .bind(Uuid::new_v4()).bind(user_id).bind(RECOVERY).bind(json!({ "hashes": hashes }))
         .execute(&mut *conn).await?;
+    Ok(codes)
+}
+
+async fn recovery_page(st: &AppState, conn: &mut PgConnection, ctx: &Ctx) -> R {
+    let codes = new_recovery_codes(conn, ctx.user.id).await?;
     let _ = st;
     Ok(render(
         "recovery.html",
@@ -864,6 +870,136 @@ async fn api_revoke_consent(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+// ---------- sign-in methods from the app (bearer + current password, JSON) ----------
+
+fn api_error(status: StatusCode, error: &str, desc: &str) -> R {
+    Ok(no_store(
+        (
+            status,
+            Json(json!({ "error": error, "error_description": desc })),
+        )
+            .into_response(),
+    ))
+}
+
+/// Re-authentication for sign-in method changes: a stolen access token alone can't change them.
+/// Wrong guesses count toward the account lockout.
+async fn current_password_ok(
+    st: &AppState,
+    conn: &mut PgConnection,
+    u: &User,
+    body: &Value,
+) -> anyhow::Result<bool> {
+    let given = body["current_password"].as_str().unwrap_or("");
+    let ok = !crate::flow::locked(u)
+        && crypto::verify_password_async(u.password_hash.as_deref(), given).await;
+    if !ok && !crate::flow::locked(u) {
+        crate::flow::record_failure(conn, &st.cfg, u.id).await?;
+    }
+    Ok(ok)
+}
+
+macro_rules! reauth {
+    ($st:expr, $conn:expr, $u:expr, $body:expr) => {
+        if !current_password_ok($st, $conn, $u, $body).await? {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "invalid_password",
+                "Current password is incorrect.",
+            );
+        }
+    };
+}
+
+async fn api_password(
+    State(st): St,
+    Path(realm): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (claims, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &u, &body);
+    let new = body["new_password"].as_str().unwrap_or("");
+    let errors = change_password(&mut conn, &st.cfg, &u, new, new).await?;
+    if !errors.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "password_rejected",
+            &errors.join(" "),
+        );
+    }
+    // Other devices must sign in again with the new password.
+    let sid = claims["sid"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .unwrap_or_default();
+    sqlx::query("UPDATE sessions SET revoked = TRUE WHERE user_id = $1 AND id <> $2")
+        .bind(u.id)
+        .bind(sid)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1 AND session_id <> $2")
+        .bind(u.id)
+        .bind(sid)
+        .execute(&mut *conn)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Without `secret`: a fresh secret and its otpauth URI (show as QR). With `secret` + `code`: enroll;
+/// the first second factor also returns recovery codes.
+async fn api_totp(
+    State(st): St,
+    Path(realm): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &u, &body);
+    let Some(secret) = body["secret"].as_str().filter(|s| !s.is_empty()) else {
+        let secret = crypto::new_totp_secret();
+        let account = u.email.clone().unwrap_or(u.username.clone());
+        let (uri, qr) = crate::flow::totp_enrollment(&secret, &account);
+        return Ok(no_store(
+            Json(json!({ "secret": secret, "uri": uri, "qr_svg": qr })).into_response(),
+        ));
+    };
+    let code = body["code"].as_str().unwrap_or("");
+    let label = body["label"].as_str().unwrap_or("Authenticator");
+    if let Some(err) = enroll_totp(&mut conn, &st.cfg, u.id, secret, code, label).await? {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_code", err);
+    }
+    let has_codes = store::credentials(&mut conn, u.id)
+        .await?
+        .iter()
+        .any(|c| c.kind == RECOVERY);
+    let codes = if has_codes {
+        vec![]
+    } else {
+        new_recovery_codes(&mut conn, u.id).await?
+    };
+    Ok(no_store(
+        Json(json!({ "recovery_codes": codes })).into_response(),
+    ))
+}
+
+async fn api_recovery_codes(
+    State(st): St,
+    Path(realm): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &u, &body);
+    let codes = new_recovery_codes(&mut conn, u.id).await?;
+    Ok(no_store(
+        Json(json!({ "recovery_codes": codes })).into_response(),
+    ))
+}
+
 pub fn router() -> Router<Arc<AppState>> {
     let a = "/realms/{realm}/account";
     let c = "/realms/{realm}/account/console";
@@ -902,6 +1038,9 @@ pub fn router() -> Router<Arc<AppState>> {
             &format!("{a}/linked-accounts/{{alias}}"),
             delete(api_unlink),
         )
+        .route(&format!("{a}/password"), post(api_password))
+        .route(&format!("{a}/totp"), post(api_totp))
+        .route(&format!("{a}/recovery-codes"), post(api_recovery_codes))
         .route(&format!("{a}/applications"), get(api_applications))
         .route(
             &format!("{a}/applications/{{client}}/consent"),

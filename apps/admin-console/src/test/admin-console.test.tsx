@@ -87,7 +87,8 @@ describe("Admin Console RBAC, Step-Up MFA & Shell", () => {
         </AdminShell>
       </Providers>
     );
-    expect(await screen.findByText(/Sign in to Lokoon IAM Admin Console/i)).toBeInTheDocument();
+    expect(await screen.findByRole("form", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByText("Admin Content")).not.toBeInTheDocument();
   });
 
   it("renders accessible ConfirmDialog when open", () => {

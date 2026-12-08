@@ -11,7 +11,8 @@ export interface OidcEndpoints {
 export interface OidcConfig {
   issuer: string;
   clientId: string;
-  redirectUri: string;
+  /** Only for the redirect flow (buildLoginUrl); apps with their own sign-in form use signIn(). */
+  redirectUri?: string;
   postLogoutRedirectUri?: string;
   scopes?: string[];
   audience?: string;

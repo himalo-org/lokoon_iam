@@ -4,6 +4,36 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### SDK release 0.3.0 (2026-12-09) — sign-in from the app's own form
+TS SDK: `signIn()`, `SignInError`, `forgotPassword()`, `logout()` ends the server session, `redirectUri` optional.
+Other SDKs: version bump only (they validate tokens; sign-in is the plain HTTP API in `packages/README.md`).
+
+### Sign-in without redirects (2026-12-09) — apps use their own forms
+The account portal and admin console no longer send the browser to the auth-service. Each has its own sign-in form;
+the OAuth callback pages are gone. Every step happens in the app: password, authenticator code or recovery code,
+first authenticator setup (QR code, mandatory for admin roles), forced password change, "check your email", and
+"Forgot password?". The portal's security page now changes the password, adds an authenticator and makes new recovery
+codes in place; it no longer links to the auth-service console. Mobile and other clients use the same API
+(`packages/README.md`).
+- **auth-service:** `grant_type=password` for interactive (standard-flow) clients with the login page's rules: generic
+  error and same timing for unknown users, per-account lockout, events, MFA policy and step-up (`acr_values=2`),
+  required actions. A one-time code is never used up by a request that can't finish: a forced password change is
+  asked for, and checked, before the second factor and applied after it. Password sign-ins get the login page's
+  per-IP budget (30/min), not the token endpoint's 600/min. New JSON endpoints: `login-actions/forgot-password`,
+  `account/password`, `account/totp`, `account/recovery-codes` (each needs the current password; wrong guesses count
+  toward lockout).
+- **TS SDK:** `signIn()`, `SignInError`, `forgotPassword()`; `logout()` also ends the server session; `redirectUri` is
+  optional (only the redirect flow needs it); API errors carry the server's `error_description`.
+- **Admin console BFF:** `POST /api/auth/login` (same-origin only, forwards the browser IP for rate limiting, refuses
+  accounts without an admin role and ends the session it opened); logout is a POST that clears the cookie.
+- **Still served by the auth-service, on purpose:** the authorization endpoint and its pages, for sign-in with Google
+  or another provider (that has to visit the provider), passkey sign-in, third-party apps, and the pages email links
+  open (verify email, reset password).
+- **Measured:** conformance 67/67 (10 new), root integration 24/24, TS SDK 19, portal 6, admin console 11, browser
+  journeys in both apps (one page load each, no navigation to the auth-service). Sign-in throughput 34/s per replica
+  with p50 366 ms at 16 concurrent, against 15/s and 977 ms for the old redirect flow. The cap is the 4 concurrent
+  argon2 hashes per replica (`ARGON2_MAX_CONCURRENCY`). JWKS 32.6k rps and discovery 22.4k rps, unchanged.
+
 ### SDK release 0.2.2 (2026-12-08) — MIT license, public registries
 The repo is public. The SDK packages are now MIT-licensed (`packages/*/LICENSE`; the services stay unlicensed),
 which also lets pkg.go.dev show the Go docs (it hid them for lack of a license). Go and Rust need no token any more.

@@ -3,7 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
-import { type AuthSession, LokoonAuthClient, WebAuthStorage } from "@himalo-org/auth-sdk";
+import { type AuthSession, LokoonAuthClient, type SignInOptions, WebAuthStorage } from "@himalo-org/auth-sdk";
 import { AccountPortalApi } from "@/lib/api-client";
 import { buildOidcClientConfig } from "@/lib/auth-config";
 
@@ -13,7 +13,7 @@ interface AccountAuthContextValue {
   session: AuthSession | null;
   ready: boolean;
   authenticated: boolean;
-  login: (returnTo?: string) => Promise<void>;
+  signIn: (options: SignInOptions) => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<AuthSession | null>;
 }
@@ -61,19 +61,16 @@ export function Providers({ children }: { children: React.ReactNode }) {
     return unsubscribe;
   }, [authClient]);
 
-  const login = useCallback(
-    async (returnTo?: string) => {
-      const target = returnTo ?? (typeof window !== "undefined" ? window.location.pathname : "/");
-      const { url } = await authClient.buildLoginUrl({ returnTo: target });
-      window.location.assign(url);
+  const signIn = useCallback(
+    async (options: SignInOptions) => {
+      setSession(await authClient.signIn(options));
     },
     [authClient]
   );
 
   const logout = useCallback(async () => {
-    const logoutUrl = await authClient.logout();
+    await authClient.logout();
     queryClient.clear();
-    window.location.assign(logoutUrl);
   }, [authClient, queryClient]);
 
   const refreshSession = useCallback(async () => {
@@ -94,11 +91,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
       session,
       ready,
       authenticated: Boolean(session && authClient.isAuthenticated()),
-      login,
+      signIn,
       logout,
       refreshSession,
     }),
-    [authClient, api, session, ready, login, logout, refreshSession]
+    [authClient, api, session, ready, signIn, logout, refreshSession]
   );
 
   return (

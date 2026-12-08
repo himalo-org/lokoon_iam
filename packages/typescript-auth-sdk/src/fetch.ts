@@ -100,10 +100,8 @@ export class LokoonApiClient {
       : await res.text().catch(() => null);
 
     if (!res.ok) {
-      const msg =
-        parsedBody && typeof parsedBody === "object" && "message" in parsedBody
-          ? String((parsedBody as { message: unknown }).message)
-          : `HTTP ${res.status}`;
+      const body = parsedBody && typeof parsedBody === "object" ? (parsedBody as Record<string, unknown>) : {};
+      const msg = String(body.message ?? body.error_description ?? `HTTP ${res.status}`);
       const code =
         parsedBody && typeof parsedBody === "object" && "error" in parsedBody
           ? String((parsedBody as { error: unknown }).error)

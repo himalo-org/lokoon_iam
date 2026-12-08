@@ -7,9 +7,18 @@ import type { AdminSessionView } from "@/lib/auth/rbac";
 interface AdminSessionContextValue {
   session: AdminSessionView | null;
   isLoading: boolean;
-  login: (opts?: { returnTo?: string; stepUp?: boolean }) => void;
+  /** Posts the console's own sign-in form to the BFF; resolves to the BFF's JSON answer. */
+  signIn: (body: Record<string, unknown>) => Promise<SignInResult>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
+}
+
+export interface SignInResult {
+  ok?: boolean;
+  error?: string;
+  error_description?: string;
+  required_actions?: string[];
+  totp?: { secret: string; qrSvg: string };
 }
 
 const AdminSessionContext = createContext<AdminSessionContextValue | null>(null);
@@ -27,25 +36,25 @@ function SessionProviderInner({ children }: { children: React.ReactNode }) {
     staleTime: 10_000,
   });
 
-  const login = useCallback((opts?: { returnTo?: string; stepUp?: boolean }) => {
-    const params = new URLSearchParams();
-    const target = opts?.returnTo ?? (typeof window !== "undefined" ? window.location.pathname : "/");
-    params.set("returnTo", target);
-    if (opts?.stepUp) params.set("stepUp", "true");
-    window.location.assign(`/api/auth/login?${params.toString()}`);
-  }, []);
+  const signIn = useCallback(
+    async (body: Record<string, unknown>): Promise<SignInResult> => {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const result = (await res.json().catch(() => ({ error: "sign_in_unavailable" }))) as SignInResult;
+      if (result.ok) await sessionQuery.refetch();
+      return result;
+    },
+    [sessionQuery]
+  );
 
   const logout = useCallback(async () => {
-    const res = await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
-    if (res.ok) {
-      const data = (await res.json()) as { logoutUrl?: string };
-      if (data.logoutUrl) {
-        window.location.assign(data.logoutUrl);
-        return;
-      }
-    }
-    window.location.assign("/");
-  }, []);
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    await sessionQuery.refetch();
+  }, [sessionQuery]);
 
   const refresh = useCallback(async () => {
     await sessionQuery.refetch();
@@ -55,11 +64,11 @@ function SessionProviderInner({ children }: { children: React.ReactNode }) {
     () => ({
       session: sessionQuery.data ?? null,
       isLoading: sessionQuery.isLoading,
-      login,
+      signIn,
       logout,
       refresh,
     }),
-    [sessionQuery.data, sessionQuery.isLoading, login, logout, refresh]
+    [sessionQuery.data, sessionQuery.isLoading, signIn, logout, refresh]
   );
 
   return <AdminSessionContext.Provider value={value}>{children}</AdminSessionContext.Provider>;
