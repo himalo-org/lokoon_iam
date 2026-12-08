@@ -10,9 +10,6 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-dev_postgres_superuser_change_me}
-      KC_DB_NAME: ${KC_DB_NAME:-keycloak}
-      KC_DB_USER: ${KC_DB_USER:-keycloak_user}
-      KC_DB_PASSWORD: ${KC_DB_PASSWORD:-dev_kc_db_pass_change_me}
       IAM_DB_NAME: ${IAM_DB_NAME:-lokoon_iam}
       IAM_DB_USER: ${IAM_DB_USER:-lokoon_iam_user}
       IAM_DB_PASSWORD: ${IAM_DB_PASSWORD:-dev_iam_db_pass_change_me}
@@ -22,6 +19,9 @@ services:
       AUDIT_DB_NAME: ${AUDIT_DB_NAME:-lokoon_audit}
       AUDIT_DB_USER: ${AUDIT_DB_USER:-lokoon_audit_user}
       AUDIT_DB_PASSWORD: ${AUDIT_DB_PASSWORD:-dev_audit_db_pass_change_me}
+      AUTH_DB_NAME: ${AUTH_DB_NAME:-lokoon_auth}
+      AUTH_DB_USER: ${AUTH_DB_USER:-lokoon_auth_user}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:-dev_auth_db_pass_change_me}
       NOTIF_DB_NAME: ${NOTIF_DB_NAME:-lokoon_notifications}
       NOTIF_DB_USER: ${NOTIF_DB_USER:-lokoon_notifications_user}
       NOTIF_DB_PASSWORD: ${NOTIF_DB_PASSWORD:-dev_notif_db_pass_change_me}
@@ -88,87 +88,12 @@ services:
     networks:
       - lokoon-iam-net
 
-  keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2
-    container_name: lokoon-iam-keycloak
-    restart: unless-stopped
-    entrypoint: ["/bin/bash", "/opt/keycloak/docker-entrypoint.sh"]
-    command:
-      - start
-      - --db=postgres
-      - --http-enabled=true
-      - --proxy-headers=xforwarded
-      - --hostname=${KC_PUBLIC_URL:-http://localhost:8180}
-      - --hostname-backchannel-dynamic=true
-      - --health-enabled=true
-      - --metrics-enabled=true
-      - --import-realm
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      KC_DB_URL: jdbc:postgresql://postgres:5432/${KC_DB_NAME:-keycloak}
-      KC_DB_USERNAME: ${KC_DB_USER:-keycloak_user}
-      KC_DB_PASSWORD: ${KC_DB_PASSWORD:-dev_kc_db_pass_change_me}
-      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-kc-bootstrap-admin}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:-DevAdminChangeMe!2026}
-      KC_CLIENT_ADMIN_WEB_SECRET: ${KC_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}
-      KC_CLIENT_PLACES_API_SECRET: ${KC_CLIENT_PLACES_API_SECRET:-dev_places_api_secret_change_me}
-      KC_CLIENT_EVENTS_API_SECRET: ${KC_CLIENT_EVENTS_API_SECRET:-dev_events_api_secret_change_me}
-      KC_CLIENT_USER_SERVICE_SECRET: ${KC_CLIENT_USER_SERVICE_SECRET:-dev_user_service_secret_change_me}
-      KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_START_TLS: ${SMTP_START_TLS:-true}
-      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
-      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
-      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
-      IDP_GOOGLE_ENABLED: ${IDP_GOOGLE_ENABLED:-false}
-      IDP_GOOGLE_CLIENT_ID: ${IDP_GOOGLE_CLIENT_ID:-replace-with-google-client-id}
-      IDP_GOOGLE_CLIENT_SECRET: ${IDP_GOOGLE_CLIENT_SECRET:-replace-with-google-client-secret}
-      IDP_MICROSOFT_ENABLED: ${IDP_MICROSOFT_ENABLED:-false}
-      IDP_MICROSOFT_CLIENT_ID: ${IDP_MICROSOFT_CLIENT_ID:-replace-with-microsoft-client-id}
-      IDP_MICROSOFT_CLIENT_SECRET: ${IDP_MICROSOFT_CLIENT_SECRET:-replace-with-microsoft-client-secret}
-      IDP_APPLE_ENABLED: ${IDP_APPLE_ENABLED:-false}
-      IDP_APPLE_CLIENT_ID: ${IDP_APPLE_CLIENT_ID:-replace-with-apple-client-id}
-      IDP_APPLE_CLIENT_SECRET: ${IDP_APPLE_CLIENT_SECRET:-replace-with-apple-client-secret}
-      IDP_GITHUB_ENABLED: ${IDP_GITHUB_ENABLED:-false}
-      IDP_GITHUB_CLIENT_ID: ${IDP_GITHUB_CLIENT_ID:-replace-with-github-client-id}
-      IDP_GITHUB_CLIENT_SECRET: ${IDP_GITHUB_CLIENT_SECRET:-replace-with-github-client-secret}
-      # Client URLs; empty = entrypoint's localhost defaults. Only applied on first realm import.
-      KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS: ${KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS:-}
-      KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS: ${KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS:-}
-      KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS: ${KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS:-}
-      KC_LOKOON_ADMIN_WEB_REDIRECT_URIS: ${KC_LOKOON_ADMIN_WEB_REDIRECT_URIS:-}
-      KC_LOKOON_ADMIN_WEB_WEB_ORIGINS: ${KC_LOKOON_ADMIN_WEB_WEB_ORIGINS:-}
-      KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS: ${KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS:-}
-    ports:
-      - "127.0.0.1:${KEYCLOAK_HTTP_HOST_PORT:-8180}:8080"
-      - "127.0.0.1:${KEYCLOAK_MGMT_HOST_PORT:-9100}:9000"
-    volumes:
-      - ./infrastructure/keycloak/docker-entrypoint.sh:/opt/keycloak/docker-entrypoint.sh:ro
-      - ./infrastructure/keycloak/import/lokoon-realm.json.template:/opt/keycloak/templates/lokoon-realm.json.template:ro
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && cat <&3 | head -n 1 | grep -q '200'"
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 24
-      start_period: 30s
-    networks:
-      - lokoon-iam-net
-
   nginx-gateway:
     image: nginxinc/nginx-unprivileged:stable-alpine
     container_name: lokoon-iam-gateway
     restart: unless-stopped
     depends_on:
-      keycloak:
+      auth-service:
         condition: service_healthy
     ports:
       - "127.0.0.1:${GATEWAY_HTTP_HOST_PORT:-8080}:8080"
@@ -246,23 +171,34 @@ services:
     networks:
       - lokoon-iam-net
 
-  # One-shot: keeps the existing realm in line with the template (realm import only runs on
-  # first boot): scopes/mappers, client URLs (KC_LOKOON_*), SMTP. Runs on every `up`.
-  keycloak-config:
+  # Lokoon's OIDC provider / IAM core (Rust, ADR 0006). Keycloak-compatible endpoints and Admin REST.
+  auth-service:
     build:
       context: .
-      dockerfile: apps/iam-management-api/Dockerfile
-    container_name: lokoon-iam-keycloak-config
-    restart: "no"
+      dockerfile: services/auth-service/Dockerfile
+    container_name: lokoon-iam-auth-service
+    restart: unless-stopped
     depends_on:
-      keycloak:
+      postgres:
         condition: service_healthy
-    command: [".venv/bin/python", "/scripts/keycloak_patch_existing_realm.py"]
-    volumes:
-      - ./scripts:/scripts:ro
     environment:
-      KC_URL: http://keycloak:8080
+      # glibc keeps one arena per thread and rarely returns memory; 2 arenas keeps RSS flat under bursts.
+      MALLOC_ARENA_MAX: "2"
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       KC_REALM: ${KC_REALM:-lokoon}
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8005}
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-dev_auth_secret_change_me_0123456789abcdef}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      AUTH_DB_NAME: ${AUTH_DB_NAME:-lokoon_auth}
+      AUTH_DB_USER: ${AUTH_DB_USER:-lokoon_auth_user}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:-dev_auth_db_pass_change_me}
+      BOOTSTRAP_ADMIN_EMAIL: ${AUTH_BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${AUTH_BOOTSTRAP_ADMIN_PASSWORD:-}
+      KC_CLIENT_ADMIN_WEB_SECRET: ${KC_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}
+      KC_CLIENT_PLACES_API_SECRET: ${KC_CLIENT_PLACES_API_SECRET:-dev_places_api_secret_change_me}
+      KC_CLIENT_EVENTS_API_SECRET: ${KC_CLIENT_EVENTS_API_SECRET:-dev_events_api_secret_change_me}
+      KC_CLIENT_USER_SERVICE_SECRET: ${KC_CLIENT_USER_SERVICE_SECRET:-dev_user_service_secret_change_me}
       KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
       KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS: ${KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS:-}
       KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS: ${KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS:-}
@@ -270,6 +206,20 @@ services:
       KC_LOKOON_ADMIN_WEB_REDIRECT_URIS: ${KC_LOKOON_ADMIN_WEB_REDIRECT_URIS:-}
       KC_LOKOON_ADMIN_WEB_WEB_ORIGINS: ${KC_LOKOON_ADMIN_WEB_WEB_ORIGINS:-}
       KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS: ${KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS:-}
+      KC_LOKOON_PLACES_WEB_REDIRECT_URIS: ${KC_LOKOON_PLACES_WEB_REDIRECT_URIS:-}
+      KC_LOKOON_PLACES_WEB_WEB_ORIGINS: ${KC_LOKOON_PLACES_WEB_WEB_ORIGINS:-}
+      KC_LOKOON_PLACES_WEB_POST_LOGOUT_URIS: ${KC_LOKOON_PLACES_WEB_POST_LOGOUT_URIS:-}
+      KC_LOKOON_EVENTS_WEB_REDIRECT_URIS: ${KC_LOKOON_EVENTS_WEB_REDIRECT_URIS:-}
+      KC_LOKOON_EVENTS_WEB_WEB_ORIGINS: ${KC_LOKOON_EVENTS_WEB_WEB_ORIGINS:-}
+      KC_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS: ${KC_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS:-}
+      KC_LOKOON_MOBILE_REDIRECT_URIS: ${KC_LOKOON_MOBILE_REDIRECT_URIS:-}
+      KC_LOKOON_MOBILE_WEB_ORIGINS: ${KC_LOKOON_MOBILE_WEB_ORIGINS:-}
+      KC_LOKOON_MOBILE_POST_LOGOUT_URIS: ${KC_LOKOON_MOBILE_POST_LOGOUT_URIS:-}
+      # Master-realm client for cross-realm admin (isolated realm creation). Empty in production = disabled.
+      AUTH_PLATFORM_ADMIN_SECRET: ${AUTH_PLATFORM_ADMIN_SECRET:-}
+      ACCOUNT_PORTAL_URL: ${ACCOUNT_PORTAL_URL:-http://localhost:3101}
+      WEBAUTHN_EXTRA_ORIGINS: ${WEBAUTHN_EXTRA_ORIGINS:-}
+      # Verification / reset / magic-link / admin-action emails. Empty SMTP_HOST (dev): logged instead.
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USERNAME: ${SMTP_USERNAME:-}
@@ -278,6 +228,28 @@ services:
       SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
       SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
+      # Social login: disabled until real credentials are set.
+      IDP_GOOGLE_ENABLED: ${IDP_GOOGLE_ENABLED:-false}
+      IDP_GOOGLE_CLIENT_ID: ${IDP_GOOGLE_CLIENT_ID:-}
+      IDP_GOOGLE_CLIENT_SECRET: ${IDP_GOOGLE_CLIENT_SECRET:-}
+      IDP_MICROSOFT_ENABLED: ${IDP_MICROSOFT_ENABLED:-false}
+      IDP_MICROSOFT_CLIENT_ID: ${IDP_MICROSOFT_CLIENT_ID:-}
+      IDP_MICROSOFT_CLIENT_SECRET: ${IDP_MICROSOFT_CLIENT_SECRET:-}
+      IDP_MICROSOFT_TENANT: ${IDP_MICROSOFT_TENANT:-common}
+      IDP_APPLE_ENABLED: ${IDP_APPLE_ENABLED:-false}
+      IDP_APPLE_CLIENT_ID: ${IDP_APPLE_CLIENT_ID:-}
+      IDP_APPLE_CLIENT_SECRET: ${IDP_APPLE_CLIENT_SECRET:-}
+      IDP_GITHUB_ENABLED: ${IDP_GITHUB_ENABLED:-false}
+      IDP_GITHUB_CLIENT_ID: ${IDP_GITHUB_CLIENT_ID:-}
+      IDP_GITHUB_CLIENT_SECRET: ${IDP_GITHUB_CLIENT_SECRET:-}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+    ports:
+      - "127.0.0.1:${AUTH_SERVICE_HOST_PORT:-8005}:8005"
+    healthcheck:
+      test: ["CMD", "lokoon-auth-service", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     networks:
       - lokoon-iam-net
 
@@ -295,19 +267,20 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      keycloak:
+      auth-service:
         condition: service_healthy
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       IAM_DATABASE_URL: postgresql+asyncpg://${IAM_DB_USER:-lokoon_iam_user}:${IAM_DB_PASSWORD:-dev_iam_db_pass_change_me}@postgres:5432/${IAM_DB_NAME:-lokoon_iam}
-      KC_PUBLIC_URL: ${KC_PUBLIC_URL:-http://localhost:8180}
-      KC_INTERNAL_URL: http://keycloak:8080
+      KC_PUBLIC_URL: ${KC_PUBLIC_URL:-http://localhost:8005}
+      KC_INTERNAL_URL: http://auth-service:8005
       KC_REALM: ${KC_REALM:-lokoon}
-      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
-      KC_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      KC_JWKS_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
       KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
-      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-kc-bootstrap-admin}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:-DevAdminChangeMe!2026}
+      # Cross-realm admin (isolated realms) via the master platform-admin client (auth-service's dev default;
+      # production has no default there, so the client stays disabled unless the secret is set on both).
+      AUTH_PLATFORM_ADMIN_SECRET: ${AUTH_PLATFORM_ADMIN_SECRET:-dev_platform_admin_secret_change_me}
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
       RABBITMQ_ENABLED: "true"
       REDIS_URL: redis://:${REDIS_PASSWORD:-dev_redis_pass_change_me}@redis:6379/0
@@ -335,7 +308,7 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      keycloak:
+      auth-service:
         condition: service_healthy
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
@@ -344,8 +317,8 @@ services:
       USER_DB_NAME: ${USER_DB_NAME:-lokoon_user_service}
       USER_DB_USER: ${USER_DB_USER:-lokoon_user_service_user}
       USER_DB_PASSWORD: ${USER_DB_PASSWORD:-dev_user_db_pass_change_me}
-      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
-      KC_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      KC_JWKS_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_AMQP_HOST_PORT: "5672"
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-lokoon_mq}
@@ -376,7 +349,7 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      keycloak:
+      auth-service:
         condition: service_healthy
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
@@ -390,8 +363,8 @@ services:
       SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
       SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
-      AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
-      AUTH_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      AUTH_JWKS_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
       OTEL_ENABLED: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     ports:
@@ -416,14 +389,14 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      keycloak:
+      auth-service:
         condition: service_healthy
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+asyncpg://${AUDIT_DB_USER:-lokoon_audit_user}:${AUDIT_DB_PASSWORD:-dev_audit_db_pass_change_me}@postgres:5432/${AUDIT_DB_NAME:-lokoon_audit}
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
-      AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
-      AUTH_JWKS_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      AUTH_JWKS_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
       OTEL_ENABLED: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     ports:
@@ -444,21 +417,21 @@ services:
         # NEXT_PUBLIC_* are inlined into the browser bundle at build time.
         PUBLIC_ENV: |
           NEXT_PUBLIC_PORTAL_URL=${ACCOUNT_PORTAL_PUBLIC_URL:-http://localhost:3101}
-          NEXT_PUBLIC_OIDC_ISSUER=${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+          NEXT_PUBLIC_OIDC_ISSUER=${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
     container_name: lokoon-iam-account-portal
     profiles: ["apps"]
     restart: unless-stopped
     depends_on:
-      keycloak:
+      auth-service:
         condition: service_healthy
     environment:
       NEXT_PUBLIC_PORTAL_URL: ${ACCOUNT_PORTAL_PUBLIC_URL:-http://localhost:3101}
-      NEXT_PUBLIC_OIDC_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
+      NEXT_PUBLIC_OIDC_ISSUER: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
       USER_SERVICE_URL: http://user-service:8002
       NOTIFICATION_SERVICE_URL: http://notification-service:8003
       IAM_MANAGEMENT_API_URL: http://iam-management-api:8001
       AUDIT_SERVICE_URL: http://audit-service:8004
-      KEYCLOAK_ISSUER_URL: http://keycloak:8080/realms/${KC_REALM:-lokoon}
+      KEYCLOAK_ISSUER_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}
     ports:
       - "127.0.0.1:${ACCOUNT_PORTAL_PORT:-3101}:3101"
     networks:
@@ -472,13 +445,13 @@ services:
     profiles: ["apps"]
     restart: unless-stopped
     depends_on:
-      keycloak:
+      auth-service:
         condition: service_healthy
     environment:
       NEXT_PUBLIC_APP_URL: ${ADMIN_PUBLIC_URL:-http://localhost:3102}
-      NEXT_PUBLIC_KEYCLOAK_ISSUER: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
-      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8180/realms/lokoon}
-      KC_INTERNAL_URL: http://keycloak:8080
+      NEXT_PUBLIC_KEYCLOAK_ISSUER: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      KC_INTERNAL_URL: http://auth-service:8005
       KC_REALM: ${KC_REALM:-lokoon}
       KC_CLIENT_ID: lokoon-admin-web
       KC_CLIENT_ADMIN_WEB_SECRET: ${KC_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}

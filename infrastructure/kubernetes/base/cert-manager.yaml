@@ -69,16 +69,16 @@ spec:
         pathType: Prefix
         backend:
           service:
-            name: keycloak
+            name: auth-service
             port:
-              number: 8080
+              number: 8005
       - path: /resources
         pathType: Prefix
         backend:
           service:
-            name: keycloak
+            name: auth-service
             port:
-              number: 8080
+              number: 8005
   - host: API_HOST
     http:
       paths:

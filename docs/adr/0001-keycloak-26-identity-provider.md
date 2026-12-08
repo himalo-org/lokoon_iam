@@ -1,6 +1,6 @@
 # ADR-0001: Adopt Keycloak 26 as Centralized OIDC/OAuth2 Identity Provider
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0006](0006-replace-keycloak-with-lokoon-auth-service.md) (2026-12-08)
 - **Date:** 2026-12-06
 
 ## Context

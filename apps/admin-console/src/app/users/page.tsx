@@ -271,7 +271,7 @@ export default function UsersPage() {
       <ConfirmDialog
         open={Boolean(confirmSuspendId)}
         title="Suspend User Account"
-        description="Suspending this user disables Keycloak login and emits an iam.user.suspended event."
+        description="Suspending this user disables sign-in and emits an iam.user.suspended event."
         confirmLabel="Suspend User"
         onCancel={() => setConfirmSuspendId(null)}
         onConfirm={() => {

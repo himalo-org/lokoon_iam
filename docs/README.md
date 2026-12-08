@@ -6,11 +6,12 @@ This directory contains **Architecture Decision Records (ADRs)** and detailed **
 
 | ADR | Title | Status |
 | :--- | :--- | :--- |
-| [ADR-0001](file:///D:/lokoon_iam/docs/adr/0001-keycloak-26-identity-provider.md) | Adopt Keycloak 26 as Centralized OIDC/OAuth2 Identity Provider | Accepted |
+| [ADR-0001](file:///D:/lokoon_iam/docs/adr/0001-keycloak-26-identity-provider.md) | Adopt Keycloak 26 as Centralized OIDC/OAuth2 Identity Provider | Superseded by ADR-0006 |
 | [ADR-0002](file:///D:/lokoon_iam/docs/adr/0002-hybrid-rbac-abac-authorization.md) | Hybrid RBAC + ABAC Authorization Model Across Platform, Products, & Orgs | Accepted |
 | [ADR-0003](file:///D:/lokoon_iam/docs/adr/0003-central-user-service-and-migration.md) | Decoupled Global User Service & Safe Account Migration Strategy | Accepted |
 | [ADR-0004](file:///D:/lokoon_iam/docs/adr/0004-event-driven-sync-rabbitmq.md) | Transactional Outbox & RabbitMQ Event Synchronization (`iam.events`) | Accepted |
 | [ADR-0005](file:///D:/lokoon_iam/docs/adr/0005-zero-trust-jwt-jwks-and-bff.md) | Zero-Trust Local JWT/JWKS Verification, Header Stripping, & Admin BFF/PKCE | Accepted |
+| [ADR-0006](file:///D:/lokoon_iam/docs/adr/0006-replace-keycloak-with-lokoon-auth-service.md) | Replace Keycloak with in-house auth-service | Accepted, implemented 2026-12-08 |
 
 ## Technical Mermaid Diagrams
 

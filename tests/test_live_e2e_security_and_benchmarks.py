@@ -53,10 +53,10 @@ async def test_live_stack_oidc_gateway_auth_security_and_benchmarks() -> None:
         )
         assert oidc_resp.status_code == 200
         oidc_doc = oidc_resp.json()
-        assert oidc_doc["issuer"] == "http://localhost:8180/realms/lokoon"
+        assert oidc_doc["issuer"] == "http://localhost:8005/realms/lokoon"
 
         jwks_resp = await client.get(
-            "http://localhost:8180/realms/lokoon/protocol/openid-connect/certs"
+            "http://localhost:8005/realms/lokoon/protocol/openid-connect/certs"
         )
         assert jwks_resp.status_code == 200
         assert len(jwks_resp.json().get("keys", [])) >= 1
@@ -76,7 +76,7 @@ async def test_live_stack_oidc_gateway_auth_security_and_benchmarks() -> None:
 
         # 4. Live M2M client_credentials token issuance from Keycloak
         m2m = ClientCredentialsTokenProvider(
-            token_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/token",
+            token_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/token",
             client_id="lokoon-iam-management-api",
             client_secret="dev_iam_mgmt_api_secret_change_me",
             scopes=("iam:read", "users:read"),
@@ -87,8 +87,8 @@ async def test_live_stack_oidc_gateway_auth_security_and_benchmarks() -> None:
         # 5. Live JWKS validation + security rejection checks
         validator = JWTValidator(
             AuthConfig(
-                issuer="http://localhost:8180/realms/lokoon",
-                jwks_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/certs",
+                issuer="http://localhost:8005/realms/lokoon",
+                jwks_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/certs",
                 audiences=("lokoon-iam-management-api", "account"),
             )
         )
@@ -97,7 +97,7 @@ async def test_live_stack_oidc_gateway_auth_security_and_benchmarks() -> None:
 
         # Reject alg=none
         none_tok = jwt.encode(
-            {"iss": "http://localhost:8180/realms/lokoon", "sub": "attacker", "exp": 9999999999},
+            {"iss": "http://localhost:8005/realms/lokoon", "sub": "attacker", "exp": 9999999999},
             key="",
             algorithm="none",
         )
@@ -107,8 +107,8 @@ async def test_live_stack_oidc_gateway_auth_security_and_benchmarks() -> None:
         # Reject wrong audience
         strict_aud_validator = JWTValidator(
             AuthConfig(
-                issuer="http://localhost:8180/realms/lokoon",
-                jwks_url="http://localhost:8180/realms/lokoon/protocol/openid-connect/certs",
+                issuer="http://localhost:8005/realms/lokoon",
+                jwks_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/certs",
                 audiences=("non-existent-audience",),
             )
         )

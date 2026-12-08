@@ -1,0 +1,20 @@
+[package]
+name = "lokoon-auth"
+version = "0.1.0"
+edition = "2021"
+description = "Validate Lokoon IAM access tokens (JWKS cache, RS256/ES256) and fetch M2M tokens"
+license = "UNLICENSED"
+publish = false
+
+[dependencies]
+jsonwebtoken = "9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
+rsa = { version = "0.9", features = ["pem"] }
+rand = "0.8"
+base64 = "0.22"

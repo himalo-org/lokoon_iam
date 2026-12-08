@@ -52,7 +52,7 @@ async def test_rejects_unauthenticated_expired_wrong_audience_and_id_tokens(
 
     # alg=none rejected
     none_tok = jwt.encode(
-        {"sub": str(uuid.uuid4()), "iss": "http://localhost:8180/realms/lokoon", "aud": "lokoon-iam-management-api", "exp": 9999999999},
+        {"sub": str(uuid.uuid4()), "iss": "http://localhost:8005/realms/lokoon", "aud": "lokoon-iam-management-api", "exp": 9999999999},
         key=None,
         algorithm="none",
     )

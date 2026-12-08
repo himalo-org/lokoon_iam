@@ -8,12 +8,12 @@ Lokoon IAM enforces defense-in-depth across identity issuance, API boundaries, i
 
 ## 2. Authentication & Session Controls
 
-1. **Standards Compliance:** OAuth 2.1 / OpenID Connect 1.0 via **Keycloak 26** (realm `lokoon`).
+1. **Standards Compliance:** OAuth 2.1 / OpenID Connect 1.0 via **auth-service** (Rust, ADR 0006; realm `lokoon`).
 2. **PKCE Enforcement:** All public clients (`lokoon-places-web`, `lokoon-events-web`, `lokoon-mobile`, `lokoon-account-portal`) MUST use Authorization Code flow with **PKCE (`S256`)**. Implicit (`response_type=token`) and Resource Owner Password Credentials (`grant_type=password`) flows are **disabled** for user-facing clients.
 3. **Strict Redirect URIs:** Exact allowlisted redirect URIs only; wildcard (`*`) redirect URIs and open-redirect query parameters are prohibited.
 4. **Password Policy:**
    - Minimum length >= 12 characters, breached-password screening (k-anonymity SHA-1 prefix range check, never sending full password or hash), Argon2id password hashing.
-   - Brute-force protection enabled in Keycloak (progressive backoff and temporary lockout after repeated failures).
+   - Brute-force protection enabled in auth-service (progressive backoff and temporary lockout after repeated failures).
 5. **Multi-Factor Authentication (MFA) & Passkeys:**
    - WebAuthn / FIDO2 Passkeys (with user verification required and cloned authenticator counter checks) and RFC 6238 TOTP supported.
    - **Mandatory MFA:** All administrative realm roles (`super_admin`, `platform_admin`, `security_admin`, `iam_admin`, `support_admin`, `auditor`) require MFA enrollment and verification on login.
@@ -21,7 +21,7 @@ Lokoon IAM enforces defense-in-depth across identity issuance, API boundaries, i
 6. **Session & Token Lifetimes:**
    - Access tokens: short-lived (`300s`–`900s`, default `300s` for admin / `600s` standard).
    - Refresh tokens: single-use rotation enabled; token reuse triggers immediate revocation of the entire session family.
-   - Idle timeout (`1800s`) and max session lifespan (`43200s` / `86400s` per client profile) enforced in Keycloak.
+   - Idle timeout (`1800s`) and max session lifespan (`43200s` / `86400s` per client profile) enforced in auth-service.
 
 ---
 
@@ -30,7 +30,7 @@ Lokoon IAM enforces defense-in-depth across identity issuance, API boundaries, i
 All backend services MUST validate Bearer tokens using `lokoon-auth-sdk` (never trusting unverified tokens or gateway-supplied identity headers without cryptographic verification):
 
 - **Algorithm Allowlist:** `RS256` and `ES256` only. `alg=none`, `HS256`, and unexpected symmetric algorithms MUST be rejected unconditionally to prevent algorithm-confusion attacks.
-- **Key Rotation & JWKS:** Fetch public keys from Keycloak's HTTPS/internal JWKS endpoint; cache with TTL + unknown-`kid` rate-limited refresh to support zero-downtime key rotation.
+- **Key Rotation & JWKS:** Fetch public keys from auth-service's HTTPS/internal JWKS endpoint; cache with TTL + unknown-`kid` rate-limited refresh to support zero-downtime key rotation.
 - **Mandatory Claim Checks:**
   - `iss`: Must exactly match the configured trusted `lokoon` realm issuer URL.
   - `aud` / `azp`: Must contain the target API audience (e.g., `lokoon-places-api`, `lokoon-events-api`, `lokoon-iam-management-api`, `lokoon-user-service`).
@@ -69,4 +69,4 @@ All backend services MUST validate Bearer tokens using `lokoon-auth-sdk` (never 
 ## 6. Vulnerability & Incident Handling
 
 - Security alerts (`iam.security.alert`) are emitted on refresh-token reuse detection, repeated brute-force lockouts, cloned WebAuthn counter anomalies, and privileged role changes.
-- Emergency revocation: Revoking a user session or service account publishes `iam.session.revoked` / `iam.service_account.revoked` and terminates Keycloak sessions immediately.
+- Emergency revocation: Revoking a user session or service account publishes `iam.session.revoked` / `iam.service_account.revoked` and terminates auth-service sessions immediately.

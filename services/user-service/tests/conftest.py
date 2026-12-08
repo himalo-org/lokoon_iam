@@ -27,7 +27,7 @@ from app.db import create_engine_and_sessionmaker
 from app.main import create_app
 
 SERVICE_ROOT = Path(__file__).resolve().parent.parent
-TEST_ISSUER = "http://localhost:8180/realms/lokoon"
+TEST_ISSUER = "http://localhost:8005/realms/lokoon"
 TEST_JWKS_URL = f"{TEST_ISSUER}/protocol/openid-connect/certs"
 TEST_AUDIENCE = "lokoon-user-service"
 

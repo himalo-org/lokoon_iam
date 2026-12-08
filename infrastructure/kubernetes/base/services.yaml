@@ -49,11 +49,11 @@ spec:
         - name: KC_PUBLIC_URL
           value: https://$(AUTH_HOST)
         - name: KC_INTERNAL_URL
-          value: http://keycloak:8080
+          value: http://auth-service:8005
         - name: KC_ISSUER_URL
           value: https://$(AUTH_HOST)/realms/$(KC_REALM)
         - name: KC_JWKS_URL
-          value: http://keycloak:8080/realms/$(KC_REALM)/protocol/openid-connect/certs
+          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
         - name: RABBITMQ_ENABLED
           value: 'true'
         - name: CORS_ALLOWED_ORIGINS
@@ -196,7 +196,7 @@ spec:
         - name: KC_ISSUER_URL
           value: https://$(AUTH_HOST)/realms/$(KC_REALM)
         - name: KC_JWKS_URL
-          value: http://keycloak:8080/realms/$(KC_REALM)/protocol/openid-connect/certs
+          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
         - name: OTEL_ENABLED
           value: 'false'
         securityContext: &id004
@@ -322,7 +322,7 @@ spec:
         - name: AUTH_ISSUER
           value: https://$(AUTH_HOST)/realms/$(KC_REALM)
         - name: AUTH_JWKS_URL
-          value: http://keycloak:8080/realms/$(KC_REALM)/protocol/openid-connect/certs
+          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
         - name: SMTP_START_TLS
           value: 'true'
         - name: OTEL_ENABLED
@@ -447,7 +447,7 @@ spec:
         - name: AUTH_ISSUER
           value: https://$(AUTH_HOST)/realms/$(KC_REALM)
         - name: AUTH_JWKS_URL
-          value: http://keycloak:8080/realms/$(KC_REALM)/protocol/openid-connect/certs
+          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
         - name: OTEL_ENABLED
           value: 'false'
         securityContext: &id004
@@ -679,7 +679,7 @@ spec:
         - name: KC_ISSUER_URL
           value: https://$(AUTH_HOST)/realms/$(KC_REALM)
         - name: KC_INTERNAL_URL
-          value: http://keycloak:8080
+          value: http://auth-service:8005
         - name: KC_CLIENT_ID
           value: lokoon-admin-web
         - name: IAM_API_URL

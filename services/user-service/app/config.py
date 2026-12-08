@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     db_echo: bool = False
 
     # Auth / OIDC
-    kc_issuer_url: str = "http://localhost:8180/realms/lokoon"
+    kc_issuer_url: str = "http://localhost:8005/realms/lokoon"
     kc_jwks_url: str | None = None
     auth_audiences: str = "lokoon-user-service"
     auth_leeway_seconds: int = 30

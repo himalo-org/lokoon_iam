@@ -6,12 +6,12 @@
 
 ### Core Design Principles
 
-1. **Keycloak 26 as the Single Identity & Token Authority (IdP):** No downstream service issues user passwords/JWTs or stores raw credentials. All tokens are asymmetric (`RS256`/`ES256`) and verified via JWKS.
-2. **Authoritative Global User Directory (`user-service`):** Separates *authentication credentials & sessions* (Keycloak) from *domain-neutral global user identity, profile, preferences, verification state, and cross-vertical lifecycle* (`lokoon_user_service` DB).
+1. **`auth-service` (Rust, Keycloak-compatible; ADR 0006) as the Single Identity & Token Authority (IdP):** No downstream service issues user passwords/JWTs or stores raw credentials. All tokens are asymmetric (`RS256`/`ES256`) and verified via JWKS.
+2. **Authoritative Global User Directory (`user-service`):** Separates *authentication credentials & sessions* (auth-service) from *domain-neutral global user identity, profile, preferences, verification state, and cross-vertical lifecycle* (`lokoon_user_service` DB).
 3. **Zero-Trust Edge & Service-to-Service Auth:** NGINX gateway sanitizes untrusted `X-User-*` / `X-Identity-*` headers; backend services verify caller JWTs locally via `lokoon-auth-sdk` and call internal gRPC services with M2M client-credentials tokens or validated delegated tokens.
-4. **Hybrid RBAC + ABAC Authorization:** Coarse capabilities are carried via Keycloak realm roles, client roles, and scopes; tenant/organization-scoped roles, ownership, verification flags, and step-up MFA freshness (`acr` / `amr` / `auth_time`) are enforced at the IAM Management API and resource APIs.
+4. **Hybrid RBAC + ABAC Authorization:** Coarse capabilities are carried via realm roles, client roles, and scopes; tenant/organization-scoped roles, ownership, verification flags, and step-up MFA freshness (`acr` / `amr` / `auth_time`) are enforced at the IAM Management API and resource APIs.
 5. **Event-Driven Synchronization (`iam.events`):** Changes to users, roles, organizations, and sessions flow asynchronously through a transactional outbox to RabbitMQ topic exchange `iam.events`, enabling eventual consistency without cross-database coupling.
-6. **Database Isolation:** Dedicated PostgreSQL databases and least-privilege roles per service (`keycloak`, `lokoon_iam`, `lokoon_user_service`, `lokoon_audit`, `lokoon_notifications`).
+6. **Database Isolation:** Dedicated PostgreSQL databases and least-privilege roles per service (`lokoon_auth`, `lokoon_iam`, `lokoon_user_service`, `lokoon_audit`, `lokoon_notifications`).
 
 ---
 
@@ -46,7 +46,7 @@ flowchart TB
 
     subgraph Edge["Edge & Identity Layer"]
         NGX["NGINX API Gateway\nTLS, Rate Limit, CORS,\nStrip X-User-* / X-Identity-*"]
-        KC["Keycloak 26 (Realm: lokoon)\nOIDC / OAuth2 / JWKS /\nWebAuthn / TOTP / IdPs"]
+        KC["auth-service (Rust, Realm: lokoon)\nOIDC / OAuth2 / JWKS /\nWebAuthn / TOTP / IdPs"]
     end
 
     subgraph IAMCore["Lokoon IAM Core Services"]
@@ -57,7 +57,7 @@ flowchart TB
     end
 
     subgraph Data["Isolated Data & Messaging"]
-        PG_KC[("PostgreSQL\nkeycloak")]
+        PG_KC[("PostgreSQL\nlokoon_auth")]
         PG_US[("PostgreSQL\nlokoon_user_service")]
         PG_IAM[("PostgreSQL\nlokoon_iam")]
         PG_AUD[("PostgreSQL\nlokoon_audit")]
@@ -109,7 +109,7 @@ flowchart TB
 
 | Component | Authoritative Data Owned | Must Never Store |
 | :--- | :--- | :--- |
-| **Keycloak (`keycloak` DB)** | Passwords/salted hashes, WebAuthn credentials, TOTP secrets, active SSO sessions, refresh tokens, OIDC clients, realm/client roles, federated IdP links | Domain profiles, event tickets, place geometries |
+| **auth-service (`lokoon_auth` DB)** | Passwords/salted hashes, WebAuthn credentials, TOTP secrets, active SSO sessions, refresh tokens, OIDC clients, realm/client roles, federated IdP links | Domain profiles, event tickets, place geometries |
 | **User Service (`lokoon_user_service` DB)** | `global_user_id` (UUID), `keycloak_sub`, primary email/phone, verification flags, display name, avatar ref, status (`active`, `suspended`, `pending_deletion`, `merged`), consent timestamps, account merge lineage | Raw passwords, TOTP seeds, refresh tokens, private signing keys |
 | **IAM Management API (`lokoon_iam` DB)** | Organizations, org memberships, org-scoped role assignments, ABAC policy rules, service account metadata, delegation approvals, transactional outbox | Password hashes, user PII beyond `user_id` refs |
 | **Audit Service (`lokoon_audit` DB)** | Append-only, hash-chained `audit_events` (`previous_hash`, `payload_hash`), correlation IDs, actor/target metadata | Secrets, bearer tokens, passwords, MFA seeds |
@@ -121,7 +121,7 @@ flowchart TB
 ## 5. Authentication & Token Architecture
 
 - **Public Web & Mobile Clients** (`lokoon-places-web`, `lokoon-events-web`, `lokoon-mobile`, `lokoon-account-portal`): OAuth 2.1 / OIDC **Authorization Code Flow + PKCE (`S256`)**. Refresh token rotation enabled (`revoke_refresh_token=true`, reuse detection revokes session family).
-- **Admin Web Portal** (`lokoon-admin-web`): Confidential BFF or strict PKCE client with **mandatory MFA (`otp` / `webauthn`)** enforced by Keycloak authentication flow and step-up verification for sensitive operations (role elevation, key rotation, account merge/purge).
+- **Admin Web Portal** (`lokoon-admin-web`): Confidential BFF or strict PKCE client with **mandatory MFA (`otp` / `webauthn`)** enforced by the auth-service login flow and step-up verification for sensitive operations (role elevation, key rotation, account merge/purge).
 - **Backend APIs & M2M** (`lokoon-places-api`, `lokoon-events-api`, `lokoon-user-service`, `lokoon-iam-management-api`): Confidential OIDC clients using `client_credentials` for M2M gRPC calls and strict local JWT verification via JWKS (`RS256`/`ES256` only).
 - **Token Hygiene:**
   - Access token TTL: `300s` (5 min) to `900s` (15 min) max.

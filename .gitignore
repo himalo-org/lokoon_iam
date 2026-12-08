@@ -80,3 +80,6 @@ desktop.ini
 
 # Generated Proto / Build Artifacts (keep checked-in generated stubs only if explicitly tracked)
 *.binpb
+
+# Rust build output
+services/auth-service/target/

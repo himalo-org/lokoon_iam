@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-async def test_keycloak_admin_client_never_escalates_to_bootstrap_admin() -> None:
+async def test_admin_client_never_escalates_to_platform_admin() -> None:
     calls: list[tuple[str, str]] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -20,6 +20,9 @@ async def test_keycloak_admin_client_never_escalates_to_bootstrap_admin() -> Non
         if request.url.path.endswith("/realms/lokoon/protocol/openid-connect/token"):
             return httpx.Response(200, json={"access_token": "sa-token", "expires_in": 60})
         if request.url.path.endswith("/realms/master/protocol/openid-connect/token"):
+            form = dict(httpx.QueryParams(request.content.decode()))
+            assert form == {"grant_type": "client_credentials", "client_id": "lokoon-platform-admin",
+                            "client_secret": "platform-secret"}
             return httpx.Response(200, json={"access_token": "admin-token", "expires_in": 60})
 
         auth = request.headers.get("authorization", "")
@@ -45,8 +48,7 @@ async def test_keycloak_admin_client_never_escalates_to_bootstrap_admin() -> Non
         realm="lokoon",
         client_id="lokoon-iam-management-api",
         client_secret="sec",
-        admin_username="kc-bootstrap-admin",
-        admin_password="pw",
+        platform_admin_secret="platform-secret",
         async_client=http_client,
     )
 
@@ -67,7 +69,7 @@ async def test_keycloak_admin_client_never_escalates_to_bootstrap_admin() -> Non
         await kc._request("GET", "/admin/realms/lokoon/roles")
     assert ("POST", "/realms/master/protocol/openid-connect/token") not in calls
 
-    # Explicit cross-realm call uses the bootstrap admin once, without caching it for later calls.
+    # Explicit cross-realm call uses the platform-admin client once, without caching it for later calls.
     assert (await kc.get_realm("isolated-app")) == {"realm": "isolated-app"}
     assert ("POST", "/realms/master/protocol/openid-connect/token") in calls
     assert kc._token is not None and kc._token.access_token == "sa-token"
@@ -120,7 +122,7 @@ async def test_reconcile_and_user_lifecycle_endpoints(
 
 
 async def test_live_keycloak_admin_integration() -> None:
-    """Hits live Keycloak on :8180 if reachable to verify real realm/client/JWKS compatibility."""
+    """Hits the live auth-service on :8005 if reachable to verify real realm/client/JWKS compatibility."""
     settings = get_settings()
     try:
         async with httpx.AsyncClient(timeout=3.0) as probe:
@@ -135,8 +137,7 @@ async def test_live_keycloak_admin_integration() -> None:
         realm=settings.kc_realm,
         client_id=settings.kc_client_id,
         client_secret=settings.kc_client_secret,
-        admin_username=settings.kc_bootstrap_admin_username,
-        admin_password=settings.kc_bootstrap_admin_password,
+        platform_admin_secret=settings.platform_admin_secret,
     )
     clients = await kc.list_clients(client_id="lokoon-iam-management-api")
     assert len(clients) == 1

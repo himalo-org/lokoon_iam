@@ -77,6 +77,85 @@ jobs:
         working-directory: ${{ matrix.service }}
         run: uv sync && uv run pytest -q
 
+  auth-service:
+    name: Auth Service (Rust + OIDC conformance)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lokoon_auth_user
+          POSTGRES_PASSWORD: dev_auth_db_pass_change_me
+          POSTGRES_DB: lokoon_auth
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      # Receives verification / reset / magic-link mail; the conformance suite reads it via the API.
+      mailpit:
+        image: axllent/mailpit:v1.21
+        ports:
+          - 1025:1025
+          - 8025:8025
+    env:
+      DATABASE_URL: postgres://lokoon_auth_user:dev_auth_db_pass_change_me@127.0.0.1:5432/lokoon_auth
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: "1025"
+      SMTP_START_TLS: "false"
+      SMTP_FROM_ADDRESS: no-reply@lokoon.test
+      MAILPIT_URL: http://127.0.0.1:8025
+    defaults:
+      run:
+        working-directory: services/auth-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/auth-service
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo install cargo-audit --locked && cargo audit
+      - name: Start service
+        run: |
+          cargo build --release --locked
+          ./target/release/lokoon-auth-service > /tmp/auth.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8005/health/ready && exit 0; sleep 1; done
+          cat /tmp/auth.log; exit 1
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: OIDC conformance suite (live, incl. Python SDK token validation)
+        working-directory: services/auth-service/conformance
+        run: uv sync && uv run pytest -q
+
+  sdks-rust-go:
+    name: Rust & Go auth SDKs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/rust-auth-sdk
+      - name: Rust SDK
+        working-directory: packages/rust-auth-sdk
+        run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Go SDK
+        working-directory: packages/go-auth-sdk
+        run: test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...
+
   frontend-portals:
     name: TypeScript SDK & Next.js Portals
     runs-on: ubuntu-latest
@@ -126,6 +205,7 @@ jobs:
       matrix:
         include:
           - { name: iam-management-api, dockerfile: apps/iam-management-api/Dockerfile }
+          - { name: auth-service, dockerfile: services/auth-service/Dockerfile }
           - { name: user-service, dockerfile: services/user-service/Dockerfile }
           - { name: notification-service, dockerfile: services/notification-service/Dockerfile }
           - { name: audit-service, dockerfile: services/audit-service/Dockerfile }

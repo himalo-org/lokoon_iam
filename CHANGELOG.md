@@ -4,6 +4,14 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Changed (2026-12-08) — Keycloak replaced by `services/auth-service` (ADR 0006)
+- New Rust (Axum/sqlx) OIDC provider with Keycloak-compatible endpoints, claims, Admin REST and Account REST: auth code + PKCE, refresh rotation with reuse detection, client_credentials, TOTP + recovery codes, passkeys (WebAuthn), mandatory admin MFA + step-up, email verification, password reset, **magic links** (REQ-GAP-08), execute-actions emails, social/OIDC brokering, isolated realms, `import-keycloak`, `/metrics`.
+- Cut-over: Keycloak, `keycloak-config`, `infrastructure/keycloak/` and `scripts/keycloak_patch_existing_realm.py` removed; Compose, gateway (`/realms`, `/resources` public; Admin REST internal), K8s, monitoring, backups, CI (Postgres + mailpit conformance job) point at auth-service. Live users imported from Keycloak.
+- Rust (`packages/rust-auth-sdk`) and Go (`packages/go-auth-sdk`) auth SDKs, same contract as the Python/TypeScript SDKs; CI job `sdks-rust-go`.
+- Production hardening: hourly purge of expired codes/tokens/sessions, 30 s request timeout, `MALLOC_ARENA_MAX=2` (memory plateau under 10k-concurrency bursts), `cargo audit` in CI, `scripts/check_auth_service_production.sh`. Load-tested at 1k/10k concurrency (BENCHMARKS §2a).
+- iam-management-api: cross-realm calls use the master `lokoon-platform-admin` client (`client_credentials`) instead of the Keycloak bootstrap admin's password grant.
+- Fixed while browser-testing: post-logout redirect to a bare origin (`https://app` vs `https://app/*`), passkeys now registered as discoverable credentials, password "last changed" shown, client IP taken from the socket/trusted gateway instead of a spoofable `X-Forwarded-For`, admin console dry-run reconcile called a non-existent route.
+
 ### Fixed (2026-12-07, browser testing)
 - Keycloak realm: added the built-in `basic` scope (KC 25+ only emits `sub` through it); every API rejected tokens with 401 "missing sub".
 - Account portal: tokens now carry `aud=account` + account roles (Keycloak Account API: sessions, credentials, linked accounts) and `aud-iam` (org invitations).

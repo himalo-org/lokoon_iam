@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 DATABASES = (
-    "keycloak",
+    "lokoon_auth",
     "lokoon_iam",
     "lokoon_user_service",
     "lokoon_audit",

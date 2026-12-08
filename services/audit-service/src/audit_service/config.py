@@ -48,11 +48,11 @@ class Settings(BaseSettings):
     rabbitmq_retry_delay_ms: int = Field(default=15000)
 
     auth_issuer: str = Field(
-        default="http://localhost:8180/realms/lokoon",
+        default="http://localhost:8005/realms/lokoon",
         alias="AUTH_ISSUER",
     )
     auth_jwks_url: str = Field(
-        default="http://localhost:8180/realms/lokoon/protocol/openid-connect/certs",
+        default="http://localhost:8005/realms/lokoon/protocol/openid-connect/certs",
         alias="AUTH_JWKS_URL",
     )
     auth_audiences: str = Field(

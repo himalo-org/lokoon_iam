@@ -1,7 +1,7 @@
 """Live check: privileged realm roles cannot finish a browser login without MFA.
 
-Drives the real Keycloak `lokoon-browser` flow (form login with PKCE) for throwaway users and
-asserts on what Keycloak returns after the password step.
+Drives the real auth-service browser flow (form login with PKCE) for throwaway users and
+asserts on what it returns after the password step.
 """
 
 from __future__ import annotations
@@ -20,12 +20,11 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 import pytest
 
-KC = os.getenv("KC_TEST_URL", "http://localhost:8180")
+KC = os.getenv("AUTH_TEST_URL", "http://localhost:8005")
 REALM = "lokoon"
 CLIENT_ID = "lokoon-account-portal"
 REDIRECT_URI = "http://localhost:3101/auth/callback"
-ADMIN_USER = os.getenv("KC_BOOTSTRAP_ADMIN_USERNAME", "kc-bootstrap-admin")
-ADMIN_PASS = os.getenv("KC_BOOTSTRAP_ADMIN_PASSWORD", "DevAdminChangeMe!2026")
+PLATFORM_SECRET = os.getenv("AUTH_PLATFORM_ADMIN_SECRET", "dev_platform_admin_secret_change_me")
 PASSWORD = "Mfa-Test-Pw!" + secrets.token_hex(6)
 
 MFA_ROLES = ["super_admin", "platform_admin", "security_admin", "iam_admin", "support_admin", "auditor"]
@@ -37,15 +36,12 @@ def _form_action(page: str, form_id: str) -> str | None:
     for tag in re.findall(r"<form[^>]*>", page):
         if f'id="{form_id}"' in tag:
             action = re.search(r'action="([^"]+)"', tag)
-            return html.unescape(action.group(1)) if action else None
+            return urljoin(KC, html.unescape(action.group(1))) if action else None
     return None
 
 
 class Browser:
-    """Keeps Keycloak's cookies like a browser on http://localhost would.
-
-    Keycloak marks session cookies Secure; browsers still send them to localhost, httpx does not.
-    """
+    """Keeps cookies like a browser on http://localhost would (Secure cookies are still sent to localhost)."""
 
     def __init__(self) -> None:
         self.client = httpx.AsyncClient(timeout=15, follow_redirects=False)
@@ -63,7 +59,7 @@ class Browser:
 
 
 def _totp(secret: str, step_offset: int = 0) -> str:
-    """RFC 6238 TOTP matching the realm policy (HmacSHA1, 6 digits, 30s). Keycloak keys on the raw secret."""
+    """RFC 6238 TOTP matching the realm policy (HmacSHA1, 6 digits, 30s). keyed on the raw secret, like Keycloak."""
     counter = int(time.time()) // 30 + step_offset
     digest = hmac.new(secret.encode(), struct.pack(">Q", counter), hashlib.sha1).digest()
     offset = digest[-1] & 0x0F
@@ -74,8 +70,8 @@ def _totp(secret: str, step_offset: int = 0) -> str:
 async def _admin_headers(client: httpx.AsyncClient) -> dict[str, str]:
     resp = await client.post(
         f"{KC}/realms/master/protocol/openid-connect/token",
-        data={"grant_type": "password", "client_id": "admin-cli",
-              "username": ADMIN_USER, "password": ADMIN_PASS},
+        data={"grant_type": "client_credentials"},
+        auth=("lokoon-platform-admin", PLATFORM_SECRET),
     )
     resp.raise_for_status()
     return {"Authorization": f"Bearer {resp.json()['access_token']}"}
@@ -100,7 +96,7 @@ async def _create_user(client: httpx.AsyncClient, headers: dict[str, str], role:
 
 
 async def _password_login(browser: Browser, username: str) -> httpx.Response:
-    """Run the browser flow up to and including the password step; return Keycloak's answer."""
+    """Run the browser flow up to and including the password step; return the server's answer."""
     challenge = base64.urlsafe_b64encode(
         hashlib.sha256(secrets.token_urlsafe(48).encode()).digest()
     ).rstrip(b"=").decode()

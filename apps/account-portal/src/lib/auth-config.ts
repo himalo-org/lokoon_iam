@@ -13,7 +13,7 @@ export interface PortalAuthConfig {
 
 export function getPortalAuthConfig(): PortalAuthConfig {
   const portalUrl = process.env.NEXT_PUBLIC_PORTAL_URL ?? "http://localhost:3101";
-  const issuer = process.env.NEXT_PUBLIC_OIDC_ISSUER ?? "http://localhost:8180/realms/lokoon";
+  const issuer = process.env.NEXT_PUBLIC_OIDC_ISSUER ?? "http://localhost:8005/realms/lokoon";
   const clientId = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID ?? "lokoon-account-portal";
   const redirectUri = process.env.NEXT_PUBLIC_OIDC_REDIRECT_URI ?? `${portalUrl}/auth/callback`;
   const postLogoutRedirectUri = process.env.NEXT_PUBLIC_OIDC_POST_LOGOUT_URI ?? portalUrl;

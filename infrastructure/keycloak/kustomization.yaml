@@ -1,9 +1,0 @@
-# Realm template + render entrypoint for Kubernetes, generated from the files Docker Compose mounts.
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-namespace: lokoon-iam
-configMapGenerator:
-  - name: keycloak-realm
-    files:
-      - docker-entrypoint.sh
-      - lokoon-realm.json.template=import/lokoon-realm.json.template

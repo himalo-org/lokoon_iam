@@ -9,7 +9,7 @@ Centralized Identity, Authentication, Authorization, User Directory, Organizatio
 
 ## Core Capabilities
 
-- **Centralized OIDC/OAuth2 Identity Provider (Keycloak 26):** Realm `lokoon` with Authorization Code + PKCE (`S256`), short-lived asymmetric JWT access tokens (RS256/ES256 via JWKS), refresh token rotation, WebAuthn/Passkeys, TOTP MFA (mandatory for admin roles), brute-force lockout, password policies, and configurable social IdP stubs (Google, Microsoft, Apple, GitHub).
+- **Centralized OIDC/OAuth2 Identity Provider (`services/auth-service`, Rust, Keycloak-compatible API, ADR 0006):** Realm `lokoon` with Authorization Code + PKCE (`S256`), short-lived asymmetric JWT access tokens (RS256/ES256 via JWKS), refresh token rotation, WebAuthn/Passkeys, TOTP MFA (mandatory for admin roles), brute-force lockout, password policies, and configurable social IdP stubs (Google, Microsoft, Apple, GitHub).
 - **Central User Service (`services/user-service`):** Authoritative global user profile (`global_user_id`), preferences, demographics, verification status, account lifecycle (suspend/reactivate/soft-delete/merge), and gRPC + REST APIs.
 - **IAM Management API (`services/iam-management-api`):** Fine-grained platform, product, and organization roles/permissions, organization & membership management, service accounts / OAuth client governance, and delegation/step-up policy enforcement.
 - **Immutable Audit & Security Logging (`services/audit-service`):** Hash-chained, append-only security and administrative audit trail with correlation IDs and compliance export.
@@ -38,7 +38,6 @@ D:\lokoon_iam\
 │   └── diagrams/               # Detailed Mermaid sequence & architecture diagrams
 ├── infrastructure/
 │   ├── docker/                 # Container Dockerfiles & entrypoint scripts
-│   ├── keycloak/               # Keycloak 26 realm export & theme/policy configs
 │   ├── kubernetes/             # K3s/K8s manifests, NetworkPolicies, HPA, PDB, cert-manager
 │   ├── monitoring/             # Prometheus, Alertmanager, Grafana, OpenTelemetry configs
 │   ├── nginx/                  # API Gateway routing, rate limiting, header sanitization
@@ -50,11 +49,14 @@ D:\lokoon_iam\
 ├── packages/
 │   ├── event-contracts/        # Pydantic v2 RabbitMQ event contracts & helpers
 │   ├── proto/                  # Versioned gRPC protobufs & generated stubs
+│   ├── go-auth-sdk/            # Go token validation, net/http middleware & M2M (stdlib only)
 │   ├── python-auth-sdk/        # Shared Python FastAPI/gRPC auth & JWKS SDK
+│   ├── rust-auth-sdk/          # Rust token validation & M2M (`lokoon-auth` crate)
 │   └── typescript-auth-sdk/    # Shared TypeScript OIDC PKCE & RBAC SDK
 ├── services/
+│   ├── auth-service/           # Rust OIDC provider (replaces Keycloak, ADR 0006) + conformance suite
 │   ├── audit-service/          # Append-only hash-chained security audit service
-│   ├── iam-management-api/     # RBAC/ABAC, orgs, clients, & Keycloak Admin facade
+│   ├── iam-management-api/     # RBAC/ABAC, orgs, clients, & IdP Admin REST facade
 │   ├── notification-service/   # Event-driven transactional security/email worker
 │   └── user-service/           # Global User Directory (REST + gRPC)
 ├── ARCHITECTURE.md
@@ -81,11 +83,11 @@ D:\lokoon_iam\
 > See [DEPLOYMENT.md](file:///D:/lokoon_iam/DEPLOYMENT.md) and `.env.example` for exact non-conflicting host ports chosen so the stack runs alongside `lokoon_places` (ports 3000, 8443, 8025) and `lokoon_events`.
 
 1. Copy `.env.example` to `.env` and populate non-default development secrets.
-2. Set `SMTP_*` in `.env` (your mail server), then start core infrastructure (`postgres`, `redis`, `rabbitmq`, `keycloak`):
+2. Set `SMTP_*` in `.env` (your mail server), then start core infrastructure (`postgres`, `redis`, `rabbitmq`, `auth-service`):
    ```bash
-   docker compose up -d postgres redis rabbitmq keycloak
+   docker compose up -d postgres redis rabbitmq auth-service nginx-gateway
    ```
-3. Verify Keycloak OIDC discovery and JWKS endpoints return HTTP 200 JSON.
+3. Verify `http://localhost:8005/realms/lokoon/.well-known/openid-configuration` and its JWKS return HTTP 200 JSON.
 4. Run migrations, tests, and application services as documented in [DEPLOYMENT.md](file:///D:/lokoon_iam/DEPLOYMENT.md) and [IMPLEMENTATION_PLAN.md](file:///D:/lokoon_iam/IMPLEMENTATION_PLAN.md).
 
 ---

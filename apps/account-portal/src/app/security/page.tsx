@@ -56,7 +56,7 @@ export default function SecurityPage() {
           rel="noreferrer"
           className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700"
         >
-          Manage in Keycloak Console
+          Manage sign-in methods
           <ExternalLink className="h-4 w-4" />
         </a>
       </div>
@@ -69,7 +69,7 @@ export default function SecurityPage() {
 
         {credentialsQuery.isError ? (
           <p className="mt-3 text-sm text-amber-700">
-            Unable to load Keycloak credentials ({extractErrorMessage(credentialsQuery.error)}).
+            Unable to load credentials ({extractErrorMessage(credentialsQuery.error)}).
           </p>
         ) : credentialsQuery.isLoading ? (
           <p className="mt-3 text-sm text-slate-500">Loading credentials...</p>

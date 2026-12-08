@@ -1,19 +1,18 @@
-# Keycloak cluster (Infinispan over JDBC_PING). Realm `lokoon` is rendered from the keycloak-realm
-# ConfigMap and imported on first boot only; patch existing realms with
-# scripts/keycloak_patch_existing_realm.py.
+# Lokoon auth-service (Rust OIDC provider, ADR 0006). Stateless: sessions, keys and realms live in
+# Postgres, so replicas scale freely; schema migration and seeding run under an advisory lock.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: keycloak
+  name: auth-service
   namespace: lokoon-iam
   labels:
-    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/name: auth-service
     app.kubernetes.io/part-of: lokoon-iam
 spec:
   replicas: 2
   selector:
     matchLabels:
-      app.kubernetes.io/name: keycloak
+      app.kubernetes.io/name: auth-service
   strategy:
     rollingUpdate:
       maxUnavailable: 0
@@ -21,14 +20,14 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: keycloak
+        app.kubernetes.io/name: auth-service
         app.kubernetes.io/part-of: lokoon-iam
     spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 0
+        runAsUser: 10001
+        runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
       topologySpreadConstraints:
@@ -37,43 +36,35 @@ spec:
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels:
-              app.kubernetes.io/name: keycloak
+              app.kubernetes.io/name: auth-service
       containers:
-        - name: keycloak
-          image: quay.io/keycloak/keycloak:26.8.2
-          command: ["/bin/bash", "/opt/keycloak/lokoon/docker-entrypoint.sh"]
-          args:
-            - start
-            - --db=postgres
-            - --http-enabled=true
-            - --proxy-headers=xforwarded
-            - --hostname=https://$(AUTH_HOST)
-            - --hostname-backchannel-dynamic=true
-            - --health-enabled=true
-            - --metrics-enabled=true
-            - --cache=ispn
-            - --cache-stack=jdbc-ping
-            - --import-realm
+        - name: auth-service
+          image: ghcr.io/lokoon/auth-service
           ports:
-            - containerPort: 8080
+            - containerPort: 8005
               name: http
-            - containerPort: 9000
-              name: management
-            - containerPort: 7800
-              name: jgroups
           envFrom:
             - configMapRef:
                 name: lokoon-iam-config
-            # KC_DB_USERNAME, KC_DB_PASSWORD, KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD and the five
-            # KC_CLIENT_*_SECRET values rendered into the realm.
+            # AUTH_SECRET_KEY, AUTH_DB_USER/PASSWORD, the five KC_CLIENT_*_SECRET values,
+            # SMTP_USERNAME/PASSWORD, optional AUTH_PLATFORM_ADMIN_SECRET and IDP_*_CLIENT_SECRET.
             - secretRef:
-                name: keycloak-secrets
+                name: auth-service-secrets
           env:
-            - name: KC_DB_URL
-              value: jdbc:postgresql://postgres.lokoon-data.svc.cluster.local:5432/keycloak
-            # Entry point refuses dev secrets and localhost/example.com client URLs.
-            - name: REQUIRE_REALM_SECRETS
-              value: "true"
+            # Keeps RSS flat under bursts (measured: plateaus ~320Mi at 10k concurrent; default glibc grew past 500Mi).
+            - name: MALLOC_ARENA_MAX
+              value: "2"
+            - name: AUTH_PUBLIC_URL
+              value: https://$(AUTH_HOST)
+            - name: POSTGRES_HOST
+              value: postgres.lokoon-data.svc.cluster.local
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: AUTH_DB_NAME
+              value: lokoon_auth
+            - name: ACCOUNT_PORTAL_URL
+              value: https://$(ACCOUNT_HOST)
+            # Production refuses localhost/example.com client URLs, so these must be real hostnames.
             - name: KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS
               value: '["https://$(ACCOUNT_HOST)/auth/callback"]'
             - name: KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS
@@ -106,59 +97,44 @@ spec:
               value: lokoon://auth/logout
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           startupProbe:
             httpGet:
-              path: /health/started
-              port: management
-            periodSeconds: 5
-            failureThreshold: 60
+              path: /health/live
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40
           readinessProbe:
             httpGet:
               path: /health/ready
-              port: management
+              port: http
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /health/live
-              port: management
+              port: http
             periodSeconds: 15
           resources:
             requests:
-              cpu: 500m
-              memory: 768Mi
+              cpu: 200m
+              memory: 128Mi
             limits:
-              cpu: "2"
-              memory: 1536Mi
-          volumeMounts:
-            - name: realm
-              mountPath: /opt/keycloak/lokoon/docker-entrypoint.sh
-              subPath: docker-entrypoint.sh
-              readOnly: true
-            - name: realm
-              mountPath: /opt/keycloak/templates/lokoon-realm.json.template
-              subPath: lokoon-realm.json.template
-              readOnly: true
-      volumes:
-        - name: realm
-          configMap:
-            name: keycloak-realm
+              cpu: "1"
+              memory: 512Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: keycloak
+  name: auth-service
   namespace: lokoon-iam
   labels:
-    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/name: auth-service
 spec:
   selector:
-    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/name: auth-service
   ports:
     - name: http
-      port: 8080
+      port: 8005
       targetPort: http
-    - name: management
-      port: 9000
-      targetPort: management

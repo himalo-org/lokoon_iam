@@ -1,15 +1,15 @@
 groups:
   - name: lokoon-iam-availability
     rules:
-      - alert: KeycloakDown
-        expr: up{job="keycloak"} == 0
+      - alert: AuthServiceDown
+        expr: up{job="auth-service"} == 0
         for: 1m
         labels:
           severity: critical
-          service: keycloak
+          service: auth-service
         annotations:
-          summary: "Keycloak identity provider is down"
-          description: "Keycloak target {{ $labels.instance }} has been unreachable for 1 minute."
+          summary: "auth-service identity provider is down"
+          description: "auth-service target {{ $labels.instance }} has been unreachable for 1 minute."
 
       - alert: RabbitMQDown
         expr: up{job="rabbitmq"} == 0
@@ -24,13 +24,13 @@ groups:
   - name: lokoon-iam-security
     rules:
       - alert: HighAuthFailureRate
-        expr: sum(rate(keycloak_login_attempts{error!=""}[5m])) > 10
+        expr: sum(rate(lokoon_auth_login_attempts_total{outcome="failure"}[5m])) > 10
         for: 2m
         labels:
           severity: warning
-          service: keycloak
+          service: auth-service
         annotations:
-          summary: "Elevated Keycloak authentication failure rate"
+          summary: "Elevated authentication failure rate"
           description: "Failed login rate exceeded 10/sec over the last 5 minutes."
 
       - alert: IamService5xxErrors
