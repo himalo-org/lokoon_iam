@@ -1,10 +1,13 @@
 [package]
 name = "lokoon-auth"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Validate Lokoon IAM access tokens (JWKS cache, RS256/ES256) and fetch M2M tokens"
-license = "UNLICENSED"
-publish = false
+license = "MIT"
+repository = "https://github.com/himalo-org/lokoon_iam"
+readme = "README.md"
+keywords = ["oidc", "jwt", "jwks", "auth", "axum"]
+categories = ["authentication", "web-programming"]
 
 [features]
 axum = ["dep:axum"]

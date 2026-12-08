@@ -4,6 +4,13 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### SDK release 0.2.2 (2026-12-08) — MIT license, public registries
+The repo is public. The SDK packages are now MIT-licensed (`packages/*/LICENSE`; the services stay unlicensed),
+which also lets pkg.go.dev show the Go docs (it hid them for lack of a license). Go and Rust need no token any more.
+The release can also publish to PyPI (trusted publishing), crates.io and npmjs. Each is off until configured
+(`packages/README.md`), and every publish step skips existing versions, so a release can be re-run once a registry is
+set up. No SDK code changes.
+
 ### SDK release 0.2.1 (2026-12-08) — every SDK from one tag
 The release workflow now tests Go (`-race`) and Rust (clippy, tests) before publishing anything, ships
 `lokoon-event-contracts` as a wheel (the documented revocation feed `follow_revocations` lives there and was never

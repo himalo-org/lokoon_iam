@@ -83,3 +83,6 @@ desktop.ini
 
 # Rust build output
 services/auth-service/target/
+
+# Cargo build output in any package
+**/target/

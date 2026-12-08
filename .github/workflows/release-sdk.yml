@@ -2,8 +2,13 @@
 # before anything is published:
 #   npm    -> GitHub Packages: @himalo-org/auth-sdk
 #   Python -> GitHub Release assets: lokoon-auth-sdk, lokoon-iam-proto, lokoon-event-contracts (wheel + sdist)
-#   Rust   -> git dependency on this tag (crate `lokoon-auth`; private, so not on crates.io)
-#   Go     -> module tag `packages/go-auth-sdk/vX.Y.Z`, pushed by this workflow
+#   Rust   -> git dependency on this tag (crate `lokoon-auth`)
+#   Go     -> module tag `packages/go-auth-sdk/vX.Y.Z`, pushed by this workflow (public Go proxy)
+# Public registries, each off until configured (see packages/README.md, "Publishing to public registries"):
+#   PyPI      repo variable PUBLISH_PYPI=true + a PyPI trusted publisher per project (no secret)
+#   crates.io repo secret CARGO_REGISTRY_TOKEN
+#   npmjs     repo secret NPM_TOKEN (published with provenance)
+# Every publish step skips a version that already exists, so a failed run can simply be re-run.
 # Release: bump the versions, merge, then `git tag sdk-v0.2.0 && git push origin sdk-v0.2.0`.
 name: Release SDKs
 
@@ -14,10 +19,14 @@ on:
 permissions:
   contents: write   # create the GitHub Release
   packages: write   # publish to GitHub Packages (npm)
+  id-token: write   # PyPI trusted publishing, npm provenance
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
@@ -85,12 +94,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm test
           pnpm build
-          npm publish
+          v=$(jq -r .version package.json)
+          if npm view "@himalo-org/auth-sdk@$v" version >/dev/null 2>&1; then echo "$v already on GitHub Packages"; else npm publish; fi
 
       - name: Create GitHub Release with Python artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && { echo "release exists"; exit 0; }
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "Auth SDKs ${GITHUB_REF_NAME#sdk-v}" \
             --notes "npm: \`@himalo-org/auth-sdk@${GITHUB_REF_NAME#sdk-v}\` (GitHub Packages). Python: wheels below. Go: \`go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v${GITHUB_REF_NAME#sdk-v}\`. Rust: git dependency with \`tag = \"$GITHUB_REF_NAME\"\`. See packages/README.md."
@@ -100,3 +111,32 @@ jobs:
           t="packages/go-auth-sdk/v${GITHUB_REF_NAME#sdk-v}"
           if git ls-remote --exit-code --tags origin "refs/tags/$t" >/dev/null; then echo "$t exists"; exit 0; fi
           git tag "$t" "$GITHUB_SHA" && git push origin "refs/tags/$t"
+
+      - name: Publish to PyPI
+        if: vars.PUBLISH_PYPI == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+
+      - name: Publish to crates.io
+        if: env.CARGO_REGISTRY_TOKEN != ''
+        working-directory: packages/rust-auth-sdk
+        run: |
+          v="${GITHUB_REF_NAME#sdk-v}"
+          if curl -sf -A "lokoon-release (github.com/himalo-org/lokoon_iam)" "https://crates.io/api/v1/crates/lokoon-auth/$v" >/dev/null; then
+            echo "lokoon-auth $v already on crates.io"; exit 0
+          fi
+          cargo publish
+
+      - name: Publish to npmjs
+        if: env.NPM_TOKEN != ''
+        working-directory: packages/typescript-auth-sdk
+        run: |
+          v=$(jq -r .version package.json)
+          if npm view "@himalo-org/auth-sdk@$v" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "$v already on npmjs"; exit 0
+          fi
+          npm pkg delete publishConfig   # that points at GitHub Packages
+          echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > "$RUNNER_TEMP/npmjs.npmrc"
+          npm publish --userconfig "$RUNNER_TEMP/npmjs.npmrc" --registry https://registry.npmjs.org --access public --provenance
