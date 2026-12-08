@@ -259,12 +259,25 @@ async fn main() -> Result<()> {
     }
     pages::env(); // compile templates (and AUTH_THEME_DIR overrides) now, not on first request
 
-    let pool = PgPoolOptions::new()
-        .max_connections(cfg.db_max_connections)
-        .acquire_timeout(Duration::from_secs(5))
-        .connect(&cfg.database_url)
-        .await
-        .context("connecting to Postgres")?;
+    // Wait for Postgres (pod start order, failover) instead of exiting: a crash loop backs off up
+    // to 5 min in Kubernetes, which would keep us down long after the database is back.
+    let mut attempt = 1;
+    let pool = loop {
+        match PgPoolOptions::new()
+            .max_connections(cfg.db_max_connections)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&cfg.database_url)
+            .await
+        {
+            Ok(pool) => break pool,
+            Err(e) if attempt < 30 => {
+                tracing::warn!("Postgres not reachable yet (attempt {attempt}/30): {e}");
+                attempt += 1;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(e) => return Err(e).context("connecting to Postgres"),
+        }
+    };
     sqlx::migrate!("./migrations")
         .run(&pool)
         .await

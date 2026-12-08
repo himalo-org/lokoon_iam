@@ -4,6 +4,14 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### First real Kubernetes run (2026-12-08) — k3s, from an overlay
+Applying the manifests to a real cluster (`scripts/k8s_localize.py`, DEPLOYMENT §4) found three bugs that schema validation can't:
+- **user-service crashed on start in any cluster:** Kubernetes injects `USER_SERVICE_PORT=tcp://10.43…:8002` for the `user-service` Service, and the `user_service_port` setting read it. All 12 pod specs now set `enableServiceLinks: false` (services are found by DNS).
+- **Overlay hosts never reached the Ingress or TLS Certificate:** the host `replacements` ran in the base, with the base's `example.com` placeholders, so the documented "override config.env in an overlay" deployment would have served 404s and requested certificates for the wrong names. They now live in `components/hosts`, included by the base and every overlay; `overlays/example` shows the pattern (incl. the ACME email patch) and CI fails if its render still contains a base placeholder.
+- **auth-service crash-looped until Postgres was up:** it now waits up to ~60 s for the database instead of exiting (a crash loop backs off up to 5 min). Clean deploy: 0 restarts.
+- Verified on the cluster: all pods ready under Pod Security `restricted`; discovery/JWKS/M2M via the Traefik ingress with the overlay issuer; Admin API 404 from outside; IAM API 401 without and 403 with an under-privileged token; 4 per-pod revocation queues (2 user-service + 2 notification-service); NetworkPolicy blocks Postgres and auth-service from other namespaces.
+- `*.sql` pinned to LF in `.gitattributes` (sqlx checksums migrations; a CRLF checkout would stop auth-service).
+
 ### Production readiness (2026-12-08)
 - **auth-service didn't announce sign-ups or disable/enable.** Only deletions, credentials, sessions and security alerts reached the bus, so user-service kept disabled users `active` (and would have kept them active for Places/Events) and created profiles without username or verified status. Migration `0004_user_lifecycle_events` publishes `iam.user.created`, `iam.user.verified`, `iam.user.suspended` and `iam.user.reactivated` (service accounts excluded). Verified live: disable → `suspended` in user-service; a suspended user's tokens are also revoked on every pod via the revocation feed. Conformance `test_user_lifecycle_is_announced`.
 - Correction: user-service *does* apply auth-service deletions (all user events carry version 1); the earlier "version-gated" concern was wrong. Verified live.

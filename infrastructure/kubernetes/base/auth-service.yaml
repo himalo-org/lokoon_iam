@@ -24,6 +24,9 @@ spec:
         app.kubernetes.io/part-of: lokoon-iam
     spec:
       automountServiceAccountToken: false
+      # K8s injects <SERVICE>_PORT=tcp://... for every Service; settings like
+      # user_service_port would read it and crash. Pods find services by DNS instead.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

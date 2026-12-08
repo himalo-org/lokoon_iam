@@ -58,18 +58,32 @@ docker compose up -d postgres redis rabbitmq auth-service nginx-gateway
 
 ## 4. Kubernetes production deployment (`infrastructure/kubernetes/base`)
 
-Render: `kubectl kustomize infrastructure/kubernetes/base` (CI renders it and validates it with kubeconform on every push).
+Render: `kubectl kustomize infrastructure/kubernetes/overlays/<env>` (CI renders it and validates it with kubeconform on every push).
 
 ### What you must provide (blocking)
 1. **Cluster add-ons:** External Secrets Operator with a `ClusterSecretStore` named `vault-backend`, cert-manager, an ingress controller (Traefik by default) and a CNI that enforces NetworkPolicy.
 2. **Secrets:** fill each Vault path listed in `secrets-templates.yaml` with the keys in its `lokoon.io/required-keys` annotation. Generate every value fresh. Startup fails fast on dev placeholders: Postgres init (`REQUIRE_DB_SECRETS`), auth-service and every Python service when `ENVIRONMENT=production`.
-3. **Domains:** copy `base/config.env` into an overlay and set the hosts, SMTP and `GW_CORS_ORIGIN_REGEX` (dots escaped). auth-service refuses to start while any client URL is localhost or `example.com`, `AUTH_PUBLIC_URL` isn't https, or SMTP is unset. Set the ACME email in `cert-manager.yaml`.
+3. **Domains:** copy `overlays/example` to `overlays/<env>` and set the hosts, SMTP and `GW_CORS_ORIGIN_REGEX` (dots escaped) in its `config.env`, and the ACME email in its `patches`. Keep `components: [../../components/hosts]` in the overlay: it copies the hosts into the Ingress and TLS Certificate (without it they keep the base placeholders; CI checks the example overlay for this). auth-service refuses to start while any client URL is localhost or `example.com`, `AUTH_PUBLIC_URL` isn't https, or SMTP is unset.
 4. **Images:** CI pushes `ghcr.io/<owner>/<service>:<git-sha>` on main. Pin them in the overlay:
    `kustomize edit set image ghcr.io/lokoon/iam-management-api=ghcr.io/<owner>/iam-management-api:<sha>` (repeat for all 7, including `auth-service`).
    Set the repo variables `ACCOUNT_PORTAL_PUBLIC_ENV` and `ADMIN_CONSOLE_PUBLIC_ENV` (newline-separated `NEXT_PUBLIC_*=...` lines). The portals inline them at build time.
 5. **Ingress namespace:** if your ingress controller isn't in `kube-system`, edit `allow-ingress-controller-to-edge` in `network-policies.yaml`.
 
 Before the first deploy, run `scripts/check_auth_service_production.sh` (needs the Compose Postgres): it proves the auth-service image refuses every dev placeholder and starts healthy with a full production config under the same hardening as the pod.
+
+### Local cluster smoke test (before the first real rollout)
+Proves the manifests on a real Kubernetes (Pod Security `restricted`, NetworkPolicy, ingress) without Vault or
+cert-manager. Last run 2026-12-08 on k3s v1.31: all pods ready with 0 restarts, OIDC/JWKS/M2M through the ingress,
+Admin API not public, IAM API 401/403 as expected, one revocation queue per pod, Postgres and auth-service
+unreachable from outside the platform namespaces.
+```sh
+docker run -d --name lokoon-k3s --privileged -p 127.0.0.1:16443:6443 -p 127.0.0.1:18443:443 rancher/k3s:v1.31.4-k3s1 server
+docker compose --profile apps build   # then tag each lokoon_iam-<svc> as ghcr.io/lokoon/<svc>:local and
+docker save ghcr.io/lokoon/<svc>:local ... | docker exec -i lokoon-k3s ctr -n k8s.io images import -
+kubectl kustomize infrastructure/kubernetes/overlays/example | uv run --with pyyaml python scripts/k8s_localize.py > local.yaml
+docker cp local.yaml lokoon-k3s:/tmp/ && docker exec lokoon-k3s kubectl apply --server-side -f /tmp/local.yaml
+curl -k --resolve auth.iam.example-corp.net:18443:127.0.0.1 https://auth.iam.example-corp.net:18443/realms/lokoon/.well-known/openid-configuration
+```
 
 ### What the manifests do
 - All pods: non-root, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`, no service-account token. The `lokoon-iam` namespace enforces Pod Security `restricted`.
