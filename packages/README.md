@@ -18,7 +18,7 @@ Elsewhere, use a fine-grained PAT stored as a secret.
 ```
 
 ```sh
-pnpm add @himalo-org/auth-sdk@^0.2.0
+pnpm add @himalo-org/auth-sdk@^0.2.1
 ```
 
 ```ts
@@ -30,8 +30,9 @@ import { LokoonAuthClient } from "@himalo-org/auth-sdk";
 Wheels are attached to the GitHub Release. Download both, then install:
 
 ```sh
-gh release download sdk-v0.2.0 -R himalo-org/lokoon_iam -p '*.whl' -D wheels
-pip install wheels/*.whl            # or: uv add wheels/lokoon_auth_sdk-0.2.0-py3-none-any.whl
+gh release download sdk-v0.2.1 -R himalo-org/lokoon_iam -p '*.whl' -D wheels
+pip install wheels/lokoon_auth_sdk-*.whl wheels/lokoon_iam_proto-*.whl
+pip install wheels/lokoon_event_contracts-*.whl   # only for the revocation feed below
 ```
 
 ```python
@@ -51,10 +52,33 @@ conn = await follow_revocations(amqp_url, rev.apply_event)  # per-replica queue;
 
 Tokens issued before a revocation are rejected (~0.5 s after it, measured); a new sign-in works.
 
+## Go: `github.com/himalo-org/lokoon_iam/packages/go-auth-sdk`
+
+The repo is private, so tell Go not to use the public proxy, and give git a token:
+
+```sh
+go env -w GOPRIVATE=github.com/himalo-org/*
+git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v0.2.1
+```
+
+## Rust: crate `lokoon-auth`
+
+Not on crates.io (private). Depend on the release tag; let cargo use git's credentials:
+
+```toml
+lokoon-auth = { git = "https://github.com/himalo-org/lokoon_iam", tag = "sdk-v0.2.1", features = ["axum"] }
+```
+
+```sh
+export CARGO_NET_GIT_FETCH_WITH_CLI=true   # plus the same git insteadOf token setup as for Go
+```
+
 ## Releasing a new version
 
-1. Bump the same version in `typescript-auth-sdk/package.json`, `python-auth-sdk/pyproject.toml`
-   and `proto/pyproject.toml` (CI refuses a tag that doesn't match all three).
+1. Bump the same version in `typescript-auth-sdk/package.json`, `python-auth-sdk/pyproject.toml`,
+   `proto/pyproject.toml`, `event-contracts/pyproject.toml` and `rust-auth-sdk/Cargo.toml`
+   (the release refuses a tag that doesn't match all of them; Go takes its version from the tag).
 2. Merge to `main`, then `git tag sdk-vX.Y.Z && git push origin sdk-vX.Y.Z`.
 
 Inside this repo, apps keep using the local path dependencies, so SDK changes are tested
