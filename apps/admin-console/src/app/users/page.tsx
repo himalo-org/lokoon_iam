@@ -10,7 +10,7 @@ interface AdminUserRow {
   email?: string | null;
   username?: string | null;
   full_name?: string | null;
-  enabled?: boolean; // Keycloak user representation; false = suspended
+  enabled?: boolean; // auth-service user representation; false = suspended
 }
 
 export default function UsersPage() {

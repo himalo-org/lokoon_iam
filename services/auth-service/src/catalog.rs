@@ -1,7 +1,7 @@
 //! Realms, clients, scopes and roles. Code-defined clients (ported from the old realm template)
 //! are upserted on every start; redirect/origin/logout URLs come from
-//! KC_LOKOON_<CLIENT>_{REDIRECT_URIS,WEB_ORIGINS,POST_LOGOUT_URIS} (JSON, comma or '##' list),
-//! confidential-client secrets from KC_CLIENT_*_SECRET.
+//! AUTH_LOKOON_<CLIENT>_{REDIRECT_URIS,WEB_ORIGINS,POST_LOGOUT_URIS} (JSON, comma or '##' list),
+//! confidential-client secrets from AUTH_CLIENT_*_SECRET.
 
 use anyhow::{bail, Result};
 use sqlx::PgConnection;
@@ -37,7 +37,7 @@ pub const MASTER: &str = "master";
 pub const PLATFORM_ADMIN_CLIENT: &str = "lokoon-platform-admin";
 pub const REALM_MGMT: &str = "realm-management";
 pub const ACCOUNT_CONSOLE: &str = "account-console";
-/// Admin-API permissions (Keycloak's realm-management client roles).
+/// Admin-API permissions (the IdP's realm-management client roles).
 pub const REALM_MGMT_ROLES: &[&str] = &[
     "realm-admin",
     "view-realm",
@@ -190,7 +190,7 @@ fn specs() -> Vec<Spec> {
             dev(
                 3000,
                 "places",
-                &["http://localhost:3000/api/auth/callback/keycloak"],
+                &["http://localhost:3000/api/auth/callback/lokoon"],
             ),
         ),
         browser(
@@ -224,6 +224,8 @@ fn specs() -> Vec<Spec> {
             Dev {
                 redirect: vec![
                     "lokoon://auth/callback".into(),
+                    // Expo Go on a physical device: exp://<LAN-IP>:8081/--/auth/callback (dev only).
+                    "exp://*".into(),
                     "http://localhost:8081/auth/callback".into(),
                     "http://localhost:19006/auth/callback".into(),
                 ],
@@ -241,7 +243,7 @@ fn specs() -> Vec<Spec> {
             "lokoon-admin-web",
             "ADMIN_WEB",
             false,
-            Some("KC_CLIENT_ADMIN_WEB_SECRET"),
+            Some("AUTH_CLIENT_ADMIN_WEB_SECRET"),
             with_base(&[
                 "aud-places",
                 "aud-events",
@@ -268,34 +270,38 @@ fn specs() -> Vec<Spec> {
         ),
         service(
             "lokoon-places-api",
-            "KC_CLIENT_PLACES_API_SECRET",
+            "AUTH_CLIENT_PLACES_API_SECRET",
             &[
                 "aud-places",
                 "aud-users",
                 "places:read",
                 "places:write",
                 "users:read",
+                // Read users' push tokens from notification-service to send pushes.
+                "notifications:send",
             ],
         ),
         service(
             "lokoon-events-api",
-            "KC_CLIENT_EVENTS_API_SECRET",
+            "AUTH_CLIENT_EVENTS_API_SECRET",
             &[
                 "aud-events",
                 "aud-users",
                 "events:read",
                 "events:write",
                 "users:read",
+                // Read users' push tokens from notification-service to send pushes.
+                "notifications:send",
             ],
         ),
         service(
             "lokoon-user-service",
-            "KC_CLIENT_USER_SERVICE_SECRET",
+            "AUTH_CLIENT_USER_SERVICE_SECRET",
             &["aud-users", "users:read", "users:write"],
         ),
         service(
             "lokoon-iam-management-api",
-            "KC_CLIENT_IAM_MGMT_API_SECRET",
+            "AUTH_CLIENT_IAM_MGMT_API_SECRET",
             &[
                 "aud-iam",
                 "aud-users",
@@ -327,7 +333,7 @@ pub fn parse_url_list(raw: &str) -> Vec<String> {
 }
 
 fn env_urls(env: &str, kind: &str, default: &[String]) -> Vec<String> {
-    match std::env::var(format!("KC_LOKOON_{env}_{kind}")) {
+    match std::env::var(format!("AUTH_LOKOON_{env}_{kind}")) {
         Ok(v) if !v.trim().is_empty() => parse_url_list(&v),
         _ => default.to_vec(),
     }
@@ -340,7 +346,7 @@ fn check_prod_urls(cfg: &Config, client: &str, urls: &[String]) -> Result<()> {
             .iter()
             .find(|u| u.contains("localhost") || u.contains(".lokoon.local"))
         {
-            bail!("{client}: dev URL {bad} not allowed in production (set KC_LOKOON_*_URIS)");
+            bail!("{client}: dev URL {bad} not allowed in production (set AUTH_LOKOON_*_URIS)");
         }
     }
     Ok(())
@@ -442,7 +448,7 @@ pub async fn ensure_realm(
     for r in DEFAULT_USER_ROLES {
         ensure_role(conn, name, None, r).await?;
     }
-    // Holds the admin-permission roles, like Keycloak's; no flows and no secret, so it can't log in.
+    // Holds the admin-permission roles, like the IdP's; no flows and no secret, so it can't log in.
     upsert_managed_client(
         conn,
         ClientUpsert {
@@ -534,10 +540,10 @@ pub async fn seed(conn: &mut PgConnection, cfg: &Config) -> Result<()> {
                 let secret = match std::env::var(name) {
                     Ok(v) if !v.is_empty() => v,
                     _ if cfg.is_production() => bail!("{name} is required in production"),
-                    // KC_CLIENT_ADMIN_WEB_SECRET -> dev_admin_web_secret_change_me (old dev defaults)
+                    // AUTH_CLIENT_ADMIN_WEB_SECRET -> dev_admin_web_secret_change_me (old dev defaults)
                     _ => format!(
                         "dev_{}_secret_change_me",
-                        name[10..name.len() - 7].to_lowercase()
+                        name["AUTH_CLIENT_".len()..name.len() - "_SECRET".len()].to_lowercase()
                     ),
                 };
                 if cfg.is_production() && crate::config::is_placeholder(&secret) {
@@ -627,11 +633,11 @@ mod tests {
 
     #[test]
     fn dev_secret_names_match_old_defaults() {
-        let name = "KC_CLIENT_IAM_MGMT_API_SECRET";
+        let name = "AUTH_CLIENT_IAM_MGMT_API_SECRET";
         assert_eq!(
             format!(
                 "dev_{}_secret_change_me",
-                name[10..name.len() - 7].to_lowercase()
+                name["AUTH_CLIENT_".len()..name.len() - "_SECRET".len()].to_lowercase()
             ),
             "dev_iam_mgmt_api_secret_change_me"
         );

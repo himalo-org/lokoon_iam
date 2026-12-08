@@ -22,10 +22,10 @@ class ApplicationCreate(BaseModel):
     description: str | None = None
     client_type: Literal["public", "confidential"]
     auth_mode: Literal["shared_sso", "isolated_realm", "external_independent"] = "shared_sso"
-    keycloak_realm: str | None = Field(
+    idp_realm: str | None = Field(
         default=None, min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9-_]*$"
     )
-    provision_in_keycloak: bool = True
+    provision_in_idp: bool = True
     allowed_redirect_uris: list[str] = Field(default_factory=list)
     allowed_origins: list[str] = Field(default_factory=list)
     logout_redirect_uris: list[str] = Field(default_factory=list)
@@ -40,22 +40,22 @@ class ApplicationCreate(BaseModel):
     @model_validator(mode="after")
     def _validate_auth_isolation(self) -> ApplicationCreate:
         if self.auth_mode == "shared_sso":
-            if self.keycloak_realm is None:
-                self.keycloak_realm = "lokoon"
-            elif self.keycloak_realm != "lokoon":
+            if self.idp_realm is None:
+                self.idp_realm = "lokoon"
+            elif self.idp_realm != "lokoon":
                 raise ValueError("shared_sso applications must use the central 'lokoon' realm")
         elif self.auth_mode == "isolated_realm":
-            if not self.keycloak_realm:
+            if not self.idp_realm:
                 slug = re.sub(r"[^a-z0-9-_]+", "-", self.client_id.lower()).strip("-_")
-                self.keycloak_realm = f"app-{slug}"[:64].rstrip("-_")
-            if self.keycloak_realm in {"lokoon", "master"}:
+                self.idp_realm = f"app-{slug}"[:64].rstrip("-_")
+            if self.idp_realm in {"lokoon", "master"}:
                 raise ValueError(
                     "isolated_realm applications require a dedicated realm name other than 'lokoon' or 'master'"
                 )
         else:  # external_independent
-            if self.keycloak_realm is not None:
-                raise ValueError("external_independent applications must not specify a keycloak_realm")
-            self.provision_in_keycloak = False
+            if self.idp_realm is not None:
+                raise ValueError("external_independent applications must not specify a idp_realm")
+            self.provision_in_idp = False
         return self
 
 
@@ -65,7 +65,7 @@ class ApplicationUpdate(BaseModel):
     description: str | None = None
     status: Literal["active", "suspended", "deleted"] | None = None
     auth_mode: Literal["shared_sso", "isolated_realm", "external_independent"] | None = None
-    keycloak_realm: str | None = Field(
+    idp_realm: str | None = Field(
         default=None, min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9-_]*$"
     )
     allowed_redirect_uris: list[str] | None = None
@@ -87,7 +87,7 @@ class ApplicationResponse(ORMBase):
     description: str | None
     client_type: str
     auth_mode: str
-    keycloak_realm: str | None
+    idp_realm: str | None
     status: str
     allowed_redirect_uris: list[str]
     allowed_origins: list[str]
@@ -99,7 +99,7 @@ class ApplicationResponse(ORMBase):
     session_policy: dict[str, Any]
     auth_policy: dict[str, Any]
     credential_expires_at: datetime | None
-    keycloak_client_uuid: str | None
+    idp_client_uuid: str | None
     version: int
     created_at: datetime
     updated_at: datetime
@@ -111,7 +111,7 @@ class ApplicationOidcConfigResponse(BaseModel):
     client_type: str
     auth_mode: str
     sso_enabled: bool
-    keycloak_realm: str | None
+    idp_realm: str | None
     issuer_url: str | None
     discovery_url: str | None
     jwks_url: str | None
@@ -526,7 +526,7 @@ class GroupResponse(ORMBase):
     description: str | None
     organization_id: uuid.UUID | None
     parent_group_id: uuid.UUID | None
-    keycloak_group_id: str | None
+    idp_group_id: str | None
     version: int
     created_at: datetime
     updated_at: datetime
@@ -566,7 +566,7 @@ class ServiceAccountResponse(ORMBase):
     description: str | None
     organization_id: uuid.UUID | None
     status: str
-    keycloak_service_account_user_id: str | None
+    idp_service_account_user_id: str | None
     allowed_scopes: list[str]
     roles: list[str]
     revoked_at: datetime | None
@@ -575,9 +575,9 @@ class ServiceAccountResponse(ORMBase):
     created_at: datetime
 
 
-# --- Users & Keycloak Admin ---
+# --- Users & auth-service Admin ---
 
-class KeycloakUserCreate(BaseModel):
+class IdpUserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=128)
     email: str = Field(min_length=3, max_length=320)
     first_name: str | None = None
@@ -587,7 +587,7 @@ class KeycloakUserCreate(BaseModel):
     global_user_id: uuid.UUID | None = None
 
 
-class KeycloakUserUpdate(BaseModel):
+class IdpUserUpdate(BaseModel):
     email: str | None = None
     first_name: str | None = None
     last_name: str | None = None
@@ -614,7 +614,7 @@ class MigrationMappingCreate(BaseModel):
     source_system: Literal["places_staff", "places_visitor", "events"]
     source_user_id: str = Field(min_length=1, max_length=128)
     global_user_id: uuid.UUID
-    keycloak_user_id: uuid.UUID | None = None
+    idp_user_id: uuid.UUID | None = None
     email: str | None = None
     verification_status: Literal["unverified", "email_verified", "identity_verified"] = "unverified"
     migration_state: Literal["pending", "mapped", "synced", "conflict", "failed", "completed"] = "mapped"
@@ -627,7 +627,7 @@ class MigrationMappingResponse(ORMBase):
     source_system: str
     source_user_id: str
     global_user_id: uuid.UUID
-    keycloak_user_id: uuid.UUID | None
+    idp_user_id: uuid.UUID | None
     email: str | None
     verification_status: str
     migration_state: str

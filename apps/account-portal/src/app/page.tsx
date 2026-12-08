@@ -21,7 +21,7 @@ export default function OverviewPage() {
 
   const sessionsQuery = useQuery({
     queryKey: ["account", "sessions"],
-    queryFn: () => api.getKeycloakSessions(),
+    queryFn: () => api.getIdpSessions(),
   });
 
   const profile = profileQuery.data;

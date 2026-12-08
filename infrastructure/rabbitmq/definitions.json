@@ -39,62 +39,6 @@
   ],
   "queues": [
     {
-      "name": "iam.audit.events",
-      "vhost": "/lokoon",
-      "durable": true,
-      "auto_delete": false,
-      "arguments": {
-        "x-dead-letter-exchange": "iam.events.dlx",
-        "x-dead-letter-routing-key": "iam.audit.events"
-      }
-    },
-    {
-      "name": "iam.audit.events.retry",
-      "vhost": "/lokoon",
-      "durable": true,
-      "auto_delete": false,
-      "arguments": {
-        "x-message-ttl": 5000,
-        "x-dead-letter-exchange": "",
-        "x-dead-letter-routing-key": "iam.audit.events"
-      }
-    },
-    {
-      "name": "iam.audit.events.dlq",
-      "vhost": "/lokoon",
-      "durable": true,
-      "auto_delete": false,
-      "arguments": {}
-    },
-    {
-      "name": "iam.notifications.events",
-      "vhost": "/lokoon",
-      "durable": true,
-      "auto_delete": false,
-      "arguments": {
-        "x-dead-letter-exchange": "iam.events.dlx",
-        "x-dead-letter-routing-key": "iam.notifications.events"
-      }
-    },
-    {
-      "name": "iam.notifications.events.retry",
-      "vhost": "/lokoon",
-      "durable": true,
-      "auto_delete": false,
-      "arguments": {
-        "x-message-ttl": 5000,
-        "x-dead-letter-exchange": "",
-        "x-dead-letter-routing-key": "iam.notifications.events"
-      }
-    },
-    {
-      "name": "iam.notifications.events.dlq",
-      "vhost": "/lokoon",
-      "durable": true,
-      "auto_delete": false,
-      "arguments": {}
-    },
-    {
       "name": "iam.places.sync",
       "vhost": "/lokoon",
       "durable": true,
@@ -152,78 +96,6 @@
     }
   ],
   "bindings": [
-    {
-      "source": "iam.events",
-      "vhost": "/lokoon",
-      "destination": "iam.audit.events",
-      "destination_type": "queue",
-      "routing_key": "iam.#",
-      "arguments": {}
-    },
-    {
-      "source": "iam.events.retry",
-      "vhost": "/lokoon",
-      "destination": "iam.audit.events.retry",
-      "destination_type": "queue",
-      "routing_key": "iam.audit.events",
-      "arguments": {}
-    },
-    {
-      "source": "iam.events.dlx",
-      "vhost": "/lokoon",
-      "destination": "iam.audit.events.dlq",
-      "destination_type": "queue",
-      "routing_key": "iam.audit.events",
-      "arguments": {}
-    },
-    {
-      "source": "iam.events",
-      "vhost": "/lokoon",
-      "destination": "iam.notifications.events",
-      "destination_type": "queue",
-      "routing_key": "iam.user.#",
-      "arguments": {}
-    },
-    {
-      "source": "iam.events",
-      "vhost": "/lokoon",
-      "destination": "iam.notifications.events",
-      "destination_type": "queue",
-      "routing_key": "iam.credentials.#",
-      "arguments": {}
-    },
-    {
-      "source": "iam.events",
-      "vhost": "/lokoon",
-      "destination": "iam.notifications.events",
-      "destination_type": "queue",
-      "routing_key": "iam.security.#",
-      "arguments": {}
-    },
-    {
-      "source": "iam.events",
-      "vhost": "/lokoon",
-      "destination": "iam.notifications.events",
-      "destination_type": "queue",
-      "routing_key": "iam.organization.#",
-      "arguments": {}
-    },
-    {
-      "source": "iam.events.retry",
-      "vhost": "/lokoon",
-      "destination": "iam.notifications.events.retry",
-      "destination_type": "queue",
-      "routing_key": "iam.notifications.events",
-      "arguments": {}
-    },
-    {
-      "source": "iam.events.dlx",
-      "vhost": "/lokoon",
-      "destination": "iam.notifications.events.dlq",
-      "destination_type": "queue",
-      "routing_key": "iam.notifications.events",
-      "arguments": {}
-    },
     {
       "source": "iam.events",
       "vhost": "/lokoon",
@@ -335,6 +207,20 @@
       "destination_type": "queue",
       "routing_key": "iam.events.sync",
       "arguments": {}
+    }
+  ],
+  "policies": [
+    {
+      "vhost": "/lokoon",
+      "name": "cap-unconsumed-sync-queues",
+      "pattern": "^iam\\.(places|events)\\.sync$",
+      "apply-to": "queues",
+      "priority": 10,
+      "definition": {
+        "max-length": 100000,
+        "message-ttl": 604800000,
+        "overflow": "drop-head"
+      }
     }
   ]
 }

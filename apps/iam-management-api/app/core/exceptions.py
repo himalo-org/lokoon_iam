@@ -71,6 +71,6 @@ class ImpersonationDisabledError(ForbiddenError):
     error_code = "impersonation_disabled"
 
 
-class KeycloakSyncError(IAMError):
+class IdpSyncError(IAMError):
     status_code = 502
-    error_code = "keycloak_sync_error"
+    error_code = "idp_sync_error"

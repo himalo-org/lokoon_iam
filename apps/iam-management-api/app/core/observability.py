@@ -37,9 +37,9 @@ POLICY_EVALUATIONS_TOTAL = Counter(
     labelnames=("decision",),
 )
 
-KEYCLOAK_SYNC_TOTAL = Counter(
-    "iam_keycloak_sync_total",
-    "Keycloak synchronization operations",
+IDP_SYNC_TOTAL = Counter(
+    "iam_idp_sync_total",
+    "auth-service synchronization operations",
     labelnames=("operation", "status"),
 )
 

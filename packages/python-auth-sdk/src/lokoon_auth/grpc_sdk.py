@@ -289,7 +289,7 @@ class UserServiceClient:
         self,
         *,
         user_id: str | None = None,
-        keycloak_id: str | None = None,
+        idp_id: str | None = None,
         email: str | None = None,
         username: str | None = None,
         timeout: float | None = None,
@@ -297,14 +297,14 @@ class UserServiceClient:
     ) -> user_service_pb2.GetUserResponse:
         if user_id:
             req = user_service_pb2.GetUserRequest(user_id=user_id)
-        elif keycloak_id:
-            req = user_service_pb2.GetUserRequest(keycloak_id=keycloak_id)
+        elif idp_id:
+            req = user_service_pb2.GetUserRequest(idp_id=idp_id)
         elif email:
             req = user_service_pb2.GetUserRequest(email=email)
         elif username:
             req = user_service_pb2.GetUserRequest(username=username)
         else:
-            raise ValueError("One of user_id, keycloak_id, email, or username must be supplied")
+            raise ValueError("One of user_id, idp_id, email, or username must be supplied")
         return await self._call_with_retry(
             self._stub.GetUser, req, timeout=timeout, bearer_token=bearer_token
         )

@@ -1,13 +1,13 @@
 """External service clients."""
 
-from app.clients.keycloak_admin import (
-    InMemoryKeycloakAdminClient,
-    KeycloakAdminClient,
-    KeycloakAdminProtocol,
+from app.clients.idp_admin import (
+    InMemoryIdpAdminClient,
+    IdpAdminClient,
+    IdpAdminProtocol,
 )
 
 __all__ = [
-    "InMemoryKeycloakAdminClient",
-    "KeycloakAdminClient",
-    "KeycloakAdminProtocol",
+    "InMemoryIdpAdminClient",
+    "IdpAdminClient",
+    "IdpAdminProtocol",
 ]

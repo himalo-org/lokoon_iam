@@ -21,6 +21,10 @@ const DEFAULT_SCOPES = ["openid", "profile", "email"];
 const SESSION_KEY = "session";
 const PKCE_KEY = "pkce_state";
 
+interface LockManagerLike {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
 export interface LoginUrlOptions {
   scopes?: string[];
   prompt?: "none" | "login" | "consent" | "select_account";
@@ -101,6 +105,10 @@ export class LokoonAuthClient {
       );
     }
     const doc = (await res.json()) as Record<string, unknown>;
+    // OIDC Discovery 4.3: the document must name the issuer we asked for (mix-up protection).
+    if (typeof doc.issuer !== "string" || doc.issuer.replace(/\/+$/, "") !== issuerBase) {
+      throw new AuthSdkError("discovery_invalid", "OIDC discovery issuer does not match the configured issuer");
+    }
     if (
       typeof doc.authorization_endpoint !== "string" ||
       typeof doc.token_endpoint !== "string"
@@ -111,7 +119,7 @@ export class LokoonAuthClient {
       );
     }
     this.endpointsCache = {
-      issuer: typeof doc.issuer === "string" ? doc.issuer : this.config.issuer,
+      issuer: doc.issuer,
       authorizationEndpoint: doc.authorization_endpoint,
       tokenEndpoint: doc.token_endpoint,
       endSessionEndpoint:
@@ -186,14 +194,15 @@ export class LokoonAuthClient {
     }
 
     const rawPkce = this.storage.getItem(PKCE_KEY);
-    this.storage.removeItem(PKCE_KEY);
     if (!rawPkce) {
       throw new AuthSdkError("missing_pkce_state", "PKCE transaction state not found");
     }
     const pkce = JSON.parse(rawPkce) as PkceState;
     if (pkce.state !== state) {
+      // Keep the pending login: a stray or forged callback must not cancel it.
       throw new AuthSdkError("state_mismatch", "OIDC state mismatch (possible CSRF)");
     }
+    this.storage.removeItem(PKCE_KEY);
 
     const endpoints = await this.getEndpoints();
     const form = new URLSearchParams({
@@ -279,19 +288,33 @@ export class LokoonAuthClient {
     return refreshed.accessToken;
   }
 
-  /** Single-flight silent refresh using refresh_token rotation. */
+  /**
+   * Single-flight silent refresh using refresh_token rotation, across tabs too: with shared
+   * storage, two tabs refreshing at once would present the same rotated refresh token twice, and
+   * auth-service treats that as theft and revokes the session. A Web Lock serializes them; the
+   * tab that waited then sees the rotated session and reuses it.
+   */
   async silentRefresh(): Promise<AuthSession> {
     if (this.refreshInFlight) {
       return this.refreshInFlight;
     }
-    this.refreshInFlight = this.performRefresh().finally(() => {
+    const seen = this.getSession()?.refreshToken;
+    const run = () => this.performRefresh(seen);
+    const locks = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator?.locks;
+    const p = locks?.request
+      ? locks.request(`lokoon-auth-refresh:${this.config.clientId}`, run)
+      : run();
+    this.refreshInFlight = p.finally(() => {
       this.refreshInFlight = null;
     });
     return this.refreshInFlight;
   }
 
-  private async performRefresh(): Promise<AuthSession> {
+  private async performRefresh(seenRefreshToken?: string): Promise<AuthSession> {
     const session = this.getSession();
+    if (session?.refreshToken && seenRefreshToken && session.refreshToken !== seenRefreshToken) {
+      return session; // another tab rotated it while we waited for the lock
+    }
     if (!session?.refreshToken) {
       this.clearSession();
       const err = new AuthSdkError("refresh_unavailable", "No refresh token available");
@@ -322,7 +345,7 @@ export class LokoonAuthClient {
     });
     if (!res.ok) {
       // Only 400/401 (invalid_grant, revoked/expired refresh token) end the session. A 5xx or
-      // 429 while Keycloak restarts is transient: keep the session so the next call can retry.
+      // 429 while auth-service restarts is transient: keep the session so the next call can retry.
       if (res.status !== 400 && res.status !== 401) {
         throw new AuthSdkError(
           "refresh_unavailable",
@@ -410,10 +433,10 @@ export interface CreateRealmConfigOptions {
 }
 
 /**
- * Create an OidcConfig bound to a specific Keycloak realm ('lokoon' for shared SSO,
+ * Create an OidcConfig bound to a specific auth-service realm ('lokoon' for shared SSO,
  * or an app-dedicated realm for isolated credentials and sessions).
  */
-export function createKeycloakRealmConfig(options: CreateRealmConfigOptions): OidcConfig {
+export function createIdpRealmConfig(options: CreateRealmConfigOptions): OidcConfig {
   const base = options.baseUrl.replace(/\/+$/, "");
   const cleanRealm = options.realm.replace(/^\/+|\/+$/g, "");
   if (!base || !cleanRealm) {

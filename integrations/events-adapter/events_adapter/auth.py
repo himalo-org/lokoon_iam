@@ -1,4 +1,4 @@
-"""Keycloak JWKS bridge, role mapper, and user-service gRPC lookup for Lokoon Events."""
+"""auth-service JWKS bridge, role mapper, and user-service gRPC lookup for Lokoon Events."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class EventsPrincipal:
     """Normalized identity context consumed by Lokoon Events APIs."""
 
     global_user_id: str | None
-    keycloak_sub: str
+    idp_sub: str
     legacy_user_id: str | None
     legacy_role: str  # ATTENDEE | ORGANIZER | ADMIN
     legacy_staff_role: str | None
@@ -47,11 +47,11 @@ class EventsPrincipal:
     events_roles: frozenset[str] = field(default_factory=frozenset)
     organization_roles: frozenset[str] = field(default_factory=frozenset)
     permissions: frozenset[str] = field(default_factory=frozenset)
-    auth_source: str = "keycloak"
+    auth_source: str = "lokoon-iam"
 
 
 def map_principal_to_events(principal: AuthenticatedPrincipal) -> EventsPrincipal:
-    """Translate a validated Keycloak AuthenticatedPrincipal into an EventsPrincipal."""
+    """Translate a validated auth-service AuthenticatedPrincipal into an EventsPrincipal."""
     events_roles = set(principal.client_roles.get(EVENTS_CLIENT_ID, ()))
     for r in principal.all_roles:
         if r.startswith("events."):
@@ -89,7 +89,7 @@ def map_principal_to_events(principal: AuthenticatedPrincipal) -> EventsPrincipa
 
     return EventsPrincipal(
         global_user_id=principal.global_user_id,
-        keycloak_sub=principal.subject,
+        idp_sub=principal.subject,
         legacy_user_id=legacy_uid,
         legacy_role=legacy_role,
         legacy_staff_role=legacy_staff_role,
@@ -99,12 +99,12 @@ def map_principal_to_events(principal: AuthenticatedPrincipal) -> EventsPrincipa
         events_roles=frozenset(events_roles),
         organization_roles=principal.organization_roles,
         permissions=frozenset(perms),
-        auth_source="keycloak",
+        auth_source="lokoon-iam",
     )
 
 
 class EventsAuthBridge:
-    """Verifies Keycloak RS256/ES256 tokens (with optional legacy HS256 transition mode)."""
+    """Verifies auth-service RS256/ES256 tokens (with optional legacy HS256 transition mode)."""
 
     def __init__(
         self,
@@ -117,8 +117,8 @@ class EventsAuthBridge:
         self.revocation_filter = revocation_filter or RevokedTokenBloomFilter()
         self.validator = validator or JWTValidator(
             AuthConfig(
-                issuer=self.settings.kc_issuer_url,
-                jwks_url=self.settings.kc_jwks_url,
+                issuer=self.settings.auth_issuer_url,
+                jwks_url=self.settings.auth_jwks_url,
                 audiences=(self.settings.audience, "lokoon-events-web"),
             ),
             revocation_filter=self.revocation_filter,
@@ -128,9 +128,9 @@ class EventsAuthBridge:
         try:
             principal = await self.validator.validate_token(token)
             return map_principal_to_events(principal)
-        except Exception as kc_err:
+        except Exception as idp_err:
             if self.settings.enable_legacy_hs256_transition and self.settings.legacy_hs256_secret:
-                return self._verify_legacy_hs256(token, kc_err)
+                return self._verify_legacy_hs256(token, idp_err)
             raise
 
     def _verify_legacy_hs256(self, token: str, original_err: Exception) -> EventsPrincipal:
@@ -147,7 +147,7 @@ class EventsAuthBridge:
             )
         except Exception as exc:
             raise TokenInvalidError(
-                f"Both Keycloak and legacy Events HS256 verification failed: {original_err}"
+                f"Both auth-service and legacy Events HS256 verification failed: {original_err}"
             ) from exc
 
         legacy_role = str(claims.get("role", "ATTENDEE")).upper()
@@ -160,7 +160,7 @@ class EventsAuthBridge:
         sub = str(claims["sub"])
         return EventsPrincipal(
             global_user_id=claims.get("global_user_id") or sub,
-            keycloak_sub=sub,
+            idp_sub=sub,
             legacy_user_id=sub,
             legacy_role=legacy_role,
             legacy_staff_role=staff_role,

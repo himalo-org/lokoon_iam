@@ -1,7 +1,7 @@
-//! Keycloak-compatible Admin REST subset at /admin/realms/... — what iam-management-api, the
+//! OIDC Admin REST subset at /admin/realms/... — what iam-management-api, the
 //! migration engine and the ops scripts call.
 //!
-//! Permissions follow Keycloak: realm-management client roles in the target realm, or the realm role
+//! Permissions follow auth-service: realm-management client roles in the target realm, or the realm role
 //! `admin` in `master` (platform admin: every realm, realm creation).
 
 use std::collections::HashSet;
@@ -84,7 +84,7 @@ async fn caller(
         return Ok(Err(unauthorized()));
     };
     let Some(claims) = st
-        .keys
+        .keys()
         .verify(&token, &st.cfg.issuer(&realm), true)
         .filter(|c| c["typ"] == "Bearer")
     else {
@@ -147,6 +147,9 @@ async fn caller(
             "view-realm" => {
                 perms.insert("view-realm".into());
             }
+            "view-events" | "manage-events" => {
+                perms.insert("view-events".into());
+            }
             _ => {}
         }
     }
@@ -172,6 +175,27 @@ macro_rules! guard {
         }
         (conn, c)
     }};
+}
+
+/// `guard!` as a function, for handlers outside this module.
+pub async fn authorize(
+    st: &AppState,
+    headers: &HeaderMap,
+    realm: &str,
+    perm: &str,
+) -> anyhow::Result<Result<sqlx::pool::PoolConnection<sqlx::Postgres>, Response>> {
+    let mut conn = st.pool.acquire().await?;
+    let c = match caller(st, &mut conn, headers, realm).await? {
+        Ok(c) => c,
+        Err(r) => return Ok(Err(r)),
+    };
+    if !c.can(perm) {
+        return Ok(Err(forbidden()));
+    }
+    if store::get_realm(&mut conn, realm).await?.is_none() {
+        return Ok(Err(not_found("Realm")));
+    }
+    Ok(Ok(conn))
 }
 
 // ---------- representations ----------
@@ -202,7 +226,9 @@ fn client_rep(c: &Client) -> Value {
         "post.logout.redirect.uris".into(),
         json!(c.post_logout_uris.join("##")),
     );
-    attrs.insert("pkce.code.challenge.method".into(), json!("S256"));
+    if c.public {
+        attrs.insert("pkce.code.challenge.method".into(), json!("S256")); // always enforced
+    }
     json!({
         "id": c.id, "clientId": c.client_id, "name": c.name, "description": c.description, "enabled": c.enabled,
         "publicClient": c.public, "standardFlowEnabled": c.standard_flow, "serviceAccountsEnabled": c.service_accounts,
@@ -229,7 +255,7 @@ fn strings(v: &Value) -> Option<Vec<String>> {
     })
 }
 
-/// Keycloak attributes are multi-valued: normalise scalars to one-element lists.
+/// auth-service attributes are multi-valued: normalise scalars to one-element lists.
 fn attrs(v: &Value) -> Value {
     let Some(obj) = v.as_object() else {
         return json!({});
@@ -306,6 +332,7 @@ async fn create_realm(State(st): St, headers: HeaderMap, Json(b): Json<Value>) -
         .bind(name).bind(b["enabled"].as_bool().unwrap_or(true)).bind(b["verifyEmail"].as_bool().unwrap_or(true))
         .bind(b["resetPasswordAllowed"].as_bool().unwrap_or(true)).execute(&mut *tx).await?;
     tx.commit().await?;
+    crate::oidc::forget_realm(name);
     Ok(created(&st, name))
 }
 
@@ -345,6 +372,7 @@ async fn update_realm(
         .bind(&realm).bind(b["displayName"].as_str()).bind(b["enabled"].as_bool())
         .bind(b["registrationAllowed"].as_bool()).bind(b["verifyEmail"].as_bool())
         .bind(b["resetPasswordAllowed"].as_bool()).execute(&mut *conn).await?;
+    crate::oidc::forget_realm(&realm);
     Ok(no_content())
 }
 
@@ -362,6 +390,7 @@ async fn delete_realm(State(st): St, Path(realm): Path<String>, headers: HeaderM
         .bind(&realm)
         .execute(&mut *conn)
         .await?;
+    crate::oidc::forget_realm(&realm);
     Ok(if r.rows_affected() == 1 {
         no_content()
     } else {
@@ -371,12 +400,12 @@ async fn delete_realm(State(st): St, Path(realm): Path<String>, headers: HeaderM
 
 async fn keys(State(st): St, Path(realm): Path<String>, headers: HeaderMap) -> R {
     let (_conn, _) = guard!(st, headers, realm, "view-realm");
-    let list: Vec<Value> = st.keys.jwks["keys"].as_array().cloned().unwrap_or_default().iter().map(|k| json!({
+    let list: Vec<Value> = st.keys().jwks["keys"].as_array().cloned().unwrap_or_default().iter().map(|k| json!({
         "kid": k["kid"], "type": "RSA", "algorithm": "RS256", "use": "SIG", "providerPriority": 100,
-        "status": if k["kid"] == json!(st.keys.kid) { "ACTIVE" } else { "PASSIVE" },
-        "publicKey": st.keys.public_der.get(k["kid"].as_str().unwrap_or("")).cloned(),
+        "status": if k["kid"] == json!(st.keys().kid) { "ACTIVE" } else { "PASSIVE" },
+        "publicKey": st.keys().public_der.get(k["kid"].as_str().unwrap_or("")).cloned(),
     })).collect();
-    Ok(Json(json!({ "active": { "RS256": st.keys.kid }, "keys": list })).into_response())
+    Ok(Json(json!({ "active": { "RS256": st.keys().kid }, "keys": list })).into_response())
 }
 
 // ---------- users ----------
@@ -417,7 +446,7 @@ async fn count_users(
     Ok(Json(n).into_response())
 }
 
-/// Keycloak query params. `email`/`username` match exactly (case-insensitive) so callers that take
+/// auth-service query params. `email`/`username` match exactly (case-insensitive) so callers that take
 /// the first hit can't pick a lookalike; `search` is the fuzzy one.
 fn users_filter<'a>(select: &str, realm: &'a str, q: &'a Params) -> QueryBuilder<'a, Postgres> {
     let mut qb = QueryBuilder::new(select);
@@ -519,7 +548,12 @@ async fn create_user(
         .as_array()
         .and_then(|cs| cs.iter().find(|c| c["type"] == "password").cloned());
     if let Some(pw) = password.as_ref().and_then(|c| c["value"].as_str()) {
-        let errors = crypto::policy_errors(pw, &username, email.as_deref().unwrap_or(""));
+        let errors = crypto::policy_errors(
+            pw,
+            st.cfg.password_min_length,
+            &username,
+            email.as_deref().unwrap_or(""),
+        );
         if let Some(e) = errors.first() {
             return Ok(err(
                 StatusCode::BAD_REQUEST,
@@ -643,8 +677,13 @@ async fn reset_password(
     let (mut conn, _) = guard!(st, headers, realm, "manage-users");
     let u = user_or_404!(conn, realm, id);
     let pw = b["value"].as_str().unwrap_or("");
-    if let Some(e) =
-        crypto::policy_errors(pw, &u.username, u.email.as_deref().unwrap_or("")).first()
+    if let Some(e) = crypto::policy_errors(
+        pw,
+        st.cfg.password_min_length,
+        &u.username,
+        u.email.as_deref().unwrap_or(""),
+    )
+    .first()
     {
         return Ok(err(
             StatusCode::BAD_REQUEST,
@@ -1370,7 +1409,7 @@ fn origin_of(uri: &str) -> Option<String> {
     matches!(u.scheme(), "http" | "https").then(|| u.origin().ascii_serialization())
 }
 
-/// Resolves Keycloak's "+" (= origins of the redirect URIs).
+/// Resolves the IdP's "+" (= origins of the redirect URIs).
 fn expand_origins(origins: Vec<String>, redirects: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for o in origins {
@@ -1598,7 +1637,7 @@ async fn rotate_secret(
     if c.managed {
         return Ok(err(
             StatusCode::BAD_REQUEST,
-            "Built-in client secrets come from KC_CLIENT_*_SECRET",
+            "Built-in client secrets come from AUTH_CLIENT_*_SECRET",
         ));
     }
     let secret = new_secret();
@@ -1755,6 +1794,7 @@ pub fn router() -> Router<Arc<AppState>> {
     let c = "/admin/realms/{realm}/clients/{id}";
     Router::new()
         .route("/admin/realms", get(list_realms).post(create_realm))
+        .route("/admin/realms/{realm}/events", get(crate::events::list))
         .route(r, get(get_realm).put(update_realm).delete(delete_realm))
         .route(&format!("{r}/keys"), get(keys))
         .route(&format!("{r}/users"), get(list_users).post(create_user))

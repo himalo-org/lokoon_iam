@@ -16,7 +16,7 @@ export interface PrivacyPreferences {
 
 export interface UserProfile {
   global_user_id: string;
-  keycloak_user_id?: string | null;
+  idp_user_id?: string | null;
   username?: string | null;
   display_name?: string | null;
   avatar_url?: string | null;
@@ -145,7 +145,7 @@ export interface PaginatedInAppNotifications {
   has_next: boolean;
 }
 
-export interface KeycloakSessionClient {
+export interface IdpSessionClient {
   clientId: string;
   clientName?: string;
   userConsentRequired?: boolean;
@@ -153,18 +153,18 @@ export interface KeycloakSessionClient {
   offlineAccess?: boolean;
 }
 
-export interface KeycloakSession {
+export interface IdpSession {
   id: string;
   ipAddress: string;
   started: number;
   lastAccess: number;
   expires: number;
-  clients: KeycloakSessionClient[];
+  clients: IdpSessionClient[];
   browser?: string;
   current?: boolean;
 }
 
-export interface KeycloakDevice {
+export interface IdpDevice {
   id?: string;
   os?: string;
   osVersion?: string;
@@ -173,11 +173,11 @@ export interface KeycloakDevice {
   lastAccess?: number;
   current?: boolean;
   ipAddress?: string;
-  sessions?: KeycloakSession[];
+  sessions?: IdpSession[];
   mobile?: boolean;
 }
 
-export interface KeycloakCredentialMetadata {
+export interface IdpCredentialMetadata {
   id: string;
   type: string;
   userLabel?: string;
@@ -185,7 +185,7 @@ export interface KeycloakCredentialMetadata {
   credentialData?: string;
 }
 
-export interface KeycloakCredentialContainer {
+export interface IdpCredentialContainer {
   type: string;
   category: string;
   displayName?: string;
@@ -195,11 +195,11 @@ export interface KeycloakCredentialContainer {
   updateAction?: string;
   removeable?: boolean;
   userCredentialMetadatas: Array<{
-    credential: KeycloakCredentialMetadata;
+    credential: IdpCredentialMetadata;
   }>;
 }
 
-export interface KeycloakLinkedAccount {
+export interface IdpLinkedAccount {
   providerAlias: string;
   providerName: string;
   displayName: string;
@@ -209,7 +209,7 @@ export interface KeycloakLinkedAccount {
   guiOrder?: string;
 }
 
-export interface KeycloakApplication {
+export interface IdpApplication {
   clientId: string;
   clientName?: string;
   description?: string;

@@ -32,7 +32,7 @@ async def enroll_totp(c: httpx.AsyncClient, resp: httpx.Response) -> tuple[str, 
     assert resp.status_code == 302 and "execution=CONFIGURE_TOTP" in resp.headers["location"], resp.text[:300]
     setup = await c.get(resp.headers["location"])
     secret = html.unescape(TOTP_SECRET.search(setup.text).group(1))
-    done = await c.post(form_action(setup.text, "kc-totp-settings-form"),
+    done = await c.post(form_action(setup.text, "auth-totp-settings-form"),
                         data={"totp": totp(secret), "totpSecret": secret, "userLabel": "phone"})
     return secret, done
 
@@ -58,7 +58,7 @@ async def test_totp_enrollment_then_exactly_one_challenge(client):
 
     async with httpx.AsyncClient(base_url=BASE, timeout=30) as fresh:
         resp = await login(fresh, username, PASSWORD, challenge=pkce()[1])
-        action = form_action(resp.text, "kc-otp-login-form")
+        action = form_action(resp.text, "auth-otp-login-form")
         assert resp.status_code == 200 and action
         # The enrollment code can't be replayed; a wrong code is rejected.
         assert (await fresh.post(action, data={"otp": totp(secret)})).status_code == 401
@@ -85,7 +85,7 @@ async def test_recovery_codes_work_once(client):
     for attempt, expect in ((codes[0], True), (codes[0], False)):
         async with httpx.AsyncClient(base_url=BASE, timeout=30) as fresh:
             page = await login(fresh, username, PASSWORD, challenge=pkce()[1])
-            done = await fresh.post(form_action(page.text, "kc-recovery-code-login-form"),
+            done = await fresh.post(form_action(page.text, "auth-recovery-code-login-form"),
                                     data={"recoveryCode": attempt.lower()})
             assert issued_code(done) is expect
 
@@ -96,14 +96,14 @@ async def test_step_up_asks_only_for_the_second_factor(client):
     _, done = await enroll_totp(client, await login(client, username, PASSWORD, challenge=pkce()[1]))
     assert issued_code(done)
     # Existing MFA session: acr=mfa is satisfied silently.
-    again = await start_auth(client, challenge=pkce()[1], acr_values="urn:keycloak:acr:mfa")
+    again = await start_auth(client, challenge=pkce()[1], acr_values="mfa")
     assert issued_code(again)
 
     _, plain = await create_user(client, headers)
     async with httpx.AsyncClient(base_url=BASE, timeout=30) as c2:
         assert issued_code(await login(c2, plain, PASSWORD, challenge=pkce()[1]))
         # Password-only session + step-up request: enroll a factor, no password prompt.
-        step = await start_auth(c2, challenge=pkce()[1], acr_values="urn:keycloak:acr:mfa")
+        step = await start_auth(c2, challenge=pkce()[1], acr_values="mfa")
         assert step.status_code == 302 and "execution=CONFIGURE_TOTP" in step.headers["location"]
 
 
@@ -118,10 +118,10 @@ async def test_admin_execute_actions_email(client):
         assert page.status_code == 302 and "execution=UPDATE_PASSWORD" in page.headers["location"]
         form = await browser.get(page.headers["location"])
         new = "Brand-New-Passw0rd!"
-        same = await browser.post(form_action(form.text, "kc-passwd-update-form"),
+        same = await browser.post(form_action(form.text, "auth-passwd-update-form"),
                                   data={"password-new": PASSWORD, "password-confirm": PASSWORD})
         assert same.status_code == 400 and "used this password recently" in html.unescape(same.text)
-        done = await browser.post(form_action(form.text, "kc-passwd-update-form"),
+        done = await browser.post(form_action(form.text, "auth-passwd-update-form"),
                                   data={"password-new": new, "password-confirm": new})
         assert done.status_code == 200 and "account has been updated" in done.text
     assert issued_code(await login(client, username, new, challenge=pkce()[1]))
@@ -133,10 +133,10 @@ async def test_forgot_password_link_is_single_use(client):
     email = f"{username}@example.com"
     page = await start_auth(client, challenge=pkce()[1])
     forgot = await client.get(link(page.text, "login-actions/reset-credentials"))
-    sent = await client.post(form_action(forgot.text, "kc-reset-password-form"), data={"username": email})
+    sent = await client.post(form_action(forgot.text, "auth-reset-password-form"), data={"username": email})
     assert "If an account exists" in sent.text
     # Unknown accounts get the same answer.
-    other = await client.post(form_action(forgot.text, "kc-reset-password-form"),
+    other = await client.post(form_action(forgot.text, "auth-reset-password-form"),
                               data={"username": unique_email()})
     assert "If an account exists" in other.text
 
@@ -158,7 +158,7 @@ async def test_magic_link_sign_in(client):
     verifier, challenge = pkce()
     page = await start_auth(client, challenge=challenge)
     form = await client.get(link(page.text, "login-actions/magic-link"))
-    await client.post(form_action(form.text, "kc-magic-link-form"), data={"username": username})
+    await client.post(form_action(form.text, "auth-magic-link-form"), data={"username": username})
     url = await mail_link(f"{username}@example.com", "Your sign-in link")
     done = await follow_mail_link(client, url)
     assert issued_code(done)
@@ -173,10 +173,10 @@ async def test_unverified_registration_cannot_finish(client):
     email = unique_email()
     page = await start_auth(client, challenge=pkce()[1])
     reg = await client.get(link(page.text, "login-actions/registration"))
-    resp = await client.post(form_action(reg.text, "kc-register-form"), data={
+    resp = await client.post(form_action(reg.text, "auth-register-form"), data={
         "email": email, "password": PASSWORD, "password-confirm": PASSWORD})
     assert resp.status_code == 302 and "execution=VERIFY_EMAIL" in resp.headers["location"]
     waiting = await client.get(resp.headers["location"])
-    still = await client.post(form_action(waiting.text, "kc-verify-email-form"), data={"continue": "yes"})
+    still = await client.post(form_action(waiting.text, "auth-verify-email-form"), data={"continue": "yes"})
     assert still.status_code == 200 and "isn't verified yet" in html.unescape(still.text)
     assert await mail_link(email, "Verify email")

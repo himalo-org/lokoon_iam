@@ -10,7 +10,7 @@ Lokoon spans platform-wide operators (`super_admin`, `auditor`, `support_admin`)
 ## Decision
 
 Implement a **two-layer Hybrid RBAC + ABAC model**:
-1. **Coarse RBAC via OIDC Claims (Keycloak):**
+1. **Coarse RBAC via OIDC Claims (auth-service):**
    - **Realm Roles:** `super_admin`, `platform_admin`, `security_admin`, `iam_admin`, `support_admin`, `auditor`, `developer`, `user`.
    - **Client Roles:** `lokoon-events-api` (`events.*`) and `lokoon-places-api` (`places.*`).
 2. **Fine-Grained Organization & Attribute Policies (`iam-management-api` + `lokoon-auth-sdk`):**

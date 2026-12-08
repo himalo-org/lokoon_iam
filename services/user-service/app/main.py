@@ -14,6 +14,7 @@ from lokoon_auth.bloom import BreachedPasswordBloomFilter, RevokedTokenBloomFilt
 from lokoon_auth.fastapi import CorrelationIdMiddleware, install_auth_exception_handlers
 from lokoon_auth.models import AuthConfig
 from lokoon_auth.validator import JWTValidator
+from lokoon_events import follow_revocations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -40,7 +41,7 @@ def create_app(
 
     if jwt_validator is None:
         auth_cfg = AuthConfig(
-            issuer=cfg.kc_issuer_url,
+            issuer=cfg.auth_issuer_url,
             jwks_url=cfg.resolved_jwks_url,
             audiences=cfg.resolved_audiences,
             leeway_seconds=cfg.auth_leeway_seconds,
@@ -82,6 +83,7 @@ def create_app(
         publisher = None
         consumer = None
         consumer_task: asyncio.Task[None] | None = None
+        revocation_feed: list = []  # per-replica revocation subscription
 
         if cfg.enable_grpc_server:
             grpc_server, health_servicer, bound_port = build_grpc_server(
@@ -114,6 +116,12 @@ def create_app(
                     try:
                         await consumer.start()
                         logger.info("RabbitMQ consumer started on queue %s", cfg.rabbitmq_queue_name)
+                        if validator.revocation_filter is not None:
+                            revocation_feed.append(
+                                await follow_revocations(
+                                    cfg.resolved_rabbitmq_url, validator.revocation_filter.apply_event
+                                )
+                            )
                         return
                     except Exception as exc:
                         logger.warning("RabbitMQ consumer start failed, retrying in %.0fs: %s", delay, exc)
@@ -130,6 +138,8 @@ def create_app(
                 await asyncio.gather(consumer_task, return_exceptions=True)
             if consumer is not None:
                 await consumer.close()
+            for conn in revocation_feed:
+                await conn.close()
             if outbox_relay is not None and outbox_task is not None:
                 outbox_relay.stop()
                 await asyncio.gather(outbox_task, return_exceptions=True)

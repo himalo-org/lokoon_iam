@@ -155,7 +155,7 @@ class CookieBackedBffStorage implements AuthStorage {
   }
 }
 
-export function buildKeycloakOidcEndpoints(config: AdminServerConfig): OidcEndpoints {
+export function buildIdpOidcEndpoints(config: AdminServerConfig): OidcEndpoints {
   const publicBase = `${config.kcIssuerUrl}/protocol/openid-connect`;
   const internalBase = `${config.kcInternalUrl}/realms/${config.kcRealm}/protocol/openid-connect`;
   return {
@@ -171,7 +171,7 @@ export function buildKeycloakOidcEndpoints(config: AdminServerConfig): OidcEndpo
 
 /**
  * Server-side fetch wrapper that attaches the confidential client_secret
- * for Keycloak token and revocation endpoints without ever exposing it to browsers.
+ * for auth-service token and revocation endpoints without ever exposing it to browsers.
  */
 export function createConfidentialClientFetch(
   config: AdminServerConfig,
@@ -206,7 +206,7 @@ export function createServerBffAuth(
 ) {
   const config = configOverride ?? getServerConfig();
   const storage = new CookieBackedBffStorage(config, cookieStore);
-  const endpoints = buildKeycloakOidcEndpoints(config);
+  const endpoints = buildIdpOidcEndpoints(config);
   const client = new LokoonAuthClient({
     issuer: config.kcIssuerUrl,
     clientId: config.clientId,

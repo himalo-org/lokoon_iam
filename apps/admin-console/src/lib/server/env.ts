@@ -23,10 +23,10 @@ function assertServerOnly(): void {
 
 export function getServerConfig(): AdminServerConfig {
   assertServerOnly();
-  const kcRealm = process.env.KC_REALM ?? "lokoon";
+  const kcRealm = process.env.AUTH_REALM ?? "lokoon";
   const kcIssuerUrl = (
-    process.env.KC_ISSUER_URL ??
-    process.env.NEXT_PUBLIC_KEYCLOAK_ISSUER ??
+    process.env.AUTH_ISSUER_URL ??
+    process.env.NEXT_PUBLIC_AUTH_ISSUER ??
     `http://localhost:8005/realms/${kcRealm}`
   ).replace(/\/+$/, "");
 
@@ -37,12 +37,12 @@ export function getServerConfig(): AdminServerConfig {
     ),
     kcIssuerUrl,
     kcInternalUrl: (
-      process.env.KC_INTERNAL_URL ?? "http://127.0.0.1:8005"
+      process.env.AUTH_INTERNAL_URL ?? "http://127.0.0.1:8005"
     ).replace(/\/+$/, ""),
     kcRealm,
-    clientId: process.env.KC_CLIENT_ID ?? "lokoon-admin-web",
+    clientId: process.env.AUTH_CLIENT_ID ?? "lokoon-admin-web",
     clientSecret:
-      process.env.KC_CLIENT_ADMIN_WEB_SECRET ?? "dev_admin_web_secret_change_me",
+      process.env.AUTH_CLIENT_ADMIN_WEB_SECRET ?? "dev_admin_web_secret_change_me",
     sessionSecret:
       process.env.ADMIN_BFF_SESSION_SECRET ??
       "lokoon_dev_only_bff_session_secret_32bytes",

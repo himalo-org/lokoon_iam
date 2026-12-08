@@ -56,7 +56,7 @@ enum MembershipStatus {
 
 message User {
   string id = 1;
-  string keycloak_id = 2;
+  string idp_id = 2;
   string username = 3;
   string email = 4;
   bool email_verified = 5;
@@ -110,7 +110,7 @@ message OrganizationMembership {
 message GetUserRequest {
   oneof identifier {
     string user_id = 1;
-    string keycloak_id = 2;
+    string idp_id = 2;
     string email = 3;
     string username = 4;
   }

@@ -1,4 +1,4 @@
-//! Runtime settings from env. Client env names keep the KC_* prefix used across the repo.
+//! Runtime settings from env. Every variable is listed in docs/auth-service-config.md.
 
 use anyhow::{bail, Result};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -46,6 +46,62 @@ pub struct Config {
     pub platform_admin_secret: Option<String>,
     pub smtp: Option<Smtp>,
     pub mfa_roles: Vec<String>,
+    /// RabbitMQ for platform events (`iam.events`); None: events stay in the DB / webhooks.
+    pub amqp_url: Option<String>,
+    pub webhook_urls: Vec<String>,
+    pub webhook_secret: String,
+    pub events_retention_days: i64,
+    /// Per client IP and minute; 0 disables. Interactive: login/register/reset/magic-link POSTs.
+    pub rate_limit_interactive: u32,
+    /// Token, introspection and revocation endpoints.
+    pub rate_limit_token: u32,
+    /// Peers whose X-Real-IP is trusted. Empty: private and loopback ranges.
+    pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
+    pub db_max_connections: u32,
+    pub password_min_length: usize,
+    /// Reject passwords found in the Have I Been Pwned corpus (k-anonymity range API).
+    pub password_breach_check: bool,
+    /// New signing key after this many days (old keys stay in JWKS until retired); 0: never.
+    pub key_rotation_days: i64,
+}
+
+/// "10.0.0.0/8,192.168.1.5" -> [(ip, prefix)]; a bare IP is a /32 (/128).
+pub fn parse_cidrs(s: &str) -> Result<Vec<(std::net::IpAddr, u8)>> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(|x| {
+            let (ip, len) = x.split_once('/').unwrap_or((x, ""));
+            let ip: std::net::IpAddr = ip.parse().map_err(|_| anyhow::anyhow!("bad CIDR {x}"))?;
+            let max = if ip.is_ipv4() { 32 } else { 128 };
+            let len = if len.is_empty() {
+                max
+            } else {
+                len.parse().map_err(|_| anyhow::anyhow!("bad CIDR {x}"))?
+            };
+            anyhow::ensure!(len <= max, "bad CIDR {x}");
+            Ok((ip, len))
+        })
+        .collect()
+}
+
+pub fn in_cidr(ip: std::net::IpAddr, (net, len): (std::net::IpAddr, u8)) -> bool {
+    use std::net::IpAddr::{V4, V6};
+    match (ip, net) {
+        (V4(a), V4(b)) => {
+            let m = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+            u32::from(a) & m == u32::from(b) & m
+        }
+        (V6(a), V6(b)) => {
+            let m = if len == 0 {
+                0
+            } else {
+                u128::MAX << (128 - len)
+            };
+            u128::from(a) & m == u128::from(b) & m
+        }
+        _ => false,
+    }
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -109,7 +165,7 @@ impl Config {
         };
         let cfg = Config {
             environment,
-            realm: var("KC_REALM", "lokoon"),
+            realm: var("AUTH_REALM", "lokoon"),
             public_url: var("AUTH_PUBLIC_URL", "http://localhost:8005")
                 .trim_end_matches('/')
                 .into(),
@@ -138,7 +194,25 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect(),
+            amqp_url: Some(var("RABBITMQ_URL", "")).filter(|v| !v.is_empty()),
+            webhook_urls: var("EVENT_WEBHOOK_URLS", "")
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            webhook_secret: var("EVENT_WEBHOOK_SECRET", ""),
+            events_retention_days: num("EVENTS_RETENTION_DAYS", 90),
+            rate_limit_interactive: num("RATE_LIMIT_INTERACTIVE_PER_MINUTE", 30),
+            rate_limit_token: num("RATE_LIMIT_TOKEN_PER_MINUTE", 600),
+            trusted_proxies: parse_cidrs(&var("TRUSTED_PROXIES", ""))?,
+            db_max_connections: num("DB_MAX_CONNECTIONS", 20),
+            password_min_length: num("PASSWORD_MIN_LENGTH", 12),
+            password_breach_check: flag("PASSWORD_BREACH_CHECK", false),
+            key_rotation_days: num("SIGNING_KEY_ROTATION_DAYS", 90),
         };
+        if !cfg.webhook_urls.is_empty() && cfg.webhook_secret.len() < 32 {
+            bail!("EVENT_WEBHOOK_SECRET (32+ chars) is required when EVENT_WEBHOOK_URLS is set");
+        }
         if production {
             if cfg.secret_key == DEV_SECRET || cfg.secret_key.len() < 32 {
                 bail!("AUTH_SECRET_KEY must be a unique value of 32+ chars in production");

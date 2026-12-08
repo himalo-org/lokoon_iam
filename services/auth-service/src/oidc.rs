@@ -1,4 +1,4 @@
-//! OIDC/OAuth2 endpoints at Keycloak-compatible paths under /realms/{realm}, plus shared plumbing.
+//! OIDC/OAuth2 endpoints at OIDC paths under /realms/{realm}, plus shared plumbing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,9 +28,15 @@ pub const SESSION_COOKIE: &str = "LOKOON_SESSION";
 pub struct AppState {
     pub cfg: Config,
     pub pool: PgPool,
-    pub keys: KeyRing,
+    /// Swapped by `main::reload_keys` after a rotation (any replica).
+    pub keys: std::sync::RwLock<Arc<KeyRing>>,
     pub webauthn: webauthn_rs::Webauthn,
     pub http: reqwest::Client,
+}
+impl AppState {
+    pub fn keys(&self) -> Arc<KeyRing> {
+        self.keys.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 pub type St = State<Arc<AppState>>;
 pub type Params = HashMap<String, String>;
@@ -45,9 +51,30 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
 }
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        // Pool exhaustion is overload, not a bug: 503 + Retry-After lets load balancers and
+        // clients back off and retry (another replica may have capacity).
+        if matches!(self.0.downcast_ref(), Some(sqlx::Error::PoolTimedOut)) {
+            tracing::warn!("overloaded: database pool exhausted");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::RETRY_AFTER, "1")],
+                "Temporarily overloaded, retry shortly",
+            )
+                .into_response();
+        }
         tracing::error!("internal error: {:#}", self.0);
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pool_exhaustion_is_503() {
+    let r = AppError::from(sqlx::Error::PoolTimedOut).into_response();
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+    let r = AppError::from(anyhow::anyhow!("boom")).into_response();
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 pub type R = Result<Response, AppError>;
 
@@ -69,8 +96,37 @@ pub fn oauth_error(error: &str, description: &str, status: StatusCode) -> Respon
     )
 }
 
+/// Relative and http(s) locations: a plain redirect. App schemes (`lokoon://…`, `com.example:/…`):
+/// an interstitial that navigates with a `Refresh` header and offers a button, because Custom Tabs,
+/// WebViews and some browsers drop a server redirect to an external protocol that doesn't follow a
+/// fresh user gesture (typically after an OTP or passkey step), leaving the user stuck.
 pub fn redirect(status: StatusCode, location: &str) -> Response {
+    if app_scheme(location) {
+        return crate::pages::app_redirect(location);
+    }
     (status, [(header::LOCATION, location.to_string())]).into_response()
+}
+
+const UNSAFE_SCHEMES: [&str; 4] = ["javascript", "data", "vbscript", "file"];
+
+fn app_scheme(uri: &str) -> bool {
+    url::Url::parse(uri).is_ok_and(|u| {
+        !matches!(u.scheme(), "http" | "https") && !UNSAFE_SCHEMES.contains(&u.scheme())
+    })
+}
+
+/// RFC 8252 §7.3: a loopback redirect registered without a port matches any port, because native
+/// apps bind an ephemeral one. Returns `uri` with the port removed when that rule applies.
+fn loopback_any_port(uri: &str, pattern: &str) -> Option<String> {
+    let (u, p) = (url::Url::parse(uri).ok()?, url::Url::parse(pattern).ok()?);
+    let loopback = |h: Option<&str>| matches!(h, Some("127.0.0.1" | "[::1]" | "localhost"));
+    if u.scheme() != "http" || p.scheme() != "http" || !loopback(u.host_str()) || p.port().is_some()
+    {
+        return None;
+    }
+    let mut u = u;
+    u.set_port(None).ok()?;
+    Some(u.to_string())
 }
 
 pub fn with_params(uri: &str, params: &[(&str, Option<&str>)]) -> String {
@@ -99,15 +155,20 @@ pub fn p<'a>(params: &'a Params, key: &str) -> &'a str {
     params.get(key).map(String::as_str).unwrap_or("")
 }
 
-/// Exact match, or Keycloak-style trailing '*' prefix match. Fragments are never allowed.
+/// Exact match, or a trailing '*' prefix match. Fragments are never allowed.
 pub fn uri_allowed(uri: &str, patterns: &[String]) -> bool {
+    let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
     !uri.is_empty()
         && !uri.contains('#')
+        && !UNSAFE_SCHEMES.contains(&scheme.as_str())
         && patterns.iter().any(|p| {
-            uri == p
+            let matches = |uri: &str| {
+                uri == p
                     || (p.ends_with('*') && uri.starts_with(&p[..p.len() - 1]))
-                    // Like Keycloak, "https://app/*" also matches the bare "https://app".
+                    // "https://app/*" also matches the bare "https://app".
                     || p.strip_suffix("/*") == Some(uri)
+            };
+            matches(uri) || loopback_any_port(uri, p).is_some_and(|u| matches(&u))
         })
 }
 
@@ -136,6 +197,45 @@ pub fn removal(cfg: &Config, realm: &str, name: &'static str) -> Cookie<'static>
 pub async fn load_realm(st: &AppState, name: &str) -> anyhow::Result<Option<Realm>> {
     let mut conn = st.pool.acquire().await?;
     store::get_realm(&mut conn, name).await
+}
+
+/// Whether an enabled realm exists, cached 30 s per replica: JWKS and discovery are the hottest
+/// public endpoints and must not cost a DB round trip each (a disabled realm's JWKS 404s within 30 s).
+type RealmCache = std::sync::Mutex<Option<HashMap<String, (std::time::Instant, bool)>>>;
+static REALM_CACHE: RealmCache = std::sync::Mutex::new(None);
+
+/// Drop a realm from this replica's cache (Admin API changed it; other replicas follow within 30 s).
+pub fn forget_realm(name: &str) {
+    if let Some(c) = REALM_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        c.remove(name);
+    }
+}
+
+pub async fn realm_exists(st: &AppState, name: &str) -> anyhow::Result<bool> {
+    use std::time::{Duration as StdDuration, Instant};
+    const CACHE: &RealmCache = &REALM_CACHE;
+    if let Some(&(at, ok)) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .get(name)
+    {
+        if at.elapsed() < StdDuration::from_secs(30) {
+            return Ok(ok);
+        }
+    }
+    let ok = load_realm(st, name).await?.is_some();
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let c = c.get_or_insert_with(HashMap::new);
+    if c.len() > 10_000 {
+        c.clear(); // unknown-realm probes can't grow it without bound
+    }
+    c.insert(name.to_string(), (Instant::now(), ok));
+    Ok(ok)
 }
 
 pub async fn touch_session(conn: &mut PgConnection, id: Uuid) -> anyhow::Result<()> {
@@ -336,7 +436,7 @@ pub async fn open_session(
 // ---------- discovery & keys ----------
 
 async fn discovery(State(st): St, Path(realm): Path<String>) -> R {
-    if load_realm(&st, &realm).await?.is_none() {
+    if !realm_exists(&st, &realm).await? {
         return Ok(not_found());
     }
     let iss = st.cfg.issuer(&realm);
@@ -348,6 +448,8 @@ async fn discovery(State(st): St, Path(realm): Path<String>) -> R {
         "userinfo_endpoint": format!("{base}/userinfo"),
         "end_session_endpoint": format!("{base}/logout"),
         "revocation_endpoint": format!("{base}/revoke"),
+        "introspection_endpoint": format!("{base}/token/introspect"),
+        "introspection_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
         "jwks_uri": format!("{base}/certs"),
         "registration_endpoint": format!("{base}/registrations"),
         "response_types_supported": ["code"],
@@ -358,7 +460,7 @@ async fn discovery(State(st): St, Path(realm): Path<String>) -> R {
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
         "code_challenge_methods_supported": ["S256"],
         "scopes_supported": ["openid", "profile", "email", "offline_access"],
-        "acr_values_supported": ["1", "2", "urn:keycloak:acr:mfa"],
+        "acr_values_supported": ["1", "2", "mfa"],
         "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "acr", "amr", "sid", "mfa_at",
             "preferred_username", "name", "given_name", "family_name", "email", "email_verified"],
         "authorization_response_iss_parameter_supported": true,
@@ -368,12 +470,12 @@ async fn discovery(State(st): St, Path(realm): Path<String>) -> R {
 }
 
 async fn certs(State(st): St, Path(realm): Path<String>) -> R {
-    if load_realm(&st, &realm).await?.is_none() {
+    if !realm_exists(&st, &realm).await? {
         return Ok(not_found());
     }
     Ok((
         [(header::CACHE_CONTROL, "public, max-age=300")],
-        Json(st.keys.jwks.clone()),
+        Json(st.keys().jwks.clone()),
     )
         .into_response())
 }
@@ -396,7 +498,7 @@ async fn token_response(st: &AppState, conn: &mut PgConnection, i: Issue<'_>) ->
         conn,
         AccessParams {
             issuer: &issuer,
-            ttl: st.cfg.access_token_ttl,
+            ttl: crate::claims::access_ttl(i.client, st.cfg.access_token_ttl),
             user: i.user,
             client: i.client,
             scopes: &i.scopes,
@@ -404,9 +506,9 @@ async fn token_response(st: &AppState, conn: &mut PgConnection, i: Issue<'_>) ->
         },
     )
     .await?;
-    let access = st.keys.sign(&Value::Object(claims.clone()))?;
+    let access = st.keys().sign(&Value::Object(claims.clone()))?;
     let mut body = json!({
-        "access_token": access, "expires_in": st.cfg.access_token_ttl, "token_type": "Bearer",
+        "access_token": access, "expires_in": crate::claims::access_ttl(i.client, st.cfg.access_token_ttl), "token_type": "Bearer",
         "not-before-policy": 0, "scope": scope_claim(&i.scopes),
     });
     if let Some(sess) = i.session {
@@ -457,10 +559,25 @@ async fn token_response(st: &AppState, conn: &mut PgConnection, i: Issue<'_>) ->
             if let Some(n) = &i.nonce {
                 id.insert("nonce".into(), json!(n));
             }
-            body["id_token"] = json!(st.keys.sign(&Value::Object(id))?);
+            body["id_token"] = json!(st.keys().sign(&Value::Object(id))?);
         }
     }
     Ok(no_store(Json(body).into_response()))
+}
+
+/// Theft response (code replay, refresh-token reuse): end the whole session, not only its refresh
+/// tokens. The `iam.session.revoked` event makes every service reject the session's access tokens
+/// within about a second instead of honouring them until they expire.
+async fn revoke_session(conn: &mut PgConnection, session: Uuid) -> anyhow::Result<()> {
+    sqlx::query("UPDATE refresh_tokens SET revoked = TRUE WHERE session_id = $1")
+        .bind(session)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE sessions SET revoked = TRUE WHERE id = $1 AND NOT revoked")
+        .bind(session)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 async fn revoke_family(conn: &mut PgConnection, family: Uuid) -> anyhow::Result<()> {
@@ -507,7 +624,22 @@ async fn token(
     }
     let client = match authenticate_client(&mut conn, &realm, &headers, &f).await? {
         Ok(c) => c,
-        Err(resp) => return Ok(resp),
+        Err(resp) => {
+            let id = p(&f, "client_id");
+            if !id.is_empty() {
+                crate::events::record(
+                    &mut conn,
+                    &realm,
+                    crate::events::CLIENT_LOGIN_FAILED,
+                    None,
+                    Some(id),
+                    &client_ip(&headers),
+                    json!({ "grant_type": p(&f, "grant_type") }),
+                )
+                .await?;
+            }
+            return Ok(resp);
+        }
     };
     let bad = |d: &str| Ok(oauth_error("invalid_grant", d, StatusCode::BAD_REQUEST));
     let now = Utc::now();
@@ -531,19 +663,21 @@ async fn token(
                     .await?;
             if claimed.rows_affected() != 1 {
                 // Replay: kill everything issued from this login.
-                sqlx::query("UPDATE refresh_tokens SET revoked = TRUE WHERE session_id = $1")
-                    .bind(code.session_id)
-                    .execute(&mut *conn)
-                    .await?;
+                revoke_session(&mut conn, code.session_id).await?;
                 return bad("Code already used");
             }
             if p(&f, "redirect_uri") != code.redirect_uri {
                 return bad("Incorrect redirect_uri");
             }
-            if let Some(ch) = &code.code_challenge {
-                if !pkce_matches(p(&f, "code_verifier"), ch) {
+            match &code.code_challenge {
+                Some(ch) if !pkce_matches(p(&f, "code_verifier"), ch) => {
                     return bad("PKCE verification failed");
                 }
+                // PKCE downgrade (RFC 9700 §2.1.1): a verifier for a code issued without a challenge.
+                None if !p(&f, "code_verifier").is_empty() => {
+                    return bad("code_verifier sent for a code issued without PKCE");
+                }
+                _ => {}
             }
             let sess = store::get_session(&mut conn, code.session_id)
                 .await?
@@ -587,6 +721,15 @@ async fn token(
             if claimed.rows_affected() != 1 {
                 // Reuse of a rotated token: assume theft.
                 revoke_family(&mut conn, rt.family_id).await?;
+                revoke_session(&mut conn, rt.session_id).await?;
+                crate::events::token_reuse(
+                    &mut conn,
+                    &realm,
+                    rt.user_id,
+                    &client.client_id,
+                    &client_ip(&headers),
+                )
+                .await?;
                 return bad("Refresh token already used");
             }
             let sess = store::get_session(&mut conn, rt.session_id)
@@ -644,6 +787,16 @@ async fn token(
                     StatusCode::UNAUTHORIZED,
                 ));
             };
+            crate::events::record(
+                &mut conn,
+                &realm,
+                crate::events::CLIENT_LOGIN,
+                Some(user.id),
+                Some(&client.client_id),
+                &client_ip(&headers),
+                json!({}),
+            )
+            .await?;
             let scopes = grant_scopes(&client, p(&f, "scope"));
             token_response(
                 &st,
@@ -682,9 +835,20 @@ pub async fn bearer_user(
     realm: &str,
     headers: &HeaderMap,
 ) -> anyhow::Result<Option<(Value, User)>> {
-    let Some(claims) =
-        bearer(headers).and_then(|t| st.keys.verify(&t, &st.cfg.issuer(realm), true))
-    else {
+    match bearer(headers) {
+        Some(t) => token_user(st, conn, realm, &t).await,
+        None => Ok(None),
+    }
+}
+
+/// A live access token: valid signature/exp, enabled user, session not revoked.
+async fn token_user(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &str,
+    token: &str,
+) -> anyhow::Result<Option<(Value, User)>> {
+    let Some(claims) = st.keys().verify(token, &st.cfg.issuer(realm), true) else {
         return Ok(None);
     };
     if claims["typ"] != "Bearer" {
@@ -751,7 +915,7 @@ async fn logout_impl(st: &AppState, realm: &str, jar: CookieJar, params: Params)
     let mut client_id = params.get("client_id").cloned();
     let mut hint_sid = None;
     if let Some(hint) = params.get("id_token_hint").filter(|s| !s.is_empty()) {
-        let Some(claims) = st.keys.verify(hint, &st.cfg.issuer(realm), false) else {
+        let Some(claims) = st.keys().verify(hint, &st.cfg.issuer(realm), false) else {
             return Ok(message(
                 "We are sorry...",
                 "Invalid parameter: id_token_hint",
@@ -845,6 +1009,57 @@ async fn revoke(
     Ok(no_store(StatusCode::OK.into_response()))
 }
 
+/// RFC 7662. Confidential clients only; refresh tokens are visible only to the client they
+/// were issued to. Unlike local JWT validation this sees logouts and disabled users at once.
+async fn introspect(
+    State(st): St,
+    Path(realm): Path<String>,
+    headers: HeaderMap,
+    Form(f): Form<Params>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let client = match authenticate_client(&mut conn, &realm, &headers, &f).await? {
+        Ok(c) if !c.public => c,
+        Ok(_) => {
+            return Ok(oauth_error(
+                "invalid_client",
+                "Public clients cannot introspect",
+                StatusCode::UNAUTHORIZED,
+            ))
+        }
+        Err(resp) => return Ok(resp),
+    };
+    let token = p(&f, "token");
+    let inactive = || Ok(no_store(Json(json!({ "active": false })).into_response()));
+    if p(&f, "token_type_hint") != "refresh_token" {
+        if let Some((mut claims, _)) = token_user(&st, &mut conn, &realm, token).await? {
+            claims["active"] = json!(true);
+            claims["client_id"] = claims["azp"].clone();
+            claims["token_type"] = json!("Bearer");
+            claims["username"] = claims["preferred_username"].clone();
+            return Ok(no_store(Json(claims).into_response()));
+        }
+    }
+    let rt: Option<RefreshRow> =
+        sqlx::query_as("SELECT * FROM refresh_tokens WHERE token_hash = $1 AND used_at IS NULL")
+            .bind(sha256_hex(token))
+            .fetch_optional(&mut *conn)
+            .await?;
+    match rt.filter(|r| r.client_id == client.client_id && !r.revoked && r.expires_at > Utc::now())
+    {
+        Some(r) => Ok(no_store(
+            Json(json!({
+                "active": true, "client_id": r.client_id, "sub": r.user_id.to_string(),
+                "scope": r.scope, "exp": r.expires_at.timestamp(), "sid": r.session_id.to_string(),
+                "token_type": if r.offline { "Offline" } else { "Refresh" },
+                "iss": st.cfg.issuer(&realm),
+            }))
+            .into_response(),
+        )),
+        None => inactive(),
+    }
+}
+
 pub fn router() -> Router<Arc<AppState>> {
     let oidc = "/realms/{realm}/protocol/openid-connect";
     Router::new()
@@ -857,6 +1072,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(&format!("{oidc}/userinfo"), get(userinfo).post(userinfo))
         .route(&format!("{oidc}/logout"), get(logout_get).post(logout_post))
         .route(&format!("{oidc}/revoke"), post(revoke))
+        .route(&format!("{oidc}/token/introspect"), post(introspect))
 }
 
 #[cfg(test)]
@@ -876,6 +1092,30 @@ mod tests {
         assert!(!uri_allowed("lokoon://auth/logout2", &pats));
         assert!(!uri_allowed("http://localhost:3101/x#frag", &pats));
         assert!(!uri_allowed("", &pats));
+    }
+
+    #[test]
+    fn native_app_redirects() {
+        let pats = vec![
+            "http://127.0.0.1/callback".to_string(),
+            "http://localhost:3101/cb".to_string(),
+            "javascript:*".to_string(),
+        ];
+        // RFC 8252: any port for a loopback pattern registered without one...
+        assert!(uri_allowed("http://127.0.0.1:53123/callback", &pats));
+        assert!(uri_allowed("http://127.0.0.1/callback", &pats));
+        assert!(!uri_allowed("http://127.0.0.1:53123/other", &pats));
+        assert!(!uri_allowed("https://127.0.0.1:53123/callback", &pats));
+        assert!(!uri_allowed("http://127.0.0.2:53123/callback", &pats));
+        // ...but a registered port stays exact.
+        assert!(!uri_allowed("http://localhost:9999/cb", &pats));
+        // Script schemes are refused even if someone registered them.
+        assert!(!uri_allowed("javascript:alert(1)", &pats));
+        assert!(app_scheme("lokoon://auth/callback?code=x"));
+        assert!(app_scheme("com.lokoon.app:/oauth2redirect"));
+        assert!(!app_scheme("https://app.example/cb"));
+        assert!(!app_scheme("/realms/lokoon/account"));
+        assert!(!app_scheme("javascript:alert(1)"));
     }
 
     #[test]

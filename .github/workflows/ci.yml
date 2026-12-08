@@ -148,7 +148,7 @@ jobs:
           workspaces: packages/rust-auth-sdk
       - name: Rust SDK
         working-directory: packages/rust-auth-sdk
-        run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+        run: cargo fmt --check && cargo clippy --all-targets --all-features --locked -- -D warnings && cargo test --locked && cargo test --all-features --locked
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
@@ -189,9 +189,12 @@ jobs:
           KUBECONFORM_VERSION: v0.6.7
         run: |
           kubectl kustomize infrastructure/kubernetes/base > rendered.yaml
+          # An overlay's hosts and ACME email must reach the Ingress, Certificate and issuers.
+          kubectl kustomize infrastructure/kubernetes/overlays/example > overlay.yaml
+          if grep -n 'lokoon\.example\.com' overlay.yaml; then echo "overlay leaks base placeholders"; exit 1; fi
           curl -sSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar xz kubeconform
           # CRDs (ExternalSecret, Certificate, ClusterIssuer) validated via the community catalog.
-          ./kubeconform -strict -summary -kubernetes-version 1.31.0             -schema-location default             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'             rendered.yaml
+          ./kubeconform -strict -summary -kubernetes-version 1.31.0             -schema-location default             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'             rendered.yaml overlay.yaml
 
   images:
     name: Image ${{ matrix.name }}

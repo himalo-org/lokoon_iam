@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
   const { url } = await client.buildLoginUrl({
     returnTo,
     prompt: stepUp ? "login" : undefined,
-    acrValues: stepUp ? "urn:keycloak:acr:mfa" : undefined,
+    acrValues: stepUp ? "mfa" : undefined,
   });
 
   // Replace public host if appUrl is configured consistently

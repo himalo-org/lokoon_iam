@@ -1,4 +1,4 @@
-"""Keycloak-compatible Admin REST (least privilege, realms, users, roles, clients) and Account REST."""
+"""OIDC Admin REST (least privilege, realms, users, roles, clients) and Account REST."""
 
 from __future__ import annotations
 

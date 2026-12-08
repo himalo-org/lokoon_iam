@@ -1,18 +1,18 @@
-"""FastAPI shared dependencies (Keycloak Admin client, optimistic lock helper)."""
+"""FastAPI shared dependencies (auth-service Admin client, optimistic lock helper)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from app.clients.keycloak_admin import KeycloakAdminProtocol
+from app.clients.idp_admin import IdpAdminProtocol
 from app.core.exceptions import OptimisticLockError
 from fastapi import Request
 
 
-def get_keycloak_admin(request: Request) -> KeycloakAdminProtocol:
-    client = getattr(request.app.state, "keycloak_admin", None)
+def get_idp_admin(request: Request) -> IdpAdminProtocol:
+    client = getattr(request.app.state, "idp_admin", None)
     if client is None:
-        raise RuntimeError("app.state.keycloak_admin is not configured")
+        raise RuntimeError("app.state.idp_admin is not configured")
     return client
 
 

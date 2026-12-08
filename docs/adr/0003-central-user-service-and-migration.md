@@ -9,7 +9,7 @@ In `D:\lokoon_events`, `user-service` conflates core identity with domain social
 
 ## Decision
 
-1. Create a dedicated **`services/user-service`** owning only domain-neutral global identity (`global_user_id` UUID, `keycloak_sub`, profile, preferences, verification, lifecycle status, consent, and `account_migration_mappings`).
+1. Create a dedicated **`services/user-service`** owning only domain-neutral global identity (`global_user_id` UUID, `idp_sub`, profile, preferences, verification, lifecycle status, consent, and `account_migration_mappings`).
 2. Expose versioned gRPC (`lokoon.iam.user.v1.UserService`) and REST endpoints; **never** store or return password hashes, TOTP seeds, or recovery codes.
 3. Preserve all legacy product tables untouched during migration by resolving legacy IDs (`UUID` or `usr_...`/`vis_...`) through `account_migration_mappings`.
 4. **Anti-Takeover Linking Policy:** Never auto-merge accounts solely on unverified matching emails. Auto-linking requires verified email ownership on both sides; unverified matches require interactive OTP/login verification. Places Zero-PII visitors link on first authenticated login or verified OTP claim via legacy `subject_hash`.

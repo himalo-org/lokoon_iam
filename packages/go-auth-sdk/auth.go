@@ -21,9 +21,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +43,8 @@ var (
 	ErrAudience    = errors.New("audience not accepted")
 	ErrTokenType   = errors.New("token type not accepted")
 	ErrUpstream    = errors.New("identity provider error")
+	ErrRejected    = errors.New("token rejected by policy") // Config.Check returned an error
+	ErrForbidden   = errors.New("insufficient role or scope")
 )
 
 type Config struct {
@@ -51,6 +55,40 @@ type Config struct {
 	JWKSTTL            time.Duration
 	MinRefreshInterval time.Duration
 	HTTPClient         *http.Client
+	// Check runs after all standard checks pass; an error rejects the token (wrapped in
+	// ErrRejected). Use it for tenant pinning, required MFA (p.Claims["acr"]) and the like.
+	Check func(*Principal) error
+}
+
+// Discover builds a Config from the issuer's OIDC discovery document (jwks_uri included),
+// so the SDK works with any path layout the IdP publishes.
+func Discover(ctx context.Context, issuer, audience string) (Config, error) {
+	cfg := NewConfig(issuer, audience)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Issuer+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return cfg, err
+	}
+	resp, err := cfg.HTTPClient.Do(req)
+	if err != nil {
+		return cfg, fmt.Errorf("%w: discovery: %v", ErrUpstream, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return cfg, fmt.Errorf("%w: discovery returned %d", ErrUpstream, resp.StatusCode)
+	}
+	var doc struct {
+		Issuer  string `json:"issuer"`
+		JWKSURI string `json:"jwks_uri"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
+		return cfg, fmt.Errorf("%w: discovery: %v", ErrUpstream, err)
+	}
+	// OIDC Discovery 4.3: the document must name the issuer we asked for.
+	if strings.TrimRight(doc.Issuer, "/") != cfg.Issuer || doc.JWKSURI == "" {
+		return cfg, fmt.Errorf("%w: discovery issuer mismatch", ErrIssuer)
+	}
+	cfg.JWKSURL = doc.JWKSURI
+	return cfg, nil
 }
 
 func NewConfig(issuer, audience string) Config {
@@ -83,17 +121,10 @@ type Principal struct {
 	Claims            map[string]any
 }
 
-// HasRole checks realm, client and organization roles.
+// HasRole checks realm and organization roles. Client roles only count through
+// HasClientRole: a role named "admin" on some other app's client must not pass here.
 func (p *Principal) HasRole(role string) bool {
-	if p.RealmRoles[role] || p.OrganizationRoles[role] {
-		return true
-	}
-	for _, r := range p.ClientRoles {
-		if r[role] {
-			return true
-		}
-	}
-	return false
+	return p.RealmRoles[role] || p.OrganizationRoles[role]
 }
 
 func (p *Principal) HasAnyRole(roles ...string) bool {
@@ -137,7 +168,10 @@ var b64 = base64.RawURLEncoding
 
 // Validate accepts a raw token or an Authorization header value ("Bearer ...").
 func (v *Validator) Validate(ctx context.Context, token string) (*Principal, error) {
-	token = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(token), "Bearer "))
+	token = strings.TrimSpace(token)
+	if len(token) > 7 && strings.EqualFold(token[:7], "bearer ") { // scheme is case-insensitive
+		token = strings.TrimSpace(token[7:])
+	}
 	if token == "" {
 		return nil, ErrMissing
 	}
@@ -178,7 +212,14 @@ func (v *Validator) Validate(ctx context.Context, token string) (*Principal, err
 	if err := v.checkClaims(c); err != nil {
 		return nil, err
 	}
-	return principal(c)
+	p, err := principal(c)
+	if err != nil || v.cfg.Check == nil {
+		return p, err
+	}
+	if err := v.cfg.Check(p); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
+	}
+	return p, nil
 }
 
 func verify(k key, digest, sig []byte) bool {
@@ -337,7 +378,17 @@ func (v *Validator) key(ctx context.Context, kid string) (key, error) {
 	if k, ok := v.cached(kid); ok {
 		return k, nil
 	}
-	v.refresh.Lock() // single-flight
+	// Single-flight. A known kid with a stale cache doesn't queue behind a refresh that may be
+	// hanging on a down IdP: it's served from cache while that refresh runs.
+	if !v.refresh.TryLock() {
+		v.mu.RLock()
+		k, ok := v.keys[kid]
+		v.mu.RUnlock()
+		if ok {
+			return k, nil
+		}
+		v.refresh.Lock()
+	}
 	defer v.refresh.Unlock()
 	if k, ok := v.cached(kid); ok {
 		return k, nil
@@ -380,7 +431,7 @@ func (v *Validator) fetch(ctx context.Context) (map[string]key, error) {
 		return nil, fmt.Errorf("%w: JWKS status %d", ErrUpstream, resp.StatusCode)
 	}
 	var set struct{ Keys []jwk }
-	if err := json.NewDecoder(resp.Body).Decode(&set); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&set); err != nil {
 		return nil, fmt.Errorf("%w: JWKS json", ErrUpstream)
 	}
 	num := func(s string) *big.Int {
@@ -411,21 +462,98 @@ func (v *Validator) fetch(ctx context.Context) (map[string]key, error) {
 
 type ctxKey struct{}
 
-// Middleware rejects requests without a valid access token (401, or 503 when the IdP can't be
-// reached and no keys are cached) and stores the Principal in the request context.
+// MiddlewareOptions customizes Middleware. Zero values use the defaults.
+type MiddlewareOptions struct {
+	// Extract returns the raw token (default: the Authorization header). E.g. read a cookie.
+	Extract func(*http.Request) string
+	// OnError writes the response for a rejected request (default: DefaultErrorHandler).
+	OnError func(http.ResponseWriter, *http.Request, error)
+}
+
+// DefaultErrorHandler: 503 when the IdP is unreachable with no cached keys, 403 for
+// ErrForbidden, else 401 with a WWW-Authenticate challenge.
+func DefaultErrorHandler(w http.ResponseWriter, _ *http.Request, err error) {
+	switch {
+	case errors.Is(err, ErrUpstream):
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, ErrForbidden):
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+		http.Error(w, err.Error(), http.StatusForbidden)
+	default:
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+	}
+}
+
+// Middleware rejects requests without a valid access token and stores the Principal in the
+// request context (FromContext).
 func (v *Validator) Middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, err := v.Validate(r.Context(), r.Header.Get("Authorization"))
-		if err != nil {
-			status := http.StatusUnauthorized
-			if errors.Is(err, ErrUpstream) {
-				status = http.StatusServiceUnavailable
+	return v.MiddlewareWith(MiddlewareOptions{})(next)
+}
+
+func (v *Validator) MiddlewareWith(o MiddlewareOptions) func(http.Handler) http.Handler {
+	if o.Extract == nil {
+		o.Extract = func(r *http.Request) string { return r.Header.Get("Authorization") }
+	}
+	if o.OnError == nil {
+		o.OnError = DefaultErrorHandler
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, err := v.Validate(r.Context(), o.Extract(r))
+			if err != nil {
+				o.OnError(w, r, err)
+				return
 			}
-			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-			http.Error(w, err.Error(), status)
-			return
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
+		})
+	}
+}
+
+// Require wraps a handler (behind Middleware) and answers 403 unless allow(principal) is true.
+func Require(allow func(*Principal) bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := FromContext(r.Context())
+			if p == nil {
+				DefaultErrorHandler(w, r, ErrMissing)
+				return
+			}
+			if !allow(p) {
+				DefaultErrorHandler(w, r, ErrForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireRole allows callers holding any of the realm (or organization) roles.
+func RequireRole(roles ...string) func(http.Handler) http.Handler {
+	return Require(func(p *Principal) bool { return p.HasAnyRole(roles...) })
+}
+
+// RequireClientRole allows callers holding any of the roles on that client (resource_access).
+func RequireClientRole(client string, roles ...string) func(http.Handler) http.Handler {
+	return Require(func(p *Principal) bool {
+		for _, r := range roles {
+			if p.HasClientRole(client, r) {
+				return true
+			}
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
+		return false
+	})
+}
+
+// RequireScope allows callers whose token carries every listed scope.
+func RequireScope(scopes ...string) func(http.Handler) http.Handler {
+	return Require(func(p *Principal) bool {
+		for _, s := range scopes {
+			if !p.HasScope(s) {
+				return false
+			}
+		}
+		return true
 	})
 }
 
@@ -433,6 +561,21 @@ func (v *Validator) Middleware(next http.Handler) http.Handler {
 func FromContext(ctx context.Context) *Principal {
 	p, _ := ctx.Value(ctxKey{}).(*Principal)
 	return p
+}
+
+// retryAfter reports whether a 429/503 is worth one retry, and how long to wait (≤ 2 s).
+func retryAfter(resp *http.Response) (time.Duration, bool) {
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
+		return 0, false
+	}
+	secs, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+	if err != nil || secs < 0 {
+		secs = 1
+	}
+	if secs > 2 {
+		return 0, false // longer than a caller should block; surface the error
+	}
+	return time.Duration(secs) * time.Second, true
 }
 
 // ClientCredentials fetches and caches a client_credentials token for service-to-service calls.
@@ -465,28 +608,39 @@ func (c *ClientCredentials) Token(ctx context.Context) (string, error) {
 	if c.Scope != "" {
 		form.Set("scope", c.Scope)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.TokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrUpstream, err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrUpstream, err)
-	}
-	defer resp.Body.Close()
 	var body struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int64  `json:"expires_in"`
 		Error       string `json:"error"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.TokenURL, strings.NewReader(form.Encode()))
+		if err != nil {
+			return "", fmt.Errorf("%w: %v", ErrUpstream, err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if resp, err = c.HTTPClient.Do(req); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrUpstream, err)
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body)
+		resp.Body.Close()
+		wait, retry := retryAfter(resp)
+		if !retry || attempt > 0 {
+			break
+		}
+		select { // overloaded or rate-limited: one retry after Retry-After (max 2 s)
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return "", fmt.Errorf("%w: %v", ErrUpstream, ctx.Err())
+		}
+	}
 	if resp.StatusCode != http.StatusOK || body.AccessToken == "" {
 		return "", fmt.Errorf("%w: token endpoint %d %s", ErrUpstream, resp.StatusCode, body.Error)
 	}
 	ttl := body.ExpiresIn - 30
-	if ttl < 0 {
-		ttl = 0
+	if ttl < body.ExpiresIn/2 { // short-lived tokens: still cache for half their life
+		ttl = body.ExpiresIn / 2
 	}
 	c.token, c.until = body.AccessToken, time.Now().Add(time.Duration(ttl)*time.Second)
 	return c.token, nil

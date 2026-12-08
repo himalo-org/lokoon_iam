@@ -43,8 +43,8 @@ class Settings(BaseSettings):
     db_echo: bool = False
 
     # Auth / OIDC
-    kc_issuer_url: str = "http://localhost:8005/realms/lokoon"
-    kc_jwks_url: str | None = None
+    auth_issuer_url: str = "http://localhost:8005/realms/lokoon"
+    auth_jwks_url: str | None = None
     auth_audiences: str = "lokoon-user-service"
     auth_leeway_seconds: int = 30
     jwks_cache_ttl_seconds: int = 300
@@ -83,9 +83,9 @@ class Settings(BaseSettings):
 
     @property
     def resolved_jwks_url(self) -> str:
-        if self.kc_jwks_url:
-            return self.kc_jwks_url
-        return f"{self.kc_issuer_url.rstrip('/')}/protocol/openid-connect/certs"
+        if self.auth_jwks_url:
+            return self.auth_jwks_url
+        return f"{self.auth_issuer_url.rstrip('/')}/protocol/openid-connect/certs"
 
     @property
     def resolved_audiences(self) -> tuple[str, ...]:

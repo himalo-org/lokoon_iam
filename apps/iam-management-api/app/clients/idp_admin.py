@@ -1,4 +1,4 @@
-"""Async client for the auth-service Admin REST API (Keycloak-compatible): realm service account,
+"""Async client for the auth-service Admin REST API (OIDC): realm service account,
 plus the master-realm platform-admin client for explicit cross-realm operations."""
 
 from __future__ import annotations
@@ -12,11 +12,11 @@ from typing import Any, Protocol
 
 import httpx
 
-from app.core.exceptions import KeycloakSyncError
+from app.core.exceptions import IdpSyncError
 
 
-class KeycloakAdminProtocol(Protocol):
-    """Protocol implemented by both live KeycloakAdminClient and in-memory test double."""
+class IdpAdminProtocol(Protocol):
+    """Protocol implemented by both live IdpAdminClient and in-memory test double."""
 
     async def search_users(
         self,
@@ -98,8 +98,8 @@ class _CachedToken:
     expires_at: float
 
 
-class KeycloakAdminClient:
-    """Async httpx Keycloak Admin REST API client."""
+class IdpAdminClient:
+    """Async httpx auth-service Admin REST API client."""
 
     def __init__(
         self,
@@ -145,7 +145,7 @@ class KeycloakAdminClient:
                     "client_secret": self.client_secret,
                 }
             else:
-                raise KeycloakSyncError("No Keycloak service-account credentials configured")
+                raise IdpSyncError("No auth-service service-account credentials configured")
 
             try:
                 if self._external_client is not None:
@@ -156,11 +156,11 @@ class KeycloakAdminClient:
                 resp.raise_for_status()
                 body = resp.json()
             except Exception as exc:
-                raise KeycloakSyncError(f"Keycloak admin authentication failed: {exc}") from exc
+                raise IdpSyncError(f"auth-service admin authentication failed: {exc}") from exc
 
             access_token = body.get("access_token")
             if not access_token:
-                raise KeycloakSyncError("Keycloak token response missing access_token")
+                raise IdpSyncError("auth-service token response missing access_token")
             expires_in = int(body.get("expires_in", 60))
             self._token = _CachedToken(
                 access_token=access_token,
@@ -170,7 +170,7 @@ class KeycloakAdminClient:
 
     async def _fetch_token_unlocked_bootstrap(self) -> str:
         if not self.platform_admin_secret:
-            raise KeycloakSyncError(
+            raise IdpSyncError(
                 "Cross-realm operation needs the platform-admin client secret (AUTH_PLATFORM_ADMIN_SECRET); "
                 "in production create isolated realms as an operator task"
             )
@@ -189,7 +189,7 @@ class KeycloakAdminClient:
             resp.raise_for_status()
             body = resp.json()
         except Exception as exc:
-            raise KeycloakSyncError(f"Platform-admin authentication failed: {exc}") from exc
+            raise IdpSyncError(f"Platform-admin authentication failed: {exc}") from exc
 
         return str(body["access_token"])
 
@@ -228,14 +228,14 @@ class KeycloakAdminClient:
                 return resp
             resp.raise_for_status()
             return resp
-        except KeycloakSyncError:
+        except IdpSyncError:
             raise
         except httpx.HTTPStatusError as exc:
-            raise KeycloakSyncError(
-                f"Keycloak Admin API error {exc.response.status_code} on {method} {path}: {exc.response.text}"
+            raise IdpSyncError(
+                f"auth-service Admin API error {exc.response.status_code} on {method} {path}: {exc.response.text}"
             ) from exc
         except Exception as exc:
-            raise KeycloakSyncError(f"Keycloak Admin API request failed on {method} {path}: {exc}") from exc
+            raise IdpSyncError(f"auth-service Admin API request failed on {method} {path}: {exc}") from exc
 
     def _admin_prefix(self, realm: str | None = None) -> str:
         return f"/admin/realms/{realm or self.realm}"
@@ -515,11 +515,11 @@ class KeycloakAdminClient:
             resp.raise_for_status()
             return dict(resp.json())
         except Exception as exc:
-            raise KeycloakSyncError(f"Failed to fetch JWKS metadata: {exc}") from exc
+            raise IdpSyncError(f"Failed to fetch JWKS metadata: {exc}") from exc
 
 
-class InMemoryKeycloakAdminClient:
-    """In-memory Keycloak Admin double for deterministic unit tests without live Keycloak."""
+class InMemoryIdpAdminClient:
+    """In-memory auth-service Admin double for deterministic unit tests without live auth-service."""
 
     def __init__(self) -> None:
         self.realms: dict[str, dict[str, Any]] = {"lokoon": {"realm": "lokoon", "enabled": True}}
@@ -568,7 +568,7 @@ class InMemoryKeycloakAdminClient:
 
     async def get_user(self, user_id: str) -> dict[str, Any]:
         if user_id not in self.users:
-            raise KeycloakSyncError(f"Keycloak user {user_id} not found")
+            raise IdpSyncError(f"auth-service user {user_id} not found")
         return dict(self.users[user_id])
 
     async def create_user(self, payload: dict[str, Any]) -> str:
@@ -578,7 +578,7 @@ class InMemoryKeycloakAdminClient:
 
     async def update_user(self, user_id: str, payload: dict[str, Any]) -> None:
         if user_id not in self.users:
-            raise KeycloakSyncError(f"Keycloak user {user_id} not found")
+            raise IdpSyncError(f"auth-service user {user_id} not found")
         self.users[user_id].update(payload)
 
     async def set_user_enabled(self, user_id: str, enabled: bool) -> None:
@@ -675,10 +675,10 @@ class InMemoryKeycloakAdminClient:
 
     async def get_client(self, client_uuid: str, *, realm: str | None = None) -> dict[str, Any]:
         if client_uuid not in self.clients:
-            raise KeycloakSyncError(f"Keycloak client {client_uuid} not found")
+            raise IdpSyncError(f"auth-service client {client_uuid} not found")
         c = self.clients[client_uuid]
         if realm and c.get("_realm", "lokoon") != realm:
-            raise KeycloakSyncError(f"Keycloak client {client_uuid} not found in realm {realm}")
+            raise IdpSyncError(f"auth-service client {client_uuid} not found in realm {realm}")
         return dict(c)
 
     async def create_client(self, payload: dict[str, Any], *, realm: str | None = None) -> str:
@@ -691,16 +691,16 @@ class InMemoryKeycloakAdminClient:
         self, client_uuid: str, payload: dict[str, Any], *, realm: str | None = None
     ) -> None:
         if client_uuid not in self.clients:
-            raise KeycloakSyncError(f"Keycloak client {client_uuid} not found")
+            raise IdpSyncError(f"auth-service client {client_uuid} not found")
         if realm and self.clients[client_uuid].get("_realm", "lokoon") != realm:
-            raise KeycloakSyncError(f"Keycloak client {client_uuid} not found in realm {realm}")
+            raise IdpSyncError(f"auth-service client {client_uuid} not found in realm {realm}")
         self.clients[client_uuid].update(payload)
 
     async def list_client_roles(
         self, client_uuid: str, *, realm: str | None = None
     ) -> list[dict[str, Any]]:
         if realm and client_uuid in self.clients and self.clients[client_uuid].get("_realm", "lokoon") != realm:
-            raise KeycloakSyncError(f"Keycloak client {client_uuid} not found in realm {realm}")
+            raise IdpSyncError(f"auth-service client {client_uuid} not found in realm {realm}")
         return list(self.client_roles.get(client_uuid, {}).values())
 
     async def create_client_role(
@@ -712,7 +712,7 @@ class InMemoryKeycloakAdminClient:
         realm: str | None = None,
     ) -> dict[str, Any]:
         if realm and client_uuid in self.clients and self.clients[client_uuid].get("_realm", "lokoon") != realm:
-            raise KeycloakSyncError(f"Keycloak client {client_uuid} not found in realm {realm}")
+            raise IdpSyncError(f"auth-service client {client_uuid} not found in realm {realm}")
         roles_map = self.client_roles.setdefault(client_uuid, {})
         role = {"id": str(uuid.uuid4()), "name": name, "description": description or ""}
         roles_map[name] = role
@@ -736,10 +736,10 @@ class InMemoryKeycloakAdminClient:
         self, client_uuid: str, *, realm: str | None = None
     ) -> dict[str, Any]:
         if client_uuid not in self.clients:
-            raise KeycloakSyncError(f"Keycloak client {client_uuid} not found")
+            raise IdpSyncError(f"auth-service client {client_uuid} not found")
         if realm and self.clients[client_uuid].get("_realm", "lokoon") != realm:
-            raise KeycloakSyncError(f"Keycloak client {client_uuid} not found in realm {realm}")
-        new_secret = f"kc_rot_{secrets.token_urlsafe(24)}"
+            raise IdpSyncError(f"auth-service client {client_uuid} not found in realm {realm}")
+        new_secret = f"idp_rot_{secrets.token_urlsafe(24)}"
         return {"type": "secret", "value": new_secret}
 
     async def get_service_account_user(self, client_uuid: str) -> dict[str, Any]:

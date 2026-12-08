@@ -37,6 +37,14 @@ async fn jwks_server(body: Arc<StdMutex<Value>>, down: Arc<StdMutex<bool>>) -> S
             let (mut s, _) = l.accept().await.unwrap();
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf).await;
+            if body.lock().unwrap().get("hang").is_some() {
+                // Simulates an IdP that accepts the connection and then hangs.
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    drop(s);
+                });
+                continue;
+            }
             let (code, b) = if *down.lock().unwrap() {
                 ("500 Internal Server Error", "{}".to_string())
             } else {
@@ -106,7 +114,9 @@ async fn valid_token_builds_principal() {
     assert_eq!(p.subject, "u-1");
     assert_eq!(p.global_user_id, "g-1");
     assert_eq!(p.client_id.as_deref(), Some("lokoon-places-web"));
-    assert!(p.has_role("user") && p.has_role("places.editor") && p.has_role("organization.admin"));
+    assert!(p.has_role("user") && p.has_role("organization.admin"));
+    // A client role must not satisfy a realm-role check (it may belong to another app).
+    assert!(!p.has_role("places.editor"));
     assert!(p.has_client_role("lokoon-places-api", "places.editor"));
     assert!(!p.has_client_role("lokoon-events-api", "places.editor"));
     assert!(p.has_scope("places.read") && !p.has_scope("admin"));
@@ -217,4 +227,134 @@ async fn idp_down_with_empty_cache_is_upstream_error() {
         f.v.validate(&sign(&f.k1, &claims())).await,
         Err(Error::Upstream(_))
     ));
+}
+
+#[tokio::test]
+async fn discovery_reads_jwks_uri_and_pins_issuer() {
+    let body = Arc::new(StdMutex::new(json!({})));
+    let url = jwks_server(body.clone(), Arc::new(StdMutex::new(false))).await;
+    let issuer = url.trim_end_matches("/certs").to_string();
+    *body.lock().unwrap() = json!({"issuer": issuer, "jwks_uri": "https://keys.example/jwks"});
+    let cfg = Config::discover(&format!("{issuer}/"), AUD).await.unwrap();
+    assert_eq!(cfg.jwks_url, "https://keys.example/jwks");
+    *body.lock().unwrap() = json!({"issuer": "https://evil.example", "jwks_uri": "https://x"});
+    assert_eq!(
+        Config::discover(&issuer, AUD).await.unwrap_err(),
+        Error::Issuer
+    );
+}
+
+#[tokio::test]
+async fn custom_check_rejects() {
+    let f = fixture(Duration::from_secs(300)).await;
+    let v = f.v.with_check(|p| {
+        (p.organization_id.as_deref() == Some("org-9"))
+            .then_some(())
+            .ok_or_else(|| "wrong tenant".to_string())
+    });
+    assert!(v.validate(&sign(&f.k1, &claims())).await.is_ok());
+    let mut other = claims();
+    other["org_id"] = json!("org-1");
+    assert_eq!(
+        v.validate(&sign(&f.k1, &other)).await.unwrap_err(),
+        Error::Rejected("wrong tenant".into())
+    );
+}
+
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn axum_extractor() {
+    use crate::axum::{Authenticated, Rejection};
+    use ::axum::extract::FromRequestParts;
+    use ::axum::response::IntoResponse;
+    let f = fixture(Duration::from_secs(300)).await;
+    let token = sign(&f.k1, &claims());
+    let state = Arc::new(f.v);
+    let parts = |auth: &str| {
+        ::axum::http::Request::builder()
+            .header("authorization", auth)
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
+    };
+    let a = Authenticated::from_request_parts(&mut parts(&format!("Bearer {token}")), &state)
+        .await
+        .unwrap();
+    assert_eq!(a.0.subject, "u-1");
+    assert!(a.require_role("user").is_ok());
+    assert!(a.require_role("places.editor").is_err());
+    assert!(a
+        .require_client_role("lokoon-places-api", "places.editor")
+        .is_ok());
+    assert!(a
+        .require_client_role("lokoon-events-api", "places.editor")
+        .is_err());
+    let lower =
+        Authenticated::from_request_parts(&mut parts(&format!("bearer {token}")), &state).await;
+    assert!(lower.is_ok(), "auth scheme is case-insensitive");
+    let denied: Rejection = a.require_scope("admin").unwrap_err();
+    assert_eq!(denied.into_response().status(), 403);
+    let bad = Authenticated::from_request_parts(&mut parts("Bearer junk"), &state)
+        .await
+        .err()
+        .unwrap()
+        .into_response();
+    assert_eq!(bad.status(), 401);
+    assert!(bad.headers().contains_key("www-authenticate"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_keys_served_while_refresh_hangs() {
+    let f = fixture(Duration::from_millis(1)).await;
+    let token = sign(&f.k1, &claims());
+    f.v.validate(&token).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await; // cache now stale
+    *f.body.lock().unwrap() = json!({"hang": true});
+    let v = Arc::new(f.v);
+    let (v2, t2) = (v.clone(), token.clone());
+    tokio::spawn(async move { v2.validate(&t2).await }); // takes the refresh, hangs on the IdP
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let start = std::time::Instant::now();
+    v.validate(&token).await.unwrap();
+    assert!(
+        start.elapsed() < Duration::from_millis(300),
+        "queued behind a hanging refresh: {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn client_credentials_retries_overload_and_caches_short_tokens() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let calls = Arc::new(StdMutex::new(0u32));
+    let seen = calls.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let n = {
+                let mut c = seen.lock().unwrap();
+                *c += 1;
+                *c
+            };
+            let resp = if n == 1 {
+                "HTTP/1.1 503 Service Unavailable\r\nretry-after: 0\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
+            } else {
+                let b = r#"{"access_token":"t1","expires_in":20}"#;
+                format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}", b.len())
+            };
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+    let cc = ClientCredentials::new(&format!("http://{addr}"), "c", "s");
+    assert_eq!(cc.token().await.unwrap(), "t1");
+    assert_eq!(cc.token().await.unwrap(), "t1");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        2,
+        "one retry, then served from cache"
+    );
 }

@@ -44,7 +44,7 @@ class AuthConfig:
         audiences: tuple[str, ...] | list[str],
         **kwargs: Any,
     ) -> AuthConfig:
-        """Build an AuthConfig bound strictly to a specific Keycloak realm (shared 'lokoon' or isolated)."""
+        """Build an AuthConfig bound strictly to a specific auth-service realm (shared 'lokoon' or isolated)."""
         base = base_url.rstrip("/")
         clean_realm = realm.strip("/")
         if not base or not clean_realm:
@@ -52,6 +52,39 @@ class AuthConfig:
         issuer = f"{base}/realms/{clean_realm}"
         jwks_url = f"{issuer}/protocol/openid-connect/certs"
         return cls(issuer=issuer, jwks_url=jwks_url, audiences=audiences, **kwargs)
+
+    @classmethod
+    async def discover(
+        cls,
+        issuer: str,
+        audiences: tuple[str, ...] | list[str],
+        *,
+        http_client: Any = None,
+        **kwargs: Any,
+    ) -> AuthConfig:
+        """Build an AuthConfig from the issuer's OIDC discovery document (uses its ``jwks_uri``).
+
+        The document must name the same issuer (OIDC Discovery 4.3), else InvalidIssuerError.
+        """
+        import httpx
+
+        from lokoon_auth.exceptions import InvalidIssuerError, JWKSFetchError
+
+        issuer = issuer.rstrip("/")
+        url = f"{issuer}/.well-known/openid-configuration"
+        try:
+            if http_client is not None:
+                resp = await http_client.get(url)
+            else:
+                async with httpx.AsyncClient(timeout=5.0) as c:
+                    resp = await c.get(url)
+            resp.raise_for_status()
+            doc = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise JWKSFetchError(f"OIDC discovery failed: {exc}") from exc
+        if str(doc.get("issuer", "")).rstrip("/") != issuer or not doc.get("jwks_uri"):
+            raise InvalidIssuerError("Discovery document does not match the issuer")
+        return cls(issuer=issuer, jwks_url=doc["jwks_uri"], audiences=audiences, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -63,7 +96,7 @@ class AuthenticatedPrincipal:
     audiences: tuple[str, ...]
     token_type: str | None = None
     global_user_id: str | None = None
-    keycloak_id: str | None = None
+    idp_id: str | None = None
     username: str | None = None
     email: str | None = None
     email_verified: bool = False

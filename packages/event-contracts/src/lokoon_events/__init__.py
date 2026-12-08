@@ -40,6 +40,7 @@ from lokoon_events.rabbitmq import (
     RabbitMQConfig,
     RabbitMQConsumer,
     RabbitMQPublisher,
+    follow_revocations,
 )
 
 __all__ = [
@@ -77,5 +78,6 @@ __all__ = [
     "UserUpdatedPayload",
     "UserVerifiedPayload",
     "build_event",
+    "follow_revocations",
     "parse_event",
 ]

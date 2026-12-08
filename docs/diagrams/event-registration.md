@@ -6,15 +6,15 @@
 sequenceDiagram
     actor Attendee
     participant App as "lokoon-events-web / lokoon-mobile"
-    participant KC as "Keycloak 26"
+    participant IDP as "auth-service"
     participant GW as "NGINX API Gateway"
     participant EAPI as "lokoon-events-api\n(Events Adapter + lokoon-auth-sdk)"
     participant US as "user-service (gRPC v1)"
     participant REG as "registration-service"
 
     Attendee->>App: Open event & click Register
-    App->>KC: Ensure valid OIDC access_token (silent refresh if expiring)
-    KC-->>App: Access token (sub=keycloak_sub, roles=[user, events.attendee])
+    App->>IDP: Ensure valid OIDC access_token (silent refresh if expiring)
+    IDP-->>App: Access token (sub=idp_sub, roles=[user, events.attendee])
 
     App->>GW: POST /api/events/{event_id}/register\n(Authorization: Bearer access_token)
     GW->>GW: Strip X-User-*, set X-Correlation-ID

@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 import pytest
 
-KC = os.getenv("AUTH_TEST_URL", "http://localhost:8005")
+IDP = os.getenv("AUTH_TEST_URL", "http://localhost:8005")
 REALM = "lokoon"
 CLIENT_ID = "lokoon-account-portal"
 REDIRECT_URI = "http://localhost:3101/auth/callback"
@@ -36,7 +36,7 @@ def _form_action(page: str, form_id: str) -> str | None:
     for tag in re.findall(r"<form[^>]*>", page):
         if f'id="{form_id}"' in tag:
             action = re.search(r'action="([^"]+)"', tag)
-            return urljoin(KC, html.unescape(action.group(1))) if action else None
+            return urljoin(IDP, html.unescape(action.group(1))) if action else None
     return None
 
 
@@ -59,7 +59,7 @@ class Browser:
 
 
 def _totp(secret: str, step_offset: int = 0) -> str:
-    """RFC 6238 TOTP matching the realm policy (HmacSHA1, 6 digits, 30s). keyed on the raw secret, like Keycloak."""
+    """RFC 6238 TOTP matching the realm policy (HmacSHA1, 6 digits, 30s). keyed on the raw secret, like auth-service."""
     counter = int(time.time()) // 30 + step_offset
     digest = hmac.new(secret.encode(), struct.pack(">Q", counter), hashlib.sha1).digest()
     offset = digest[-1] & 0x0F
@@ -69,7 +69,7 @@ def _totp(secret: str, step_offset: int = 0) -> str:
 
 async def _admin_headers(client: httpx.AsyncClient) -> dict[str, str]:
     resp = await client.post(
-        f"{KC}/realms/master/protocol/openid-connect/token",
+        f"{IDP}/realms/master/protocol/openid-connect/token",
         data={"grant_type": "client_credentials"},
         auth=("lokoon-platform-admin", PLATFORM_SECRET),
     )
@@ -80,16 +80,16 @@ async def _admin_headers(client: httpx.AsyncClient) -> dict[str, str]:
 async def _create_user(client: httpx.AsyncClient, headers: dict[str, str], role: str) -> tuple[str, str]:
     username = f"mfa-test-{role.replace('_', '-')}-{secrets.token_hex(4)}"
     resp = await client.post(
-        f"{KC}/admin/realms/{REALM}/users", headers=headers,
+        f"{IDP}/admin/realms/{REALM}/users", headers=headers,
         json={"username": username, "email": f"{username}@example.test", "emailVerified": True,
               "enabled": True, "firstName": "Mfa", "lastName": "Test", "requiredActions": [],
               "credentials": [{"type": "password", "value": PASSWORD, "temporary": False}]},
     )
     assert resp.status_code == 201, resp.text
     user_id = resp.headers["Location"].rsplit("/", 1)[-1]
-    role_rep = (await client.get(f"{KC}/admin/realms/{REALM}/roles/{role}", headers=headers)).json()
+    role_rep = (await client.get(f"{IDP}/admin/realms/{REALM}/roles/{role}", headers=headers)).json()
     resp = await client.post(
-        f"{KC}/admin/realms/{REALM}/users/{user_id}/role-mappings/realm", headers=headers, json=[role_rep]
+        f"{IDP}/admin/realms/{REALM}/users/{user_id}/role-mappings/realm", headers=headers, json=[role_rep]
     )
     assert resp.status_code == 204, resp.text
     return user_id, username
@@ -101,13 +101,13 @@ async def _password_login(browser: Browser, username: str) -> httpx.Response:
         hashlib.sha256(secrets.token_urlsafe(48).encode()).digest()
     ).rstrip(b"=").decode()
     page = await browser.go(
-        "GET", f"{KC}/realms/{REALM}/protocol/openid-connect/auth",
+        "GET", f"{IDP}/realms/{REALM}/protocol/openid-connect/auth",
         params={"client_id": CLIENT_ID, "redirect_uri": REDIRECT_URI, "response_type": "code",
                 "scope": "openid", "state": secrets.token_hex(8),
                 "code_challenge": challenge, "code_challenge_method": "S256"},
     )
     assert page.status_code == 200, page.text[:300]
-    action = _form_action(page.text, "kc-form-login")
+    action = _form_action(page.text, "auth-form-login")
     assert action, "login form not found"
     return await browser.go("POST", action,
                             data={"username": username, "password": PASSWORD})
@@ -137,7 +137,7 @@ async def test_admin_without_mfa_is_forced_to_enroll(role: str) -> None:
             assert _forced_totp_enrollment(resp), f"{role}: {resp.status_code} {resp.headers.get('location')}"
         finally:
             await browser.aclose()
-            await client.delete(f"{KC}/admin/realms/{REALM}/users/{user_id}", headers=headers)
+            await client.delete(f"{IDP}/admin/realms/{REALM}/users/{user_id}", headers=headers)
 
 
 async def test_admin_with_totp_is_challenged_exactly_once() -> None:
@@ -150,9 +150,9 @@ async def test_admin_with_totp_is_challenged_exactly_once() -> None:
             # First login: forced enrollment.
             resp = await _password_login(browser, username)
             assert _forced_totp_enrollment(resp)
-            setup = await browser.go("GET", urljoin(KC, resp.headers["location"]))
+            setup = await browser.go("GET", urljoin(IDP, resp.headers["location"]))
             secret = TOTP_SECRET.search(setup.text)
-            action = _form_action(setup.text, "kc-totp-settings-form")
+            action = _form_action(setup.text, "auth-totp-settings-form")
             assert secret and action, "TOTP setup page not rendered"
             totp_secret = html.unescape(secret.group(1))
             done = await browser.go("POST", action,
@@ -164,18 +164,18 @@ async def test_admin_with_totp_is_challenged_exactly_once() -> None:
             await browser.aclose()
             browser = Browser()
             resp = await _password_login(browser, username)
-            otp_action = _form_action(resp.text, "kc-otp-login-form")
+            otp_action = _form_action(resp.text, "auth-otp-login-form")
             assert resp.status_code == 200 and otp_action, "no OTP challenge for enrolled admin"
             # Next time-step code: the enrollment code cannot be reused (otpPolicyCodeReusable=false).
             done = await browser.go("POST", otp_action,
                                     data={"otp": _totp(totp_secret, step_offset=1)})
             assert _issued_code(done), (
                 f"expected code after one OTP, got {done.status_code} "
-                f"(second OTP prompt: {_form_action(done.text, 'kc-otp-login-form') is not None})"
+                f"(second OTP prompt: {_form_action(done.text, 'auth-otp-login-form') is not None})"
             )
         finally:
             await browser.aclose()
-            await client.delete(f"{KC}/admin/realms/{REALM}/users/{user_id}", headers=headers)
+            await client.delete(f"{IDP}/admin/realms/{REALM}/users/{user_id}", headers=headers)
 
 
 async def test_plain_user_logs_in_without_mfa() -> None:
@@ -189,4 +189,4 @@ async def test_plain_user_logs_in_without_mfa() -> None:
             assert _issued_code(resp), f"plain user did not get a code: {resp.status_code} {resp.text[:300]}"
         finally:
             await browser.aclose()
-            await client.delete(f"{KC}/admin/realms/{REALM}/users/{user_id}", headers=headers)
+            await client.delete(f"{IDP}/admin/realms/{REALM}/users/{user_id}", headers=headers)

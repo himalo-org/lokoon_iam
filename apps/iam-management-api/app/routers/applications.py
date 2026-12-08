@@ -17,10 +17,10 @@ from lokoon_events import (
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.keycloak_admin import KeycloakAdminProtocol
+from app.clients.idp_admin import IdpAdminProtocol
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.deps import assert_expected_version, get_keycloak_admin
+from app.core.deps import assert_expected_version, get_idp_admin
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.security import (
     enforce_step_up_mfa,
@@ -45,14 +45,14 @@ from app.services.outbox_service import enqueue_outbox_event
 router = APIRouter(prefix="/api/v1/applications", tags=["applications"])
 
 
-_KC_SYNC_FIELDS = {"auth_mode", "keycloak_realm", "status", "allowed_redirect_uris", "allowed_origins", "logout_redirect_uris"}
+_KC_SYNC_FIELDS = {"auth_mode", "idp_realm", "status", "allowed_redirect_uris", "allowed_origins", "logout_redirect_uris"}
 # Apps owned by a product service ("lokoon-<svc>-web|api"); IAM's own apps stay IAM-admin only.
 _SERVICE_APP = re.compile(r"lokoon-([a-z]+)-(?:web|api)")
 _IAM_OWNED_SERVICES = {"admin", "account", "iam", "user"}
-_SERVICE_DELEGATED_FIELDS = {"auth_mode", "keycloak_realm"}
+_SERVICE_DELEGATED_FIELDS = {"auth_mode", "idp_realm"}
 
 
-def _kc_client_payload(app: ApplicationCreate | Application) -> dict[str, object]:
+def _idp_client_payload(app: ApplicationCreate | Application) -> dict[str, object]:
     is_public = app.client_type == "public"
     attributes: dict[str, str] = {"pkce.code.challenge.method": "S256"} if is_public else {}
     if app.logout_redirect_uris:
@@ -74,29 +74,29 @@ def _kc_client_payload(app: ApplicationCreate | Application) -> dict[str, object
     }
 
 
-async def _find_kc_client(kc: KeycloakAdminProtocol, client_id: str, realm: str) -> str | None:
-    found = await kc.list_clients(client_id=client_id, realm=realm)
+async def _find_idp_client(idp: IdpAdminProtocol, client_id: str, realm: str) -> str | None:
+    found = await idp.list_clients(client_id=client_id, realm=realm)
     return str(found[0]["id"]) if found and found[0].get("id") else None
 
 
-async def _sync_keycloak_client(kc: KeycloakAdminProtocol, app: Application, old_realm: str | None) -> None:
-    """Make Keycloak match the registry: one enabled client in the app's realm, disabled elsewhere."""
+async def _sync_idp_client(idp: IdpAdminProtocol, app: Application, old_realm: str | None) -> None:
+    """Make auth-service match the registry: one enabled client in the app's realm, disabled elsewhere."""
     # Disable rather than delete so a mode switch can be undone without losing client config.
     if (
         old_realm
-        and old_realm != app.keycloak_realm
-        and (old_uuid := await _find_kc_client(kc, app.client_id, old_realm))
+        and old_realm != app.idp_realm
+        and (old_uuid := await _find_idp_client(idp, app.client_id, old_realm))
     ):
-        await kc.update_client(old_uuid, {"enabled": False}, realm=old_realm)
-    if app.auth_mode == "external_independent" or not app.keycloak_realm:
+        await idp.update_client(old_uuid, {"enabled": False}, realm=old_realm)
+    if app.auth_mode == "external_independent" or not app.idp_realm:
         return
-    realm = app.keycloak_realm
+    realm = app.idp_realm
     if app.auth_mode == "isolated_realm":
-        await kc.ensure_realm(realm, display_name=f"{app.name} (Isolated Auth)")
-    kc_uuid = await _find_kc_client(kc, app.client_id, realm)
-    if kc_uuid is None:
-        kc_uuid = await kc.create_client(_kc_client_payload(app), realm=realm) or None
-    if kc_uuid:
+        await idp.ensure_realm(realm, display_name=f"{app.name} (Isolated Auth)")
+    idp_uuid = await _find_idp_client(idp, app.client_id, realm)
+    if idp_uuid is None:
+        idp_uuid = await idp.create_client(_idp_client_payload(app), realm=realm) or None
+    if idp_uuid:
         payload = {
             "enabled": app.status == "active",
             "redirectUris": app.allowed_redirect_uris,
@@ -104,8 +104,8 @@ async def _sync_keycloak_client(kc: KeycloakAdminProtocol, app: Application, old
         }
         if app.logout_redirect_uris:
             payload["attributes"] = {"post.logout.redirect.uris": "##".join(app.logout_redirect_uris)}
-        await kc.update_client(kc_uuid, payload, realm=realm)
-    app.keycloak_client_uuid = kc_uuid
+        await idp.update_client(idp_uuid, payload, realm=realm)
+    app.idp_client_uuid = idp_uuid
 
 
 def _authorize_application_update(principal: AuthenticatedPrincipal, app: Application, fields: set[str]) -> None:
@@ -154,7 +154,7 @@ async def create_application(
     body: ApplicationCreate,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:applications:write")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> Application:
     existing = (
         await session.execute(select(Application).where(Application.client_id == body.client_id))
@@ -163,20 +163,20 @@ async def create_application(
         raise ConflictError(f"Application with client_id '{body.client_id}' already exists")
 
     caller_id = get_caller_uuid(principal)
-    kc_client_uuid: str | None = None
-    if body.provision_in_keycloak and body.auth_mode in {"shared_sso", "isolated_realm"}:
-        target_realm = body.keycloak_realm or "lokoon"
+    idp_client_uuid: str | None = None
+    if body.provision_in_idp and body.auth_mode in {"shared_sso", "isolated_realm"}:
+        target_realm = body.idp_realm or "lokoon"
         if body.auth_mode == "isolated_realm":
-            await kc.ensure_realm(
+            await idp.ensure_realm(
                 target_realm,
                 display_name=f"{body.name} (Isolated Auth)",
             )
-        existing_clients = await kc.list_clients(client_id=body.client_id, realm=target_realm)
+        existing_clients = await idp.list_clients(client_id=body.client_id, realm=target_realm)
         if existing_clients and existing_clients[0].get("id"):
-            kc_client_uuid = str(existing_clients[0]["id"])
+            idp_client_uuid = str(existing_clients[0]["id"])
         else:
-            kc_payload = _kc_client_payload(body)
-            kc_client_uuid = await kc.create_client(kc_payload, realm=target_realm) or None
+            idp_payload = _idp_client_payload(body)
+            idp_client_uuid = await idp.create_client(idp_payload, realm=target_realm) or None
 
     app = Application(
         client_id=body.client_id,
@@ -184,7 +184,7 @@ async def create_application(
         description=body.description,
         client_type=body.client_type,
         auth_mode=body.auth_mode,
-        keycloak_realm=body.keycloak_realm,
+        idp_realm=body.idp_realm,
         status="active",
         allowed_redirect_uris=body.allowed_redirect_uris,
         allowed_origins=body.allowed_origins,
@@ -196,7 +196,7 @@ async def create_application(
         session_policy=body.session_policy,
         auth_policy=body.auth_policy,
         credential_expires_at=body.credential_expires_at,
-        keycloak_client_uuid=kc_client_uuid,
+        idp_client_uuid=idp_client_uuid,
         created_by=caller_id,
         updated_by=caller_id,
     )
@@ -231,25 +231,25 @@ async def get_application_oidc_config(
     if app is None:
         raise NotFoundError(f"Application {application_id} not found")
 
-    if app.auth_mode == "external_independent" or not app.keycloak_realm:
+    if app.auth_mode == "external_independent" or not app.idp_realm:
         return ApplicationOidcConfigResponse(
             application_id=app.id,
             client_id=app.client_id,
             client_type=app.client_type,
             auth_mode=app.auth_mode,
             sso_enabled=False,
-            keycloak_realm=None,
+            idp_realm=None,
             issuer_url=None,
             discovery_url=None,
             jwks_url=None,
             authorization_endpoint=None,
             token_endpoint=None,
             audiences=app.audiences,
-            notes="External independent mode: this application manages its own authentication outside Lokoon Keycloak.",
+            notes="External independent mode: this application manages its own authentication outside Lokoon auth-service.",
         )
 
-    base_url = get_settings().kc_public_url.rstrip("/")
-    realm = app.keycloak_realm
+    base_url = get_settings().idp_public_url.rstrip("/")
+    realm = app.idp_realm
     issuer_url = f"{base_url}/realms/{realm}"
     oidc_base = f"{issuer_url}/protocol/openid-connect"
     sso_enabled = app.auth_mode == "shared_sso"
@@ -264,7 +264,7 @@ async def get_application_oidc_config(
         client_type=app.client_type,
         auth_mode=app.auth_mode,
         sso_enabled=sso_enabled,
-        keycloak_realm=realm,
+        idp_realm=realm,
         issuer_url=issuer_url,
         discovery_url=f"{issuer_url}/.well-known/openid-configuration",
         jwks_url=f"{oidc_base}/certs",
@@ -281,32 +281,32 @@ async def update_application(
     body: ApplicationUpdate,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions()),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> Application:
     app = (await session.execute(select(Application).where(Application.id == application_id))).scalar_one_or_none()
     if app is None:
         raise NotFoundError(f"Application {application_id} not found")
     updates = body.model_dump(exclude_unset=True, exclude={"version"})
     _authorize_application_update(principal, app, set(updates))
-    if "auth_mode" in updates or "keycloak_realm" in updates:
+    if "auth_mode" in updates or "idp_realm" in updates:
         enforce_step_up_mfa(principal)  # switching login mode can lock every user out of the app
     assert_expected_version(app, body.version)
 
     caller_id = get_caller_uuid(principal)
-    old_realm = app.keycloak_realm
+    old_realm = app.idp_realm
     next_mode = updates.get("auth_mode", app.auth_mode)
-    next_realm = updates.get("keycloak_realm", app.keycloak_realm)
+    next_realm = updates.get("idp_realm", app.idp_realm)
     if next_mode == "shared_sso":
         next_realm = "lokoon"
     elif next_mode == "external_independent":
         next_realm = None
     elif next_mode == "isolated_realm" and (not next_realm or next_realm in {"lokoon", "master"}):
         raise ValidationError(
-            "isolated_realm applications require a dedicated keycloak_realm other than 'lokoon' or 'master'"
+            "isolated_realm applications require a dedicated idp_realm other than 'lokoon' or 'master'"
         )
-    if "auth_mode" in updates or "keycloak_realm" in updates:
+    if "auth_mode" in updates or "idp_realm" in updates:
         updates["auth_mode"] = next_mode
-        updates["keycloak_realm"] = next_realm
+        updates["idp_realm"] = next_realm
 
     for field_name, value in updates.items():
         setattr(app, field_name, value)
@@ -314,8 +314,8 @@ async def update_application(
         app.deleted_at = datetime.now(UTC)
     app.updated_by = caller_id
     if _KC_SYNC_FIELDS & set(updates):
-        # Before commit: if Keycloak rejects the change, the registry change is rolled back too.
-        await _sync_keycloak_client(kc, app, old_realm)
+        # Before commit: if auth-service rejects the change, the registry change is rolled back too.
+        await _sync_idp_client(idp, app, old_realm)
     await session.flush()
 
     if body.status in {"suspended", "deleted"}:
@@ -360,7 +360,7 @@ async def rotate_application_secret(
     body: SecretRotationRequest = SecretRotationRequest(),
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:applications:rotate_secret")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> SecretRotationResponse:
     enforce_step_up_mfa(principal)
 
@@ -368,20 +368,20 @@ async def rotate_application_secret(
     if app is None:
         raise NotFoundError(f"Application {application_id} not found")
     if app.auth_mode == "external_independent":
-        raise ValidationError("External independent applications manage credentials outside Keycloak/IAM")
+        raise ValidationError("External independent applications manage credentials outside auth-service/IAM")
     if app.client_type != "confidential":
         raise ValidationError("Public clients do not have client secrets to rotate")
 
-    target_realm = app.keycloak_realm or "lokoon"
+    target_realm = app.idp_realm or "lokoon"
     new_secret: str | None = None
-    if app.keycloak_client_uuid:
-        rot = await kc.rotate_client_secret(app.keycloak_client_uuid, realm=target_realm)
+    if app.idp_client_uuid:
+        rot = await idp.rotate_client_secret(app.idp_client_uuid, realm=target_realm)
         new_secret = rot.get("value")
     if not new_secret:
-        clients = await kc.list_clients(client_id=app.client_id, realm=target_realm)
+        clients = await idp.list_clients(client_id=app.client_id, realm=target_realm)
         if clients and clients[0].get("id"):
-            app.keycloak_client_uuid = clients[0]["id"]
-            rot = await kc.rotate_client_secret(app.keycloak_client_uuid, realm=target_realm)
+            app.idp_client_uuid = clients[0]["id"]
+            rot = await idp.rotate_client_secret(app.idp_client_uuid, realm=target_realm)
             new_secret = rot.get("value")
     if not new_secret:
         new_secret = f"lok_sec_{secrets.token_urlsafe(32)}"

@@ -19,7 +19,7 @@ async def test_self_service_organization_invitations_flow(
         sub=admin_uid,
         roles=["iam_admin"],
         amr=["pwd", "totp"],
-        acr="urn:keycloak:acr:mfa",
+        acr="mfa",
     )
 
     # Create organization

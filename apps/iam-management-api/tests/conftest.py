@@ -1,4 +1,4 @@
-"""Pytest fixtures for Lokoon IAM Management API against real PostgreSQL and mock/live Keycloak."""
+"""Pytest fixtures for Lokoon IAM Management API against real PostgreSQL and mock/live auth-service."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import httpx
 import jwt
 import pytest
 import pytest_asyncio
-from app.clients.keycloak_admin import InMemoryKeycloakAdminClient
+from app.clients.idp_admin import InMemoryIdpAdminClient
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.seed_data import LOKOON_APPLICATIONS, stable_uuid
@@ -219,12 +219,12 @@ async def db_session(test_db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]
 
 
 @pytest.fixture()
-def kc_mock() -> InMemoryKeycloakAdminClient:
-    client = InMemoryKeycloakAdminClient()
+def idp_mock() -> InMemoryIdpAdminClient:
+    client = InMemoryIdpAdminClient()
     for app in LOKOON_APPLICATIONS:
-        kc_uuid = str(stable_uuid("kc-client", app["client_id"]))
-        client.clients[kc_uuid] = {
-            "id": kc_uuid,
+        idp_uuid = str(stable_uuid("auth-client", app["client_id"]))
+        client.clients[idp_uuid] = {
+            "id": idp_uuid,
             "clientId": app["client_id"],
             "name": app["name"],
             "enabled": True,
@@ -238,7 +238,7 @@ async def api_client(
     test_db_engine: AsyncEngine,
     db_session: AsyncSession,
     test_jwt_validator: JWTValidator,
-    kc_mock: InMemoryKeycloakAdminClient,
+    idp_mock: InMemoryIdpAdminClient,
 ) -> AsyncIterator[AsyncClient]:
     factory = async_sessionmaker(bind=test_db_engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)
     db_module._engine = test_db_engine
@@ -253,7 +253,7 @@ async def api_client(
     fastapi_app = create_app(
         settings=settings,
         jwt_validator=test_jwt_validator,
-        keycloak_admin=kc_mock,
+        idp_admin=idp_mock,
         enable_background_workers=False,
     )
 

@@ -9,11 +9,11 @@ Centralized Identity, Authentication, Authorization, User Directory, Organizatio
 
 ## Core Capabilities
 
-- **Centralized OIDC/OAuth2 Identity Provider (`services/auth-service`, Rust, Keycloak-compatible API, ADR 0006):** Realm `lokoon` with Authorization Code + PKCE (`S256`), short-lived asymmetric JWT access tokens (RS256/ES256 via JWKS), refresh token rotation, WebAuthn/Passkeys, TOTP MFA (mandatory for admin roles), brute-force lockout, password policies, and configurable social IdP stubs (Google, Microsoft, Apple, GitHub).
+- **Centralized OIDC/OAuth2 Identity Provider (`services/auth-service`, Rust, OIDC API, ADR 0006):** Realm `lokoon` with Authorization Code + PKCE (`S256`), short-lived asymmetric JWT access tokens (RS256/ES256 via JWKS), refresh token rotation, WebAuthn/Passkeys, TOTP MFA (mandatory for admin roles), brute-force lockout, password policies, and configurable social IdP stubs (Google, Microsoft, Apple, GitHub).
 - **Central User Service (`services/user-service`):** Authoritative global user profile (`global_user_id`), preferences, demographics, verification status, account lifecycle (suspend/reactivate/soft-delete/merge), and gRPC + REST APIs.
 - **IAM Management API (`services/iam-management-api`):** Fine-grained platform, product, and organization roles/permissions, organization & membership management, service accounts / OAuth client governance, and delegation/step-up policy enforcement.
 - **Immutable Audit & Security Logging (`services/audit-service`):** Hash-chained, append-only security and administrative audit trail with correlation IDs and compliance export.
-- **Notification Service (`services/notification-service`):** Transactional identity emails/alerts (verification, password reset, security alerts, MFA changes) driven by domain events via RabbitMQ (`iam.events`) and SMTP.
+- **Notification Service (`services/notification-service`):** Transactional identity emails/alerts (verification, password reset, security alerts, MFA changes) driven by domain events via RabbitMQ (`iam.events`) and SMTP. Also stores users' push device tokens (FCM/APNs/Web Push) for other services to send pushes; it does not send pushes itself ([API](services/notification-service/PUSH_DEVICES.md)).
 - **Reusable Auth SDKs & Contracts (`packages/`):**
   - `packages/proto`: Versioned gRPC/Protobuf contracts (`lokoon.iam.user.v1`).
   - `packages/event-contracts`: Versioned Pydantic v2 event schemas & RabbitMQ publisher/consumer helpers with DLQ/retry and idempotency.
@@ -54,7 +54,7 @@ D:\lokoon_iam\
 │   ├── rust-auth-sdk/          # Rust token validation & M2M (`lokoon-auth` crate)
 │   └── typescript-auth-sdk/    # Shared TypeScript OIDC PKCE & RBAC SDK
 ├── services/
-│   ├── auth-service/           # Rust OIDC provider (replaces Keycloak, ADR 0006) + conformance suite
+│   ├── auth-service/           # Rust OIDC provider (ADR 0006) + conformance suite
 │   ├── audit-service/          # Append-only hash-chained security audit service
 │   ├── iam-management-api/     # RBAC/ABAC, orgs, clients, & IdP Admin REST facade
 │   ├── notification-service/   # Event-driven transactional security/email worker

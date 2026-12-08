@@ -52,25 +52,44 @@ docker compose up -d postgres redis rabbitmq auth-service nginx-gateway
 1. Apply Alembic migrations for each service database (`user-service`, `iam-management-api`, `audit-service`, `notification-service`).
 2. Start backend services and workers (`user-service` REST + gRPC, `iam-management-api`, `audit-service`, `notification-service`).
 3. Start `apps/admin-console` and `apps/account-portal` via Next.js or Compose profiles.
-4. Clients, roles, scopes and client URLs (`KC_LOKOON_*`) are upserted by auth-service on every start; nothing to patch by hand.
-5. Migrating from Keycloak: `docker compose run --rm auth-service lokoon-auth-service import-keycloak <keycloak-db-url> lokoon` (idempotent; keeps user ids, passwords, OTP, roles, links). See ADR 0006.
+4. Clients, roles, scopes and client URLs (`AUTH_LOKOON_*`) are upserted by auth-service on every start; nothing to patch by hand.
 
 ---
 
 ## 4. Kubernetes production deployment (`infrastructure/kubernetes/base`)
 
-Render: `kubectl kustomize infrastructure/kubernetes/base` (CI renders it and validates it with kubeconform on every push).
+Render: `kubectl kustomize infrastructure/kubernetes/overlays/<env>` (CI renders it and validates it with kubeconform on every push).
 
 ### What you must provide (blocking)
 1. **Cluster add-ons:** External Secrets Operator with a `ClusterSecretStore` named `vault-backend`, cert-manager, an ingress controller (Traefik by default) and a CNI that enforces NetworkPolicy.
 2. **Secrets:** fill each Vault path listed in `secrets-templates.yaml` with the keys in its `lokoon.io/required-keys` annotation. Generate every value fresh. Startup fails fast on dev placeholders: Postgres init (`REQUIRE_DB_SECRETS`), auth-service and every Python service when `ENVIRONMENT=production`.
-3. **Domains:** copy `base/config.env` into an overlay and set the hosts, SMTP and `GW_CORS_ORIGIN_REGEX` (dots escaped). auth-service refuses to start while any client URL is localhost or `example.com`, `AUTH_PUBLIC_URL` isn't https, or SMTP is unset. Set the ACME email in `cert-manager.yaml`.
+3. **Domains:** copy `overlays/example` to `overlays/<env>` and set the hosts, SMTP and `GW_CORS_ORIGIN_REGEX` (dots escaped) in its `config.env`, and the ACME email in its `patches`. Keep `components: [../../components/hosts]` in the overlay: it copies the hosts into the Ingress and TLS Certificate (without it they keep the base placeholders; CI checks the example overlay for this). auth-service refuses to start while any client URL is localhost or `example.com`, `AUTH_PUBLIC_URL` isn't https, or SMTP is unset.
 4. **Images:** CI pushes `ghcr.io/<owner>/<service>:<git-sha>` on main. Pin them in the overlay:
    `kustomize edit set image ghcr.io/lokoon/iam-management-api=ghcr.io/<owner>/iam-management-api:<sha>` (repeat for all 7, including `auth-service`).
    Set the repo variables `ACCOUNT_PORTAL_PUBLIC_ENV` and `ADMIN_CONSOLE_PUBLIC_ENV` (newline-separated `NEXT_PUBLIC_*=...` lines). The portals inline them at build time.
 5. **Ingress namespace:** if your ingress controller isn't in `kube-system`, edit `allow-ingress-controller-to-edge` in `network-policies.yaml`.
 
 Before the first deploy, run `scripts/check_auth_service_production.sh` (needs the Compose Postgres): it proves the auth-service image refuses every dev placeholder and starts healthy with a full production config under the same hardening as the pod.
+
+### Local cluster smoke test (before the first real rollout)
+Proves the manifests on a real Kubernetes (Pod Security `restricted`, NetworkPolicy, ingress) without Vault or
+cert-manager. Last run 2026-12-08 on k3s v1.31: all pods ready with 0 restarts, OIDC/JWKS/M2M through the ingress,
+Admin API not public, IAM API 401/403 as expected, one revocation queue per pod, Postgres and auth-service
+unreachable from outside the platform namespaces.
+```sh
+docker run -d --name lokoon-k3s --privileged -p 127.0.0.1:16443:6443 -p 127.0.0.1:18443:443 rancher/k3s:v1.31.4-k3s1 server
+docker compose --profile apps build   # then tag each lokoon_iam-<svc> as ghcr.io/lokoon/<svc>:local and
+docker save ghcr.io/lokoon/<svc>:local ... | docker exec -i lokoon-k3s ctr -n k8s.io images import -
+kubectl kustomize infrastructure/kubernetes/overlays/example | uv run --with pyyaml python scripts/k8s_localize.py > local.yaml
+docker cp local.yaml lokoon-k3s:/tmp/ && docker exec lokoon-k3s kubectl apply --server-side -f /tmp/local.yaml
+curl -k --resolve auth.iam.example-corp.net:18443:127.0.0.1 https://auth.iam.example-corp.net:18443/realms/lokoon/.well-known/openid-configuration
+```
+Then the acceptance journey (20 checks: sign-up, email, PKCE, SDK validation, events, refresh reuse ending the
+session on every pod, rate limits). Run it on the real cluster too, with `AUTH_URL`/`API_URL`/`ACCOUNT_URL` set:
+```sh
+pip install packages/proto packages/python-auth-sdk
+python scripts/k8s_acceptance.py http://<smtp-sink or test mailbox API>:8025
+```
 
 ### What the manifests do
 - All pods: non-root, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`, no service-account token. The `lokoon-iam` namespace enforces Pod Security `restricted`.
@@ -79,6 +98,13 @@ Before the first deploy, run `scripts/check_auth_service_production.sh` (needs t
 - The IAM API authenticates as its own service account with realm-scoped admin roles. It has no master-realm credentials, so creating isolated realms is an operator task in production (set `AUTH_PLATFORM_ADMIN_SECRET` only for that task, then unset it).
 - Only `/realms` and `/resources` of auth-service are public. The Admin REST API (`/admin/realms`) is internal; reach it with `kubectl -n lokoon-iam port-forward svc/auth-service 8005`.
 - NetworkPolicy: default-deny in `lokoon-iam` and `lokoon-data`. Traffic is open inside `lokoon-iam`, and every cross-namespace path is listed.
+- Scaling: auth-service pods use `DB_MAX_CONNECTIONS=8`, so the HPA maximum of 6 stays under the DB role's
+  `CONNECTION LIMIT 50`. Before raising `maxReplicas`, raise that limit or put PgBouncer in front. Pool exhaustion
+  answers `503` + `Retry-After` (not `500`).
+- Events: auth-service publishes the user lifecycle (`iam.user.created/verified/suspended/reactivated/deleted`),
+  credential, session and security events to `iam.events`. It declares the exchange itself, so a fresh broker works.
+  user-service and notification-service each also bind a per-pod queue for revocations, so a logout or a disabled
+  user is rejected by every pod within about a second.
 - Backups: the `postgres-backup` CronJob writes nightly `pg_dump -Fc` of every database plus globals to the `postgres-backups` PVC (14-day retention) and verifies each dump with `pg_restore --list`. **Copy that PVC off-cluster** (Velero or snapshots).
 
 ### Restore drill (run quarterly)

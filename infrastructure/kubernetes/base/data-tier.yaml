@@ -16,6 +16,7 @@ spec:
     spec:
       securityContext:
         fsGroup: 70
+      enableServiceLinks: false  # no <SERVICE>_PORT=tcp://... env injection
       containers:
         - name: postgres
           image: postgres:16-alpine
@@ -90,6 +91,7 @@ spec:
       labels:
         app.kubernetes.io/name: redis
     spec:
+      enableServiceLinks: false  # no <SERVICE>_PORT=tcp://... env injection
       containers:
         - name: redis
           image: redis:7-alpine
@@ -146,6 +148,7 @@ spec:
       labels:
         app.kubernetes.io/name: rabbitmq
     spec:
+      enableServiceLinks: false  # no <SERVICE>_PORT=tcp://... env injection
       containers:
         - name: rabbitmq
           image: rabbitmq:4.0-management-alpine

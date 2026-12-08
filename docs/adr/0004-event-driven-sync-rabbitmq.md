@@ -17,4 +17,4 @@ Use **RabbitMQ** (durable topic exchange `iam.events`) paired with a **Transacti
 ## Consequences
 
 - **Positive:** Guarantees at-least-once delivery without dual-write inconsistency; decouples IAM from downstream service availability; feeds immutable audit & transactional emails reliably.
-- **Negative:** Downstream read projections are eventually consistent (milliseconds–seconds), requiring critical security revocations (`iam.session.revoked`, `iam.user.suspended`) to also enforce short JWT lifetimes + Keycloak session termination.
+- **Negative:** Downstream read projections are eventually consistent (milliseconds–seconds), requiring critical security revocations (`iam.session.revoked`, `iam.user.suspended`) to also enforce short JWT lifetimes + auth-service session termination.

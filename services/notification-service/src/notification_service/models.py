@@ -111,6 +111,34 @@ class WebhookEndpoint(Base):
     )
 
 
+class PushDevice(Base):
+    """A phone/browser push token (FCM/APNs/Web Push) registered by its signed-in user.
+
+    Storage only: this service doesn't send pushes. A token belongs to one user at a time
+    (re-registering on another account moves it), so a shared phone never gets the previous
+    user's notifications.
+    """
+
+    __tablename__ = "push_devices"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(4096), nullable=False, unique=True)
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    app_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    device_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    __table_args__ = (
+        CheckConstraint("platform IN ('android', 'ios', 'web')", name="ck_push_devices_platform"),
+    )
+
+
 class UserNotificationPreferencesCache(Base):
     """Asynchronous projection of user email, locale, and notification preferences."""
 

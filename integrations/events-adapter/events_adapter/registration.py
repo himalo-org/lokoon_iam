@@ -73,7 +73,7 @@ class CrossServiceRegistrationBridge:
     ) -> RegistrationRecord:
         # 1. Validate JWT intended for Events API & extract authoritative global_user_id
         principal: EventsPrincipal = await self.auth_bridge.verify_token(bearer_token)
-        uid = principal.global_user_id or principal.keycloak_sub
+        uid = principal.global_user_id or principal.idp_sub
 
         # 2. Retrieve / verify user profile if lookup configured & sync local projection
         proj = self.projections.users.get(uid)

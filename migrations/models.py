@@ -277,8 +277,8 @@ class MigrationExecutionResult(BaseModel):
     organizations_upserted: int = 0
     memberships_upserted: int = 0
     role_assignments_upserted: int = 0
-    keycloak_users_created: int = 0
-    keycloak_users_reused: int = 0
+    idp_users_created: int = 0
+    idp_users_reused: int = 0
     domain_integrity: DomainIntegritySummary = Field(default_factory=DomainIntegritySummary)
     errors: list[str] = Field(default_factory=list)
 
@@ -289,7 +289,7 @@ class ReconciliationReport(BaseModel):
     completed_mappings: int = 0
     conflict_mappings: int = 0
     missing_user_profiles: int = 0
-    missing_keycloak_users: int = 0
+    missing_idp_users: int = 0
     resolved_conflicts: int = 0
     rejected_resolutions: int = 0
     details: list[str] = Field(default_factory=list)
@@ -303,5 +303,5 @@ class RollbackResult(BaseModel):
     memberships_deleted: int = 0
     organizations_deleted: int = 0
     role_assignments_deleted: int = 0
-    keycloak_users_deleted: int = 0
+    idp_users_deleted: int = 0
     legacy_domain_data_untouched: bool = True

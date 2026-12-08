@@ -232,7 +232,7 @@ ROLE_PERMISSIONS_MAP: dict[str, frozenset[str]] = {
 }
 
 MFA_AMR_VALUES: frozenset[str] = frozenset({"mfa", "otp", "totp", "webauthn", "hwk", "swk", "passkey"})
-MFA_ACR_VALUES: frozenset[str] = frozenset({"aal2", "mfa", "urn:keycloak:acr:mfa", "2", "silver", "gold"})
+MFA_ACR_VALUES: frozenset[str] = frozenset({"aal2", "mfa", "mfa", "2", "silver", "gold"})
 
 
 def get_caller_uuid(principal: AuthenticatedPrincipal) -> uuid.UUID:

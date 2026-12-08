@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from lokoon_auth import AuthConfig, JWTValidator, LokoonFastAPIAuth, RevokedTokenBloomFilter
+from lokoon_events import follow_revocations
 from starlette.responses import Response
 
 from notification_service.api import notif_router, ops_router
@@ -54,12 +55,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        feed = None
         if cfg.rabbitmq_enabled:
             try:
                 await consumer.start()
+                rev = app.state.revocation_filter
+                if rev is not None:  # every replica must see every revocation
+                    feed = await follow_revocations(cfg.rabbitmq_url, rev.apply_event)
             except Exception as exc:  # pragma: no cover
                 logger.warning("Failed to start RabbitMQ consumer on startup: %s", exc)
         yield
+        if feed is not None:
+            await feed.close()
         await consumer.close()
         await engine.dispose()
 

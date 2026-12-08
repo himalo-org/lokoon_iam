@@ -27,6 +27,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       automountServiceAccountToken: false
+      # K8s injects <SERVICE>_PORT=tcp://... for every Service; settings like
+      # user_service_port would read it and crash. Pods find services by DNS instead.
+      enableServiceLinks: false
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: kubernetes.io/hostname
@@ -37,6 +40,12 @@ spec:
       containers:
       - name: iam-management-api
         image: ghcr.io/lokoon/iam-management-api
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8001
           name: http
@@ -46,14 +55,14 @@ spec:
         - secretRef:
             name: iam-management-api-secrets
         env: &id003
-        - name: KC_PUBLIC_URL
+        - name: AUTH_PUBLIC_URL
           value: https://$(AUTH_HOST)
-        - name: KC_INTERNAL_URL
+        - name: AUTH_INTERNAL_URL
           value: http://auth-service:8005
-        - name: KC_ISSUER_URL
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
-        - name: KC_JWKS_URL
-          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
+        - name: AUTH_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
+        - name: AUTH_JWKS_URL
+          value: http://auth-service:8005/realms/$(AUTH_REALM)/protocol/openid-connect/certs
         - name: RABBITMQ_ENABLED
           value: 'true'
         - name: CORS_ALLOWED_ORIGINS
@@ -158,6 +167,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       automountServiceAccountToken: false
+      # K8s injects <SERVICE>_PORT=tcp://... for every Service; settings like
+      # user_service_port would read it and crash. Pods find services by DNS instead.
+      enableServiceLinks: false
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: kubernetes.io/hostname
@@ -168,6 +180,12 @@ spec:
       containers:
       - name: user-service
         image: ghcr.io/lokoon/user-service
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8002
           name: http
@@ -193,10 +211,10 @@ spec:
           value: '5672'
         - name: RABBITMQ_VHOST
           value: /lokoon
-        - name: KC_ISSUER_URL
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
-        - name: KC_JWKS_URL
-          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
+        - name: AUTH_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
+        - name: AUTH_JWKS_URL
+          value: http://auth-service:8005/realms/$(AUTH_REALM)/protocol/openid-connect/certs
         - name: OTEL_ENABLED
           value: 'false'
         securityContext: &id004
@@ -300,6 +318,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       automountServiceAccountToken: false
+      # K8s injects <SERVICE>_PORT=tcp://... for every Service; settings like
+      # user_service_port would read it and crash. Pods find services by DNS instead.
+      enableServiceLinks: false
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: kubernetes.io/hostname
@@ -310,6 +331,12 @@ spec:
       containers:
       - name: notification-service
         image: ghcr.io/lokoon/notification-service
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8003
           name: http
@@ -320,9 +347,9 @@ spec:
             name: notification-service-secrets
         env: &id003
         - name: AUTH_ISSUER
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
         - name: AUTH_JWKS_URL
-          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
+          value: http://auth-service:8005/realms/$(AUTH_REALM)/protocol/openid-connect/certs
         - name: SMTP_START_TLS
           value: 'true'
         - name: OTEL_ENABLED
@@ -425,6 +452,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       automountServiceAccountToken: false
+      # K8s injects <SERVICE>_PORT=tcp://... for every Service; settings like
+      # user_service_port would read it and crash. Pods find services by DNS instead.
+      enableServiceLinks: false
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: kubernetes.io/hostname
@@ -435,6 +465,12 @@ spec:
       containers:
       - name: audit-service
         image: ghcr.io/lokoon/audit-service
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8004
           name: http
@@ -445,9 +481,9 @@ spec:
             name: audit-service-secrets
         env: &id003
         - name: AUTH_ISSUER
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
         - name: AUTH_JWKS_URL
-          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
+          value: http://auth-service:8005/realms/$(AUTH_REALM)/protocol/openid-connect/certs
         - name: OTEL_ENABLED
           value: 'false'
         securityContext: &id004
@@ -548,6 +584,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       automountServiceAccountToken: false
+      # K8s injects <SERVICE>_PORT=tcp://... for every Service; settings like
+      # user_service_port would read it and crash. Pods find services by DNS instead.
+      enableServiceLinks: false
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: kubernetes.io/hostname
@@ -558,6 +597,12 @@ spec:
       containers:
       - name: account-portal
         image: ghcr.io/lokoon/account-portal
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 3101
           name: http
@@ -573,8 +618,8 @@ spec:
           value: http://iam-management-api:8001
         - name: AUDIT_SERVICE_URL
           value: http://audit-service:8004
-        - name: KEYCLOAK_ISSUER_URL
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+        - name: AUTH_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -657,6 +702,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       automountServiceAccountToken: false
+      # K8s injects <SERVICE>_PORT=tcp://... for every Service; settings like
+      # user_service_port would read it and crash. Pods find services by DNS instead.
+      enableServiceLinks: false
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: kubernetes.io/hostname
@@ -667,6 +715,12 @@ spec:
       containers:
       - name: admin-console
         image: ghcr.io/lokoon/admin-console
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 3102
           name: http
@@ -676,11 +730,11 @@ spec:
         - secretRef:
             name: admin-console-secrets
         env:
-        - name: KC_ISSUER_URL
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
-        - name: KC_INTERNAL_URL
+        - name: AUTH_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
+        - name: AUTH_INTERNAL_URL
           value: http://auth-service:8005
-        - name: KC_CLIENT_ID
+        - name: AUTH_CLIENT_ID
           value: lokoon-admin-web
         - name: IAM_API_URL
           value: http://iam-management-api:8001
@@ -774,9 +828,18 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       automountServiceAccountToken: false
+      # K8s injects <SERVICE>_PORT=tcp://... for every Service; settings like
+      # user_service_port would read it and crash. Pods find services by DNS instead.
+      enableServiceLinks: false
       containers:
       - name: nginx
         image: nginxinc/nginx-unprivileged:stable-alpine
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8080
           name: http

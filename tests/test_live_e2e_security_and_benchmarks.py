@@ -47,7 +47,7 @@ async def test_live_stack_oidc_gateway_auth_security_and_benchmarks() -> None:
             assert p_resp.headers.get("x-frame-options") == "DENY"
             assert p_resp.headers.get("x-content-type-options") == "nosniff"
 
-        # 2. Live Keycloak OIDC discovery & JWKS
+        # 2. Live auth-service OIDC discovery & JWKS
         oidc_resp = await client.get(
             "http://localhost:8080/api/auth/realms/lokoon/.well-known/openid-configuration"
         )
@@ -74,7 +74,7 @@ async def test_live_stack_oidc_gateway_auth_security_and_benchmarks() -> None:
             )
             assert spoofed.status_code == 401, f"{protected_url} accepted unauthenticated request!"
 
-        # 4. Live M2M client_credentials token issuance from Keycloak
+        # 4. Live M2M client_credentials token issuance from auth-service
         m2m = ClientCredentialsTokenProvider(
             token_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/token",
             client_id="lokoon-iam-management-api",

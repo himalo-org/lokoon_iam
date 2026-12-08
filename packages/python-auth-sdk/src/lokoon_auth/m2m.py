@@ -25,6 +25,17 @@ class TokenResponse:
     scope: str | None = None
 
 
+def _retry_after(resp: httpx.Response) -> float | None:
+    """Seconds to wait before one retry of a 429/503 (at most 2), else None."""
+    if resp.status_code not in (429, 503):
+        return None
+    try:
+        secs = float(resp.headers.get("retry-after", "1"))
+    except ValueError:
+        secs = 1.0
+    return secs if 0 <= secs <= 2 else None
+
+
 class ClientCredentialsTokenProvider:
     """Async M2M token provider using OAuth2 client_credentials with proactive refresh."""
 
@@ -54,7 +65,7 @@ class ClientCredentialsTokenProvider:
         self._expires_at: float = 0.0
 
     def _is_valid(self, now: float) -> bool:
-        return self._access_token is not None and now < (self._expires_at - self.refresh_margin_seconds)
+        return self._access_token is not None and now < self._expires_at
 
     async def get_token(self, *, force_refresh: bool = False) -> str:
         now = time.monotonic()
@@ -84,13 +95,18 @@ class ClientCredentialsTokenProvider:
                 headers["X-Correlation-ID"] = cid
 
             try:
-                if self._async_client is not None:
-                    resp = await self._async_client.post(
-                        self.token_url, data=data, headers=headers, timeout=self.timeout_seconds
-                    )
-                else:
-                    async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                        resp = await client.post(self.token_url, data=data, headers=headers)
+                for attempt in range(2):
+                    if self._async_client is not None:
+                        resp = await self._async_client.post(
+                            self.token_url, data=data, headers=headers, timeout=self.timeout_seconds
+                        )
+                    else:
+                        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                            resp = await client.post(self.token_url, data=data, headers=headers)
+                    wait = _retry_after(resp)
+                    if wait is None or attempt:
+                        break
+                    await asyncio.sleep(wait)  # overloaded/rate-limited: one retry
                 resp.raise_for_status()
                 body = resp.json()
             except Exception as exc:
@@ -102,7 +118,9 @@ class ClientCredentialsTokenProvider:
             expires_in = int(body.get("expires_in", 300))
 
             self._access_token = access_token
-            self._expires_at = time.monotonic() + max(expires_in, 1)
+            # Refresh `refresh_margin_seconds` early, but cache short-lived tokens for half their life.
+            margin = min(self.refresh_margin_seconds, max(expires_in, 1) / 2)
+            self._expires_at = time.monotonic() + max(expires_in, 1) - margin
             return access_token
 
     def invalidate(self) -> None:

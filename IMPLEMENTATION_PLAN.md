@@ -9,7 +9,7 @@ This roadmap breaks delivery of **Lokoon IAM** into eight verifiable phases (`Ph
 | Phase | Scope | Primary Owner(s) | Exit Gate |
 | :--- | :--- | :--- | :--- |
 | **Phase 0** | Architecture, Audit, Requirements, Security Policy, Threat Model, ADRs, Mermaid Diagrams | `@architect` | All baseline docs, ADRs, & Mermaid diagrams complete & reviewed |
-| **Phase 1** | Docker Compose, PostgreSQL isolated DBs, Keycloak 26 realm `lokoon`, Redis, RabbitMQ, Mailpit, NGINX, Monitoring, K3s manifests | `@infra` | Core containers healthy; Keycloak OIDC discovery & JWKS return HTTP 200 JSON; `@verifier` passes |
+| **Phase 1** | Docker Compose, PostgreSQL isolated DBs, auth-service realm `lokoon`, Redis, RabbitMQ, Mailpit, NGINX, Monitoring, K3s manifests | `@infra` | Core containers healthy; auth-service OIDC discovery & JWKS return HTTP 200 JSON; `@verifier` passes |
 | **Phase 2** | Shared Packages: `proto` (`v1`), `event-contracts`, `python-auth-sdk`, `typescript-auth-sdk` | `@sdk-dev` | Generated Python stubs importable; all `pytest` & `vitest` unit/security tests pass via `@verifier` |
 | **Phase 3** | Core Backend Services: `user-service` (REST+gRPC), `iam-management-api`, `audit-service`, `notification-service` | Backend agents (TBD) | Alembic migrations apply cleanly; REST/gRPC integration & outbox/DLQ tests pass |
 | **Phase 4** | Authorization Catalog & Policies: Platform, Events, Places, & Organization RBAC+ABAC enforcement + step-up MFA | Backend + `@infra` | Policy matrix enforced & negative authorization tests pass across all roles |
@@ -27,10 +27,10 @@ This roadmap breaks delivery of **Lokoon IAM** into eight verifiable phases (`Ph
 - `docs/adr/0001..0005` and `docs/diagrams/*` (architecture, authentication, authorization, event-registration, account-migration, event-synchronization).
 - Incorporate complete `D:\lokoon_places` and `D:\lokoon_events` audit findings.
 
-### Phase 1 — Infrastructure & Keycloak 26
+### Phase 1 — Infrastructure & auth-service
 - Non-conflicting host ports documented in `.env.example` (avoiding `3000`, `8443`, `8025` used by `lokoon_places`).
-- PostgreSQL 16 init scripts creating isolated DBs and least-privilege roles (`keycloak`, `lokoon_iam`, `lokoon_user_service`, `lokoon_audit`, `lokoon_notifications`).
-- Keycloak 26 realm `lokoon` JSON import with password policy, brute-force protection, TOTP/WebAuthn policies, mandatory admin MFA, 8 realm roles, 9 clients, client roles (`places.*`, `events.*`), protocol mappers, and disabled social IdP stubs.
+- PostgreSQL 16 init scripts creating isolated DBs and least-privilege roles (`lokoon_auth`, `lokoon_iam`, `lokoon_user_service`, `lokoon_audit`, `lokoon_notifications`).
+- auth-service realm `lokoon` JSON import with password policy, brute-force protection, TOTP/WebAuthn policies, mandatory admin MFA, 8 realm roles, 9 clients, client roles (`places.*`, `events.*`), protocol mappers, and disabled social IdP stubs.
 - RabbitMQ topology (`iam.events` topic exchange + retry + DLQ), Redis 7, Mailpit, NGINX API gateway, Prometheus/Grafana/OTel, and K3s manifests.
 
 ### Phase 2 — Contracts & Auth SDKs
@@ -41,7 +41,7 @@ This roadmap breaks delivery of **Lokoon IAM** into eight verifiable phases (`Ph
 
 ### Phase 3 — Core Microservices
 - `services/user-service`: Global User Directory (PostgreSQL `lokoon_user_service`), REST + gRPC v1 server, outbox publisher.
-- `services/iam-management-api`: Org/role/client/delegation management, Keycloak Admin REST sync, ABAC policy evaluator, outbox publisher.
+- `services/iam-management-api`: Org/role/client/delegation management, auth-service Admin REST sync, ABAC policy evaluator, outbox publisher.
 - `services/audit-service`: Hash-chained append-only audit store (`lokoon_audit`) with SQL immutability triggers, RabbitMQ consumer, query/export API.
 - `services/notification-service`: RabbitMQ consumer, Jinja/HTML email templates, Mailpit/SMTP delivery, idempotent inbox table.
 
@@ -55,11 +55,11 @@ This roadmap breaks delivery of **Lokoon IAM** into eight verifiable phases (`Ph
 
 ### Phase 6 — Sibling Product Integration & Migration
 - `integrations/places-adapter` & `integrations/events-adapter`: JWKS verification bridge, dual-issuer transition mode (optional), `user-service` gRPC lookup, RabbitMQ `iam.events` projection sync.
-- `account_migration_mappings` table mapping Events native `UUID`s and Places `text` UUIDv7 (`usr_...`, `vis_...`) + HMAC-SHA256 `subject_hash` into unified Keycloak `sub` / `global_user_id` with verified-email anti-takeover rules.
-- Argon2id password migration (first-login / Keycloak SPI) and social-only account migration (federated `google_sub`/Apple `sub` + step-up re-auth replacing unusable random password hashes).
+- `account_migration_mappings` table mapping Events native `UUID`s and Places `text` UUIDv7 (`usr_...`, `vis_...`) + HMAC-SHA256 `subject_hash` into unified auth-service `sub` / `global_user_id` with verified-email anti-takeover rules.
+- Argon2id password migration (first-login / auth-service SPI) and social-only account migration (federated `google_sub`/Apple `sub` + step-up re-auth replacing unusable random password hashes).
 - Non-destructive cutover preserving all existing `events`, `registrations`, `payments`, `visitor_saves`, `rewards.players`/`stamps`, and `places` records intact.
 
 ### Phase 7 — Verification & Benchmarks
-- Live end-to-end integration tests across gateway, Keycloak, services, gRPC, and RabbitMQ.
+- Live end-to-end integration tests across gateway, auth-service, services, gRPC, and RabbitMQ.
 - Security regression verification (JWT alg confusion, token replay, header spoofing, CSRF/PKCE downgrade, privilege escalation).
 - Latency & throughput benchmarks documented in `BENCHMARKS.md`.

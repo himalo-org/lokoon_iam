@@ -37,6 +37,7 @@ spec:
             fsGroup: 70
             seccompProfile:
               type: RuntimeDefault
+          enableServiceLinks: false  # no <SERVICE>_PORT=tcp://... env injection
           containers:
             - name: pg-dump
               image: postgres:16-alpine

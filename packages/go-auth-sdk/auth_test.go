@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -92,6 +93,7 @@ type idp struct {
 	mu   sync.Mutex
 	keys []map[string]string
 	down bool
+	slow time.Duration
 	srv  *httptest.Server
 }
 
@@ -101,6 +103,10 @@ func newIdP(t *testing.T, keys ...signer) *idp {
 		i.keys = append(i.keys, k.jwk())
 	}
 	i.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i.mu.Lock()
+		slow := i.slow
+		i.mu.Unlock()
+		time.Sleep(slow)
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		if i.down {
@@ -132,7 +138,8 @@ func TestValidTokenBuildsPrincipal(t *testing.T) {
 		if p.Subject != "u-1" || p.GlobalUserID != "g-1" || p.ClientID != "lokoon-places-web" || p.OrganizationID != "org-9" {
 			t.Fatalf("principal fields: %+v", p)
 		}
-		if !p.HasRole("user") || !p.HasRole("places.editor") || !p.HasRole("organization.admin") || p.HasRole("super_admin") {
+		// A client role must not satisfy a realm-role check (it may belong to another app).
+		if !p.HasRole("user") || p.HasRole("places.editor") || !p.HasRole("organization.admin") || p.HasRole("super_admin") {
 			t.Fatal("roles")
 		}
 		if !p.HasClientRole("lokoon-places-api", "places.editor") || p.HasClientRole("lokoon-events-api", "places.editor") {
@@ -245,7 +252,7 @@ func TestMiddleware(t *testing.T) {
 	for _, tc := range []struct {
 		auth string
 		code int
-	}{{"", 401}, {"Bearer junk", 401}, {"Bearer " + k1.sign(t, claims()), 200}} {
+	}{{"", 401}, {"Bearer junk", 401}, {"Bearer " + k1.sign(t, claims()), 200}, {"bearer " + k1.sign(t, claims()), 200}} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", "/", nil)
 		req.Header.Set("Authorization", tc.auth)
@@ -256,5 +263,160 @@ func TestMiddleware(t *testing.T) {
 		if tc.code == 200 && rec.Body.String() != "u-1" {
 			t.Errorf("principal not in context: %q", rec.Body.String())
 		}
+	}
+}
+
+func TestDiscovery(t *testing.T) {
+	var issuer string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/realms/x/.well-known/openid-configuration" {
+			w.WriteHeader(404)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": "https://keys.example/jwks"})
+	}))
+	defer srv.Close()
+	issuer = srv.URL + "/realms/x"
+	cfg, err := Discover(ctx, issuer+"/", aud)
+	if err != nil || cfg.JWKSURL != "https://keys.example/jwks" || cfg.Issuer != issuer {
+		t.Fatalf("discover: %v %+v", err, cfg)
+	}
+	issuer = "https://evil.example/realms/x" // document claims another issuer
+	if _, err := Discover(ctx, srv.URL+"/realms/x", aud); !errors.Is(err, ErrIssuer) {
+		t.Fatalf("mismatched issuer accepted: %v", err)
+	}
+}
+
+func TestCheckHookGuardsAndOptions(t *testing.T) {
+	k1 := newRSA(t, "k1")
+	i := newIdP(t, k1)
+	cfg := NewConfig(iss, aud)
+	cfg.JWKSURL = i.srv.URL
+	cfg.Check = func(p *Principal) error {
+		if p.OrganizationID != "org-9" {
+			return errors.New("wrong tenant")
+		}
+		return nil
+	}
+	v := NewValidator(cfg)
+	if _, err := v.Validate(ctx, k1.sign(t, claims())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Validate(ctx, k1.sign(t, with("org_id", "org-1"))); !errors.Is(err, ErrRejected) {
+		t.Fatalf("check hook ignored: %v", err)
+	}
+
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	var seen error
+	mw := v.MiddlewareWith(MiddlewareOptions{
+		Extract: func(r *http.Request) string {
+			c, _ := r.Cookie("at")
+			if c == nil {
+				return ""
+			}
+			return c.Value
+		},
+		OnError: func(w http.ResponseWriter, r *http.Request, err error) { seen = err; w.WriteHeader(418) },
+	})
+	tok := k1.sign(t, claims())
+	for _, tc := range []struct {
+		name  string
+		h     http.Handler
+		code  int
+		token string
+	}{
+		{"cookie extractor", mw(ok), 204, tok},
+		{"custom error handler", mw(ok), 418, ""},
+		{"role ok", mw(RequireRole("user")(ok)), 204, tok},
+		{"client role is not a realm role", mw(RequireRole("places.editor")(ok)), 403, tok},
+		{"client role ok", mw(RequireClientRole("lokoon-places-api", "places.editor")(ok)), 204, tok},
+		{"client role of another app", mw(RequireClientRole("lokoon-events-api", "places.editor")(ok)), 403, tok},
+		{"role missing", mw(RequireRole("super_admin")(ok)), 403, tok},
+		{"scope ok", mw(RequireScope("places.read")(ok)), 204, tok},
+		{"scope missing", mw(RequireScope("places.read", "admin")(ok)), 403, tok},
+		{"guard without middleware", RequireRole("user")(ok), 401, tok},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/", nil)
+		if tc.token != "" {
+			req.AddCookie(&http.Cookie{Name: "at", Value: tc.token})
+		}
+		tc.h.ServeHTTP(rec, req)
+		if rec.Code != tc.code {
+			t.Errorf("%s: got %d", tc.name, rec.Code)
+		}
+	}
+	if !errors.Is(seen, ErrMissing) {
+		t.Errorf("OnError got %v", seen)
+	}
+}
+
+func TestStaleKeysServedWhileRefreshHangs(t *testing.T) {
+	k1 := newRSA(t, "k1")
+	i := newIdP(t, k1)
+	v := validator(i, time.Millisecond)
+	tok := k1.sign(t, claims())
+	if _, err := v.Validate(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond) // cache now stale
+	i.mu.Lock()
+	i.slow = time.Second // IdP hangs
+	i.mu.Unlock()
+	go v.Validate(ctx, tok) // takes the refresh and blocks on the IdP
+	time.Sleep(50 * time.Millisecond)
+	start := time.Now()
+	if _, err := v.Validate(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Fatalf("request queued behind a hanging JWKS refresh for %v", d)
+	}
+}
+
+// go test -bench . -benchmem: validation cost per request with a warm JWKS cache.
+func BenchmarkValidate(b *testing.B) {
+	t := &testing.T{}
+	k1, e1 := newRSA(t, "k1"), newEC(t, "e1")
+	i := newIdP(t, k1, e1)
+	defer i.srv.Close()
+	v := validator(i, time.Hour)
+	for _, s := range []signer{k1, e1} {
+		tok := "Bearer " + s.sign(t, claims())
+		if _, err := v.Validate(ctx, tok); err != nil {
+			b.Fatal(err)
+		}
+		b.Run(s.alg, func(b *testing.B) {
+			b.ReportAllocs()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					if _, err := v.Validate(ctx, tok); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestClientCredentialsRetriesOverload(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(503)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"access_token": "t1", "expires_in": 20})
+	}))
+	defer srv.Close()
+	cc := &ClientCredentials{TokenURL: srv.URL, ClientID: "c", ClientSecret: "s", HTTPClient: srv.Client()}
+	tok, err := cc.Token(ctx)
+	if err != nil || tok != "t1" || calls.Load() != 2 {
+		t.Fatalf("token %q err %v calls %d", tok, err, calls.Load())
+	}
+	// expires_in 20 s is cached (for half its life), so no third call.
+	if tok, _ = cc.Token(ctx); calls.Load() != 2 {
+		t.Fatalf("short-lived token not cached: %d calls", calls.Load())
 	}
 }

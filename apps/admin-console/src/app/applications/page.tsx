@@ -13,7 +13,7 @@ interface AppRow {
   name: string;
   client_type?: string;
   auth_mode?: AuthMode;
-  keycloak_realm?: string | null;
+  idp_realm?: string | null;
   enabled?: boolean;
 }
 
@@ -22,7 +22,7 @@ interface OidcConfigInfo {
   client_id: string;
   auth_mode: AuthMode;
   sso_enabled: boolean;
-  keycloak_realm: string | null;
+  idp_realm: string | null;
   issuer_url: string | null;
   jwks_url: string | null;
   discovery_url: string | null;
@@ -42,7 +42,7 @@ export default function ApplicationsPage() {
   const [appName, setAppName] = useState("");
   const [clientType, setClientType] = useState<"public" | "confidential">("confidential");
   const [authMode, setAuthMode] = useState<AuthMode>("shared_sso");
-  const [keycloakRealm, setKeycloakRealm] = useState("");
+  const [idpRealm, setIdpRealm] = useState("");
   const [redirectUri, setRedirectUri] = useState("");
 
   const [saAppId, setSaAppId] = useState("");
@@ -74,8 +74,8 @@ export default function ApplicationsPage() {
           name: appName,
           client_type: clientType,
           auth_mode: authMode,
-          ...(authMode === "isolated_realm" && keycloakRealm.trim()
-            ? { keycloak_realm: keycloakRealm.trim() }
+          ...(authMode === "isolated_realm" && idpRealm.trim()
+            ? { idp_realm: idpRealm.trim() }
             : {}),
           allowed_redirect_uris: redirectUri ? [redirectUri] : [],
         }),
@@ -83,7 +83,7 @@ export default function ApplicationsPage() {
     onSuccess: (res) => {
       setClientId("");
       setAppName("");
-      setKeycloakRealm("");
+      setIdpRealm("");
       setRedirectUri("");
       setError(null);
       if (res.client_secret) {
@@ -206,8 +206,8 @@ export default function ApplicationsPage() {
           {authMode === "isolated_realm" ? (
             <input
               placeholder="Realm slug (auto if blank)"
-              value={keycloakRealm}
-              onChange={(e) => setKeycloakRealm(e.target.value)}
+              value={idpRealm}
+              onChange={(e) => setIdpRealm(e.target.value)}
               className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono"
             />
           ) : (
@@ -301,7 +301,7 @@ export default function ApplicationsPage() {
           <p className="mt-1 text-xs text-indigo-800">{selectedOidcConfig.notes}</p>
           {selectedOidcConfig.issuer_url && (
             <div className="mt-2 space-y-1 font-mono text-xs">
-              <div>Realm: {selectedOidcConfig.keycloak_realm} (SSO: {String(selectedOidcConfig.sso_enabled)})</div>
+              <div>Realm: {selectedOidcConfig.idp_realm} (SSO: {String(selectedOidcConfig.sso_enabled)})</div>
               <div>Issuer: {selectedOidcConfig.issuer_url}</div>
               <div>JWKS: {selectedOidcConfig.jwks_url}</div>
               <div>Discovery: {selectedOidcConfig.discovery_url}</div>
@@ -337,7 +337,7 @@ export default function ApplicationsPage() {
                   </span>
                 </td>
                 <td className="px-4 py-3 font-mono text-xs text-slate-600">
-                  {app.keycloak_realm ?? "none"}
+                  {app.idp_realm ?? "none"}
                 </td>
                 <td className="px-4 py-3 text-right space-x-2">
                   <button

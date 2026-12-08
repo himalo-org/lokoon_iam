@@ -7,7 +7,9 @@ export function hasRole(session: AuthSession | null, role: string, clientId?: st
   if (clientId) {
     return (session.clientRoles[clientId] ?? []).includes(role);
   }
-  return session.allRoles.includes(role);
+  // Without clientId only realm/org roles count: a client role with the same name on some
+  // other app must not pass (same rule as the Go, Rust and Python SDKs).
+  return (session.realmRoles ?? []).includes(role) || (session.organizationRoles ?? []).includes(role);
 }
 
 export function hasAnyRole(session: AuthSession | null, roles: string[], clientId?: string): boolean {

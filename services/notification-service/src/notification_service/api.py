@@ -24,6 +24,8 @@ from notification_service.schemas import (
     NotificationRecordResponse,
     PaginatedInAppNotificationsResponse,
     PaginatedNotificationRecordsResponse,
+    PushDeviceRegisterRequest,
+    PushDeviceResponse,
     SendNotificationRequest,
     WebhookCreateRequest,
     WebhookCreateResponse,
@@ -32,12 +34,15 @@ from notification_service.schemas import (
 )
 from notification_service.service import (
     create_webhook_endpoint,
+    delete_push_devices,
     delete_webhook_endpoint,
     deliver_notification,
     list_in_app_notifications,
     list_notification_records,
+    list_push_devices,
     list_webhook_endpoints,
     mark_in_app_notification_read,
+    register_push_device,
     update_webhook_endpoint,
 )
 from notification_service.ssrf import SSRFValidationError
@@ -89,8 +94,8 @@ def _principal_user_ids(principal: AuthenticatedPrincipal) -> set[str]:
     ids = {principal.subject}
     if principal.global_user_id:
         ids.add(principal.global_user_id)
-    if principal.keycloak_id:
-        ids.add(principal.keycloak_id)
+    if principal.idp_id:
+        ids.add(principal.idp_id)
     return ids
 
 
@@ -170,6 +175,53 @@ async def send_notification(
     if record.status == "sent":
         response.status_code = status.HTTP_201_CREATED
     return NotificationRecordResponse.model_validate(record)
+
+
+@notif_router.put("/devices", response_model=PushDeviceResponse)
+async def put_my_push_device(
+    body: PushDeviceRegisterRequest,
+    principal: AuthenticatedPrincipal = Depends(require_auth()),
+    session: AsyncSession = Depends(get_db_session),
+) -> PushDeviceResponse:
+    """Register or refresh this device's push token. Call on app start, after sign-in and
+    whenever FCM/APNs rotates the token. Idempotent."""
+    owner = principal.global_user_id or principal.subject
+    device = await register_push_device(session, user_id=owner, body=body)
+    return PushDeviceResponse.model_validate(device)
+
+
+@notif_router.get("/devices", response_model=list[PushDeviceResponse])
+async def get_my_push_devices(
+    principal: AuthenticatedPrincipal = Depends(require_auth()),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[PushDeviceResponse]:
+    rows = await list_push_devices(session, user_ids=_principal_user_ids(principal))
+    return [PushDeviceResponse.model_validate(r) for r in rows]
+
+
+@notif_router.delete("/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_my_push_device(
+    device_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(require_auth()),
+    session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    """Unregister on sign-out. Only the owner can delete (404 otherwise, no existence leak)."""
+    if not await delete_push_devices(
+        session, user_ids=_principal_user_ids(principal), device_id=device_id
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@notif_router.get("/users/{user_id}/devices", response_model=list[PushDeviceResponse])
+async def get_user_push_devices(
+    user_id: str,
+    _: AuthenticatedPrincipal = Depends(require_sender),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[PushDeviceResponse]:
+    """For sending services (role or `notifications:send` scope): a user's active tokens."""
+    rows = await list_push_devices(session, user_ids=[user_id], fresh_only=True)
+    return [PushDeviceResponse.model_validate(r) for r in rows]
 
 
 @notif_router.get("/in-app", response_model=PaginatedInAppNotificationsResponse)

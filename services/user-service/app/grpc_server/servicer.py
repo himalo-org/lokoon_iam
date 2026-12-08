@@ -87,7 +87,7 @@ def _to_timestamp(dt: datetime | None) -> Timestamp | None:
 def _to_proto_user(user: UserProfileModel, tier: PiiTier) -> user_service_pb2.User:
     kwargs: dict[str, Any] = {
         "id": str(user.global_user_id),
-        "keycloak_id": str(user.keycloak_user_id) if user.keycloak_user_id else "",
+        "idp_id": str(user.idp_user_id) if user.idp_user_id else "",
         "username": user.username or "",
         "display_name": user.display_name or user.full_name or "",
         "avatar_url": user.avatar_url or "",
@@ -186,14 +186,14 @@ class UserServiceServicer(user_service_pb2_grpc.UserServiceServicer):
         if which is None:
             await context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT,
-                "One of user_id, keycloak_id, email, or username must be provided",
+                "One of user_id, idp_id, email, or username must be provided",
             )
 
         async with self._session_factory() as session:
             user = await get_user_by_identifier(
                 session,
                 user_id=request.user_id if which == "user_id" else None,
-                keycloak_id=request.keycloak_id if which == "keycloak_id" else None,
+                idp_id=request.idp_id if which == "idp_id" else None,
                 email=request.email if which == "email" else None,
                 username=request.username if which == "username" else None,
             )
@@ -202,7 +202,7 @@ class UserServiceServicer(user_service_pb2_grpc.UserServiceServicer):
             await context.abort(grpc.StatusCode.NOT_FOUND, "User not found")
         assert user is not None
 
-        if not can_read_user(principal, user.global_user_id, user.keycloak_user_id):
+        if not can_read_user(principal, user.global_user_id, user.idp_user_id):
             await context.abort(
                 grpc.StatusCode.PERMISSION_DENIED,
                 "Caller is not authorized to read this user",
@@ -252,7 +252,7 @@ class UserServiceServicer(user_service_pb2_grpc.UserServiceServicer):
             await context.abort(grpc.StatusCode.NOT_FOUND, "User not found")
         assert user is not None
 
-        if not can_read_user(principal, user.global_user_id, user.keycloak_user_id):
+        if not can_read_user(principal, user.global_user_id, user.idp_user_id):
             await context.abort(
                 grpc.StatusCode.PERMISSION_DENIED,
                 "Caller is not authorized to read this user profile",
@@ -289,7 +289,7 @@ class UserServiceServicer(user_service_pb2_grpc.UserServiceServicer):
                 await context.abort(grpc.StatusCode.NOT_FOUND, "User not found")
             assert user is not None
 
-            if not can_write_user(principal, user.global_user_id, user.keycloak_user_id):
+            if not can_write_user(principal, user.global_user_id, user.idp_user_id):
                 await context.abort(
                     grpc.StatusCode.PERMISSION_DENIED,
                     "Caller is not authorized to update this user profile",
@@ -375,7 +375,7 @@ class UserServiceServicer(user_service_pb2_grpc.UserServiceServicer):
             await context.abort(grpc.StatusCode.NOT_FOUND, "User not found")
         assert user is not None
 
-        if not can_read_user(principal, user.global_user_id, user.keycloak_user_id):
+        if not can_read_user(principal, user.global_user_id, user.idp_user_id):
             await context.abort(
                 grpc.StatusCode.PERMISSION_DENIED,
                 "Caller is not authorized to check this user status",
@@ -407,7 +407,7 @@ class UserServiceServicer(user_service_pb2_grpc.UserServiceServicer):
             await context.abort(grpc.StatusCode.NOT_FOUND, "User not found")
         assert user is not None
 
-        if not can_read_user(principal, user.global_user_id, user.keycloak_user_id):
+        if not can_read_user(principal, user.global_user_id, user.idp_user_id):
             await context.abort(
                 grpc.StatusCode.PERMISSION_DENIED,
                 "Caller is not authorized to inspect this user verification status",
@@ -452,7 +452,7 @@ class UserServiceServicer(user_service_pb2_grpc.UserServiceServicer):
             user = await get_user_by_identifier(session, user_id=parsed_uid)
             target_uid = user.global_user_id if user is not None else parsed_uid
             if not can_read_user(
-                principal, target_uid, user.keycloak_user_id if user is not None else None
+                principal, target_uid, user.idp_user_id if user is not None else None
             ):
                 await context.abort(
                     grpc.StatusCode.PERMISSION_DENIED,
@@ -518,7 +518,7 @@ class UserServiceServicer(user_service_pb2_grpc.UserServiceServicer):
             user = await get_user_by_identifier(session, user_id=parsed_uid)
             target_uid = user.global_user_id if user is not None else parsed_uid
             if not can_read_user(
-                principal, target_uid, user.keycloak_user_id if user is not None else None
+                principal, target_uid, user.idp_user_id if user is not None else None
             ):
                 await context.abort(
                     grpc.StatusCode.PERMISSION_DENIED,

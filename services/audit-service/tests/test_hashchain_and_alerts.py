@@ -90,7 +90,7 @@ async def test_security_alerts_generated_for_risky_events(audit_app) -> None:
         aggregate_id="alert-001",
         aggregate_version=1,
         correlation_id="cid-alert-1",
-        producer="keycloak-listener",
+        producer="idp-listener",
         payload=SecurityAlertPayload(
             alert_id="alert-001",
             severity="critical",

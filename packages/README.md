@@ -38,6 +38,19 @@ pip install wheels/*.whl            # or: uv add wheels/lokoon_auth_sdk-0.1.0-py
 from lokoon_auth import AuthConfig, JWTValidator, LokoonFastAPIAuth
 ```
 
+Immediate revocation (logout, admin session revoke, suspended/deleted user) without introspection:
+
+```python
+from lokoon_auth import RevokedTokenBloomFilter
+from lokoon_events import follow_revocations
+
+rev = RevokedTokenBloomFilter()                    # checks jti, sid and user:<id> per token
+validator = JWTValidator(cfg, revocation_filter=rev)
+conn = await follow_revocations(amqp_url, rev.apply_event)  # per-replica queue; close on shutdown
+```
+
+Tokens issued before a revocation are rejected (~0.5 s after it, measured); a new sign-in works.
+
 ## Releasing a new version
 
 1. Bump the same version in `typescript-auth-sdk/package.json`, `python-auth-sdk/pyproject.toml`

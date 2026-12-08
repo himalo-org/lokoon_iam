@@ -37,7 +37,7 @@ const TIMED_OUT: (&str, &str) = (
     "Your login attempt timed out",
     "Go back to the application and try again.",
 );
-pub const MFA_ACR: &[&str] = &["2", "mfa", "aal2", "urn:keycloak:acr:mfa", "silver", "gold"];
+pub const MFA_ACR: &[&str] = &["2", "mfa", "aal2", "mfa", "silver", "gold"];
 pub const UPDATE_PASSWORD: &str = "UPDATE_PASSWORD";
 pub const CONFIGURE_TOTP: &str = "CONFIGURE_TOTP";
 pub const VERIFY_EMAIL: &str = "VERIFY_EMAIL";
@@ -156,8 +156,11 @@ pub async fn login_providers(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Borrows the caller's connection: acquiring a second one while the caller holds one deadlocks
+/// the pool under load (every connection held by a task waiting for another).
 async fn login_page(
     st: &AppState,
+    conn: &mut PgConnection,
     realm: &Realm,
     jar: CookieJar,
     f: &Flow,
@@ -166,10 +169,9 @@ async fn login_page(
     username: &str,
     status: StatusCode,
 ) -> R {
-    let mut conn = st.pool.acquire().await?;
     let s = seal_flow(&st.cfg, f);
     let base = format!("/realms/{}", realm.name);
-    let providers: Vec<ProviderLink> = login_providers(&mut conn, &realm.name)
+    let providers: Vec<ProviderLink> = login_providers(conn, &realm.name)
         .await?
         .into_iter()
         .map(|(alias, name)| ProviderLink {
@@ -244,7 +246,10 @@ async fn authorize_impl(
         return fail("unsupported_response_type", None);
     }
     let challenge = q.get("code_challenge").filter(|c| !c.is_empty());
-    if (challenge.is_some() || client.public)
+    // Public clients always need PKCE; confidential ones opt in with the
+    // `pkce.code.challenge.method = S256` client attribute.
+    let pkce_required = client.public || client.attributes["pkce.code.challenge.method"] == "S256";
+    if (challenge.is_some() || pkce_required)
         && (challenge.is_none() || p(q, "code_challenge_method") != "S256")
     {
         return fail(
@@ -306,7 +311,18 @@ async fn authorize_impl(
             StatusCode::OK,
         ));
     }
-    login_page(st, &realm, jar, &flow, "", "", "", StatusCode::OK).await
+    login_page(
+        st,
+        &mut conn,
+        &realm,
+        jar,
+        &flow,
+        "",
+        "",
+        "",
+        StatusCode::OK,
+    )
+    .await
 }
 
 fn code_request(f: &Flow) -> CodeRequest<'_> {
@@ -330,7 +346,7 @@ async fn authorize(
     authorize_impl(&st, &realm, &q, jar, &headers, false).await
 }
 
-/// Keycloak's registrations endpoint: same parameters as /auth, opens the registration form.
+/// the IdP's registrations endpoint: same parameters as /auth, opens the registration form.
 async fn registrations(
     State(st): St,
     Path(realm): Path<String>,
@@ -342,7 +358,14 @@ async fn registrations(
 }
 
 /// Account console (and other first-party pages): sign in, then return to `ret`.
-pub async fn login_for(st: &AppState, realm: &Realm, jar: CookieJar, ret: &str, force: bool) -> R {
+pub async fn login_for(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &Realm,
+    jar: CookieJar,
+    ret: &str,
+    force: bool,
+) -> R {
     let (jar, ck) = auth_cookie(&st.cfg, &realm.name, jar);
     let flow = Flow {
         realm: realm.name.clone(),
@@ -356,7 +379,7 @@ pub async fn login_for(st: &AppState, realm: &Realm, jar: CookieJar, ret: &str, 
     } else {
         ""
     };
-    login_page(st, realm, jar, &flow, "", heading, "", StatusCode::OK).await
+    login_page(st, conn, realm, jar, &flow, "", heading, "", StatusCode::OK).await
 }
 
 // ---------- the state machine ----------
@@ -453,6 +476,18 @@ async fn finish(
     user: &User,
 ) -> R {
     crate::oidc::count(&crate::oidc::LOGIN_SUCCESS);
+    if flow.session {
+        crate::events::record(
+            conn,
+            &flow.realm,
+            crate::events::LOGIN,
+            Some(user.id),
+            flow.client_id.as_deref(),
+            &crate::oidc::client_ip(headers),
+            serde_json::json!({ "amr": flow.amr }),
+        )
+        .await?;
+    }
     let jar = jar.remove(removal(&st.cfg, &flow.realm, AUTH_COOKIE));
     if !flow.session {
         let resp = match &flow.ret {
@@ -513,10 +548,22 @@ async fn login_get(
         Ok(f) => f,
         Err(r) => return Ok(r),
     };
-    let Some(realm) = crate::oidc::load_realm(&st, &realm).await? else {
+    let mut conn = st.pool.acquire().await?;
+    let Some(realm) = store::get_realm(&mut conn, &realm).await? else {
         return Ok(not_found());
     };
-    login_page(&st, &realm, jar, &flow, "", "", "", StatusCode::OK).await
+    login_page(
+        &st,
+        &mut conn,
+        &realm,
+        jar,
+        &flow,
+        "",
+        "",
+        "",
+        StatusCode::OK,
+    )
+    .await
 }
 
 /// Counts a failed factor; the lockout itself is never disclosed.
@@ -562,12 +609,29 @@ async fn login_post(
     let username = p(&f, "username");
     let user = store::find_login_user(&mut conn, &realm_name, username).await?;
     let password = p(&f, "password");
-    let ok = crypto::verify_password(
+    // Don't hold a pooled connection while waiting for (and running) argon2.
+    drop(conn);
+    let ok = crypto::verify_password_async(
         user.as_ref().and_then(|u| u.password_hash.as_deref()),
         password,
-    );
+    )
+    .await;
+    let mut conn = st.pool.acquire().await?;
     let Some(user) = user.filter(|u| ok && !locked(u)) else {
         crate::oidc::count(&crate::oidc::LOGIN_FAILURE);
+        let known = store::find_login_user(&mut conn, &realm_name, username)
+            .await?
+            .map(|u| u.id);
+        crate::events::record(
+            &mut conn,
+            &realm_name,
+            crate::events::LOGIN_FAILED,
+            known,
+            flow.client_id.as_deref(),
+            &crate::oidc::client_ip(&headers),
+            serde_json::json!({ "reason": "invalid_credentials" }),
+        )
+        .await?;
         if let Some(u) = store::find_login_user(&mut conn, &realm_name, username)
             .await?
             .filter(|u| !locked(u))
@@ -576,6 +640,7 @@ async fn login_post(
         }
         return login_page(
             &st,
+            &mut conn,
             &realm,
             jar,
             &flow,
@@ -589,6 +654,7 @@ async fn login_post(
     if !user.enabled {
         return login_page(
             &st,
+            &mut conn,
             &realm,
             jar,
             &flow,
@@ -603,7 +669,7 @@ async fn login_post(
     if crypto::needs_rehash(stored) {
         sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
             .bind(user.id)
-            .bind(crypto::hash_password(password))
+            .bind(crypto::hash_password_async(password).await)
             .execute(&mut *conn)
             .await?;
     }
@@ -714,6 +780,16 @@ async fn otp_post(
         };
     if !ok {
         crate::oidc::count(&crate::oidc::LOGIN_FAILURE);
+        crate::events::record(
+            &mut conn,
+            &realm,
+            crate::events::LOGIN_FAILED,
+            Some(user.id),
+            flow.client_id.as_deref(),
+            &crate::oidc::client_ip(&headers),
+            serde_json::json!({ "reason": "invalid_second_factor" }),
+        )
+        .await?;
         if !locked(&user) {
             record_failure(&mut conn, &st.cfg, user.id).await?;
         }
@@ -837,8 +913,15 @@ pub async fn change_password(
     new: &str,
     confirm_pw: &str,
 ) -> anyhow::Result<Vec<&'static str>> {
-    let mut errors =
-        crypto::policy_errors(new, &user.username, user.email.as_deref().unwrap_or(""));
+    let mut errors = crypto::policy_errors(
+        new,
+        cfg.password_min_length,
+        &user.username,
+        user.email.as_deref().unwrap_or(""),
+    );
+    if errors.is_empty() && cfg.password_breach_check && crypto::breached(new).await {
+        errors.push(crypto::BREACHED);
+    }
     if new != confirm_pw {
         errors.push("Passwords don't match.");
     }
@@ -1067,7 +1150,9 @@ async fn registration_post(
         field("firstName", "first_name"),
         field("lastName", "last_name"),
     );
-    let form = json!({ "email": email, "first_name": first, "last_name": last });
+    let chosen = p(&f, "username").trim();
+    let form =
+        json!({ "email": email, "first_name": first, "last_name": last, "username": chosen });
     let password = p(&f, "password");
     let confirm_pw = if f.contains_key("password-confirm") {
         p(&f, "password-confirm")
@@ -1078,21 +1163,38 @@ async fn registration_post(
     if !email.contains('@') || email.len() > 320 || email.contains(char::is_whitespace) {
         errors.push("Enter a valid email address.");
     }
-    errors.extend(crypto::policy_errors(password, &email, &email));
+    errors.extend(crypto::policy_errors(
+        password,
+        st.cfg.password_min_length,
+        &email,
+        &email,
+    ));
+    if errors.is_empty() && st.cfg.password_breach_check && crypto::breached(password).await {
+        errors.push(crypto::BREACHED);
+    }
     if password != confirm_pw {
         errors.push("Passwords don't match.");
     }
+    let username = match chosen {
+        "" => email.clone(),
+        u => crate::usernames::validate(u).unwrap_or_else(|e| {
+            errors.push(e);
+            String::new()
+        }),
+    };
     if errors.is_empty() {
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO users (id, realm, username, email, first_name, last_name, password_hash, password_changed_at,
                                 attributes)
-             VALUES ($1, $2, $3, $3, $4, $5, $6, now(), $7) ON CONFLICT DO NOTHING RETURNING id",
+             VALUES ($1, $2, $3, $8, $4, $5, $6, now(), $7) ON CONFLICT DO NOTHING RETURNING id",
         )
-        .bind(Uuid::new_v4()).bind(&realm_name).bind(&email).bind(&first).bind(&last)
-        .bind(crypto::hash_password(password))
+        .bind(Uuid::new_v4()).bind(&realm_name).bind(&username).bind(&first).bind(&last)
+        .bind(crypto::hash_password_async(password).await)
         .bind(json!({ "global_user_id": [Uuid::new_v4().to_string()] }))
+        .bind(&email)
         .fetch_optional(&mut *conn).await?;
         if let Some(id) = id {
+            crate::usernames::remember(&realm_name, &username);
             let roles: Vec<(Option<&str>, &str)> = crate::catalog::DEFAULT_USER_ROLES
                 .iter()
                 .map(|r| (None, *r))
@@ -1102,7 +1204,11 @@ async fn registration_post(
             flow.amr = vec!["pwd".into()];
             return advance(&st, &mut conn, jar, &headers, flow).await;
         }
-        errors.push("An account with this email already exists.");
+        errors.push(if username == email {
+            "An account with this email already exists."
+        } else {
+            "That email or username is already in use."
+        });
     }
     Ok(register_page(
         &st.cfg,
@@ -1395,13 +1501,13 @@ async fn action_token_post(
 fn email_form(flow_s: &str, realm: &str, kind: &str, info: &str) -> Response {
     let (heading, text, button, form_id) = if kind == "reset-credentials" {
         ("Forgot your password?", "Enter your email or username and we'll send you instructions to create a new password.",
-         "Send reset link", "kc-reset-password-form")
+         "Send reset link", "auth-reset-password-form")
     } else {
         (
             "Sign in with an email link",
             "Enter your email or username and we'll send you a one-time sign-in link.",
             "Send sign-in link",
-            "kc-magic-link-form",
+            "auth-magic-link-form",
         )
     };
     render(

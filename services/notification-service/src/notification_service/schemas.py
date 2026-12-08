@@ -54,6 +54,28 @@ class PaginatedNotificationRecordsResponse(BaseModel):
     has_next: bool
 
 
+class PushDeviceRegisterRequest(BaseModel):
+    """Register or refresh this device's push token (call at app start and on token refresh)."""
+
+    token: str = Field(min_length=16, max_length=4096, pattern=r"^[A-Za-z0-9_:\-.\[\]]+$")
+    platform: Literal["android", "ios", "web"]
+    app_id: str | None = Field(default=None, max_length=255)
+    device_name: str | None = Field(default=None, max_length=128)
+
+
+class PushDeviceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    user_id: str
+    token: str
+    platform: str
+    app_id: str | None
+    device_name: str | None
+    created_at: datetime
+    last_seen_at: datetime
+
+
 class InAppNotificationResponse(BaseModel):
     """Serialized user in-app notification."""
 

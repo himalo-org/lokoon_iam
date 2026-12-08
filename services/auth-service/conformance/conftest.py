@@ -31,12 +31,15 @@ PASSWORD = "Correct-Horse-9-Battery"
 MAX_FAILURES = int(os.environ.get("LOGIN_MAX_FAILURES", "5"))
 MAILPIT = os.environ.get("MAILPIT_URL", "http://localhost:8026")
 PLATFORM_SECRET = os.environ.get("AUTH_PLATFORM_ADMIN_SECRET", "dev_platform_admin_secret_change_me")
-IAM_SECRET = os.environ.get("KC_CLIENT_IAM_MGMT_API_SECRET", "dev_iam_mgmt_api_secret_change_me")
+IAM_SECRET = os.environ.get("AUTH_CLIENT_IAM_MGMT_API_SECRET", "dev_iam_mgmt_api_secret_change_me")
 
 
 @pytest.fixture
 async def client() -> AsyncIterator[httpx.AsyncClient]:
-    async with httpx.AsyncClient(base_url=BASE, timeout=30) as c:  # fresh cookie jar per test
+    # Fresh cookie jar and a distinct client IP per test (the per-IP rate limiter trusts X-Real-IP
+    # from private peers, which the Docker host is).
+    ip = f"198.18.{secrets.randbelow(256)}.{secrets.randbelow(254) + 1}"
+    async with httpx.AsyncClient(base_url=BASE, timeout=30, headers={"X-Real-IP": ip}) as c:
         yield c
 
 
@@ -70,7 +73,7 @@ def query(location: str) -> dict[str, str]:
 
 
 def totp(secret: str, step_offset: int = 0) -> str:
-    """RFC 6238 keyed on the raw secret string, like Keycloak (HmacSHA1, 6 digits, 30 s)."""
+    """RFC 6238 keyed on the raw secret string, like auth-service (HmacSHA1, 6 digits, 30 s)."""
     counter = int(time.time()) // 30 + step_offset
     digest = hmac.new(secret.encode(), struct.pack(">Q", counter), hashlib.sha1).digest()
     off = digest[-1] & 0x0F
@@ -112,12 +115,12 @@ async def start_auth(c: httpx.AsyncClient, *, client_id: str = PORTAL, redirect:
 
 
 async def register(c: httpx.AsyncClient, email: str, password: str = PASSWORD,
-                   challenge: str | None = None, verify: bool = True) -> httpx.Response:
+                   challenge: str | None = None, verify: bool = True, username: str = "") -> httpx.Response:
     page = await start_auth(c, challenge=challenge or pkce()[1])
     reg = await c.get(link(page.text, "login-actions/registration"))
-    resp = await c.post(form_action(reg.text, "kc-register-form"), data={
+    resp = await c.post(form_action(reg.text, "auth-register-form"), data={
         "email": email, "firstName": "Ada", "lastName": "Lovelace",
-        "password": password, "password-confirm": password})
+        "password": password, "password-confirm": password, "username": username})
     if not verify or resp.status_code != 302 or "execution=VERIFY_EMAIL" not in resp.headers["location"]:
         return resp
     # Verify the address with the mailed link in the same browser: the login then completes.
@@ -128,7 +131,7 @@ async def login(c: httpx.AsyncClient, username: str, password: str, *,
                 challenge: str, **auth_kwargs) -> httpx.Response:
     page = await start_auth(c, challenge=challenge, **auth_kwargs)
     assert page.status_code == 200, page.text
-    return await c.post(form_action(page.text, "kc-form-login"),
+    return await c.post(form_action(page.text, "auth-form-login"),
                         data={"username": username, "password": password})
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -263,3 +264,37 @@ class RabbitMQConsumer:
             await self._channel.close()
         if self._connection is not None and not self._connection.is_closed:
             await self._connection.close()
+
+
+async def follow_revocations(
+    url: str,
+    apply: Callable[[dict[str, Any]], object],
+    *,
+    exchange_name: str = IAM_EVENTS_EXCHANGE,
+    event_types: tuple[str, ...] = ("iam.session.revoked", "iam.user.suspended", "iam.user.deleted"),
+) -> AbstractRobustConnection:
+    """Deliver revocation events to *this* replica (e.g. ``RevokedTokenBloomFilter.apply_event``).
+
+    Service queues are shared, so each event reaches one replica; token revocation must reach
+    all of them. This binds a server-named, exclusive, auto-delete queue per process. Events sent
+    while a replica is down are missed, which is fine: its in-memory filter restarted empty anyway,
+    and access tokens are short-lived. Close the returned connection on shutdown.
+    """
+    connection = await aio_pika.connect_robust(url)
+    channel = await connection.channel()
+    exchange = await channel.declare_exchange(exchange_name, ExchangeType.TOPIC, durable=True)
+    queue = await channel.declare_queue("", exclusive=True, auto_delete=True)
+    for key in event_types:
+        await queue.bind(exchange, routing_key=key)
+
+    async def on_message(message: AbstractIncomingMessage) -> None:
+        async with message.process():
+            try:
+                envelope = json.loads(message.body)
+                if isinstance(envelope, dict):
+                    apply(envelope)
+            except Exception:  # a bad message must not stop revocations
+                logger.exception("Ignoring malformed revocation event")
+
+    await queue.consume(on_message)
+    return connection
