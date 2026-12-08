@@ -97,7 +97,7 @@ async def test_concurrent_cross_service_event_registration_no_overbooking() -> N
         revocation_filter=RevokedTokenBloomFilter(),
     )
     bridge = CrossServiceRegistrationBridge(
-        EventsAuthBridge(EventsAdapterSettings(kc_issuer_url=issuer), validator=validator),
+        EventsAuthBridge(EventsAdapterSettings(idp_issuer_url=issuer), validator=validator),
         profile_lookup=lambda uid: asyncio.sleep(0, result={"global_user_id": uid, "status": "active"}),
     )
     bridge.register_event(event_id="evt-ktm-1", title="Kathmandu Heritage Walk", capacity=10)

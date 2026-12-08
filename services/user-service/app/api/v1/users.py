@@ -306,7 +306,7 @@ async def get_user_profile_endpoint(
         ensure_can_read_user(principal, user_id)
         raise _map_domain_error(exc) from exc
 
-    ensure_can_read_user(principal, user.global_user_id, user.keycloak_user_id)
+    ensure_can_read_user(principal, user.global_user_id, user.idp_user_id)
     tier = resolve_pii_tier(principal, is_self_access=is_self_user(principal, user))
     return serialize_user_profile(user, tier)
 
@@ -325,7 +325,7 @@ async def update_user_profile_endpoint(
         ensure_can_write_user(principal, user_id)
         raise _map_domain_error(exc) from exc
 
-    ensure_can_write_user(principal, user.global_user_id, user.keycloak_user_id)
+    ensure_can_write_user(principal, user.global_user_id, user.idp_user_id)
     try:
         updated = await update_user_profile(session, user.global_user_id, body)
     except (UserNotFoundError, OptimisticLockError, ConflictError, InvalidInputError) as exc:
@@ -347,7 +347,7 @@ async def export_user_data_endpoint(
         ensure_can_read_user(principal, user_id)
         raise _map_domain_error(exc) from exc
 
-    ensure_can_read_user(principal, user.global_user_id, user.keycloak_user_id)
+    ensure_can_read_user(principal, user.global_user_id, user.idp_user_id)
     is_self = is_self_user(principal, user)
     if not is_self and not (
         principal.has_any_role(*ADMIN_READ_ROLES)
@@ -374,7 +374,7 @@ async def delete_user_request_endpoint(
         ensure_can_delete_user(principal, user_id)
         raise _map_domain_error(exc) from exc
 
-    ensure_can_delete_user(principal, user.global_user_id, user.keycloak_user_id)
+    ensure_can_delete_user(principal, user.global_user_id, user.idp_user_id)
     try:
         return await request_user_deletion_and_anonymize(
             session,
@@ -399,7 +399,7 @@ async def get_user_consents_endpoint(
         ensure_can_read_user(principal, user_id)
         raise _map_domain_error(exc) from exc
 
-    ensure_can_read_user(principal, user.global_user_id, user.keycloak_user_id)
+    ensure_can_read_user(principal, user.global_user_id, user.idp_user_id)
     return await list_consents(session, user.global_user_id)
 
 
@@ -422,7 +422,7 @@ async def create_user_consent_endpoint(
         ensure_can_write_user(principal, user_id)
         raise _map_domain_error(exc) from exc
 
-    ensure_can_write_user(principal, user.global_user_id, user.keycloak_user_id)
+    ensure_can_write_user(principal, user.global_user_id, user.idp_user_id)
     client_ip = request.client.host if request.client else None
     user_agent = request.headers.get("user-agent")
     return await record_consent(
@@ -447,7 +447,7 @@ async def get_user_preferences_endpoint(
         ensure_can_read_user(principal, user_id)
         raise _map_domain_error(exc) from exc
 
-    ensure_can_read_user(principal, user.global_user_id, user.keycloak_user_id)
+    ensure_can_read_user(principal, user.global_user_id, user.idp_user_id)
     return UserPreferencesResponse(
         global_user_id=user.global_user_id,
         profile_version=user.profile_version,
@@ -474,7 +474,7 @@ async def update_user_preferences_endpoint(
         ensure_can_write_user(principal, user_id)
         raise _map_domain_error(exc) from exc
 
-    ensure_can_write_user(principal, user.global_user_id, user.keycloak_user_id)
+    ensure_can_write_user(principal, user.global_user_id, user.idp_user_id)
     try:
         return await update_user_preferences(session, user.global_user_id, body)
     except (UserNotFoundError, OptimisticLockError, InvalidInputError) as exc:

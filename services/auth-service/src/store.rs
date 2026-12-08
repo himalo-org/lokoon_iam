@@ -38,7 +38,7 @@ pub struct User {
 }
 
 impl User {
-    /// First value of a Keycloak-style multi-valued attribute (also accepts a plain value).
+    /// First value of a multi-valued attribute (also accepts a plain value).
     pub fn attr(&self, key: &str) -> Option<&Value> {
         match self.attributes.get(key)? {
             Value::Array(a) => a.first(),
@@ -277,17 +277,19 @@ pub async fn set_password(
     .bind(cfg.password_history)
     .fetch_all(&mut *conn)
     .await?;
-    let reused = user
-        .password_hash
-        .iter()
-        .chain(history.iter())
-        .any(|h| crate::crypto::verify_password(Some(h), password));
+    let mut reused = false;
+    for h in user.password_hash.iter().chain(history.iter()) {
+        if crate::crypto::verify_password_async(Some(h), password).await {
+            reused = true;
+            break;
+        }
+    }
     if reused {
         return Ok(Err(
             "You used this password recently. Choose a different one.",
         ));
     }
-    let hash = crate::crypto::hash_password(password);
+    let hash = crate::crypto::hash_password_async(password).await;
     if let Some(old) = &user.password_hash {
         sqlx::query("INSERT INTO password_history (user_id, hash) VALUES ($1, $2)")
             .bind(user.id)
@@ -324,7 +326,7 @@ pub async fn remove_required_action(
     Ok(())
 }
 
-/// Keycloak UserRepresentation.
+/// auth-service UserRepresentation.
 pub fn user_rep(u: &User, has_otp: bool) -> Value {
     json!({
         "id": u.id, "username": u.username, "email": u.email, "emailVerified": u.email_verified,

@@ -61,7 +61,7 @@ secrets/
 postgres-data/
 redis-data/
 rabbitmq-data/
-keycloak-data/
+auth-service-data/
 .local/
 tmp/
 temp/

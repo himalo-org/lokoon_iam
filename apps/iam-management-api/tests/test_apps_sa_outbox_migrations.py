@@ -244,7 +244,7 @@ async def test_migration_verification_gate_and_privacy_delete_outbox(
 
 
 async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
-    api_client: AsyncClient, token_factory, kc_mock
+    api_client: AsyncClient, token_factory, idp_mock
 ) -> None:
     tok = token_factory(roles=["iam_admin"], amr=["webauthn"])
     headers = {"Authorization": f"Bearer {tok}"}
@@ -264,17 +264,17 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
     assert shared_res.status_code == 201
     shared_app = shared_res.json()
     assert shared_app["auth_mode"] == "shared_sso"
-    assert shared_app["keycloak_realm"] == "lokoon"
-    assert shared_app["keycloak_client_uuid"] is not None
+    assert shared_app["idp_realm"] == "lokoon"
+    assert shared_app["idp_client_uuid"] is not None
 
     shared_cfg = (
         await api_client.get(f"/api/v1/applications/{shared_app['id']}/oidc-config", headers=headers)
     ).json()
     assert shared_cfg["sso_enabled"] is True
-    assert shared_cfg["keycloak_realm"] == "lokoon"
+    assert shared_cfg["idp_realm"] == "lokoon"
     assert shared_cfg["issuer_url"].endswith("/realms/lokoon")
 
-    # 2. Isolated realm creates a dedicated Keycloak realm + client with zero SSO sharing
+    # 2. Isolated realm creates a dedicated auth-service realm + client with zero SSO sharing
     iso_res = await api_client.post(
         "/api/v1/applications",
         json={
@@ -282,7 +282,7 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
             "name": "Partner Booking Portal",
             "client_type": "confidential",
             "auth_mode": "isolated_realm",
-            "keycloak_realm": "partner-booking",
+            "idp_realm": "partner-booking",
             "allowed_redirect_uris": ["http://localhost:3200/callback"],
         },
         headers=headers,
@@ -290,15 +290,15 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
     assert iso_res.status_code == 201
     iso_app = iso_res.json()
     assert iso_app["auth_mode"] == "isolated_realm"
-    assert iso_app["keycloak_realm"] == "partner-booking"
-    assert "partner-booking" in kc_mock.realms
-    assert kc_mock.clients[iso_app["keycloak_client_uuid"]]["_realm"] == "partner-booking"
+    assert iso_app["idp_realm"] == "partner-booking"
+    assert "partner-booking" in idp_mock.realms
+    assert idp_mock.clients[iso_app["idp_client_uuid"]]["_realm"] == "partner-booking"
 
     iso_cfg = (
         await api_client.get(f"/api/v1/applications/{iso_app['id']}/oidc-config", headers=headers)
     ).json()
     assert iso_cfg["sso_enabled"] is False
-    assert iso_cfg["keycloak_realm"] == "partner-booking"
+    assert iso_cfg["idp_realm"] == "partner-booking"
     assert iso_cfg["issuer_url"].endswith("/realms/partner-booking")
     assert iso_cfg["jwks_url"].endswith("/realms/partner-booking/protocol/openid-connect/certs")
 
@@ -311,7 +311,7 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
     assert rot_iso.status_code == 200
     assert rot_iso.json()["rotation_number"] == 1
 
-    # 3. External independent app uses no Keycloak realm & blocks secret rotation
+    # 3. External independent app uses no auth-service realm & blocks secret rotation
     ext_res = await api_client.post(
         "/api/v1/applications",
         json={
@@ -325,7 +325,7 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
     assert ext_res.status_code == 201
     ext_app = ext_res.json()
     assert ext_app["auth_mode"] == "external_independent"
-    assert ext_app["keycloak_realm"] is None
+    assert ext_app["idp_realm"] is None
 
     ext_cfg = (
         await api_client.get(f"/api/v1/applications/{ext_app['id']}/oidc-config", headers=headers)
@@ -348,18 +348,18 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
             "name": "Sneaky App",
             "client_type": "public",
             "auth_mode": "isolated_realm",
-            "keycloak_realm": "lokoon",
+            "idp_realm": "lokoon",
         },
         headers=headers,
     )
     assert bad_iso.status_code == 422
 
 
-async def test_application_changes_are_synced_to_keycloak(api_client: AsyncClient, token_factory, kc_mock) -> None:
+async def test_application_changes_are_synced_to_idp(api_client: AsyncClient, token_factory, idp_mock) -> None:
     headers = {"Authorization": f"Bearer {token_factory(roles=['iam_admin'], amr=['webauthn'])}"}
     apps = (await api_client.get("/api/v1/applications", headers=headers)).json()
     web = next(a for a in apps if a["client_id"] == "lokoon-places-web")
-    kc_client = next(c for c in kc_mock.clients.values() if c["clientId"] == "lokoon-places-web")
+    idp_client = next(c for c in idp_mock.clients.values() if c["clientId"] == "lokoon-places-web")
 
     async def patch(body: dict) -> dict:
         cur = (await api_client.get(f"/api/v1/applications/{web['id']}", headers=headers)).json()
@@ -370,15 +370,15 @@ async def test_application_changes_are_synced_to_keycloak(api_client: AsyncClien
         return resp.json()
 
     await patch({"status": "suspended"})
-    assert kc_client["enabled"] is False  # suspended app can no longer log users in
+    assert idp_client["enabled"] is False  # suspended app can no longer log users in
     await patch({"status": "active", "allowed_redirect_uris": ["https://places.example.org/cb"]})
-    assert kc_client["enabled"] is True
-    assert kc_client["redirectUris"] == ["https://places.example.org/cb"]
+    assert idp_client["enabled"] is True
+    assert idp_client["redirectUris"] == ["https://places.example.org/cb"]
 
     await patch({"auth_mode": "external_independent"})
-    assert kc_client["enabled"] is False  # central login switched off
-    assert (await patch({"auth_mode": "shared_sso"}))["keycloak_realm"] == "lokoon"
-    assert kc_client["enabled"] is True
+    assert idp_client["enabled"] is False  # central login switched off
+    assert (await patch({"auth_mode": "shared_sso"}))["idp_realm"] == "lokoon"
+    assert idp_client["enabled"] is True
 
 
 async def test_service_admin_can_switch_only_its_own_sso(api_client: AsyncClient, token_factory) -> None:

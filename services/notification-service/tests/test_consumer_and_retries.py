@@ -83,7 +83,7 @@ async def test_consumer_handles_events_idempotently_and_dispatches_webhooks(
         aggregate_id="alert-n-1",
         aggregate_version=1,
         correlation_id="cid-n-3",
-        producer="keycloak-listener",
+        producer="idp-listener",
         payload=SecurityAlertPayload(
             alert_id="alert-n-1",
             severity="high",

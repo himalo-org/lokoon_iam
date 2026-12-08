@@ -22,7 +22,7 @@ def upgrade() -> None:
     op.create_table(
         "user_profiles",
         sa.Column("global_user_id", sa.Uuid(), nullable=False),
-        sa.Column("keycloak_user_id", sa.Uuid(), nullable=True),
+        sa.Column("idp_user_id", sa.Uuid(), nullable=True),
         sa.Column("username", sa.String(length=150), nullable=True),
         sa.Column("full_name", sa.String(length=255), nullable=True),
         sa.Column("first_name", sa.String(length=120), nullable=True),
@@ -114,12 +114,12 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("global_user_id"),
         sa.UniqueConstraint("email"),
-        sa.UniqueConstraint("keycloak_user_id"),
+        sa.UniqueConstraint("idp_user_id"),
         sa.UniqueConstraint("username"),
     )
     op.create_index("ix_user_profiles_email", "user_profiles", ["email"], unique=True)
     op.create_index(
-        "ix_user_profiles_keycloak_user_id", "user_profiles", ["keycloak_user_id"], unique=True
+        "ix_user_profiles_idp_user_id", "user_profiles", ["idp_user_id"], unique=True
     )
     op.create_index("ix_user_profiles_primary_org", "user_profiles", ["primary_organization_id"])
     op.create_index("ix_user_profiles_status", "user_profiles", ["status"])
@@ -359,6 +359,6 @@ def downgrade() -> None:
     op.drop_index("ix_user_profiles_tags_gin", table_name="user_profiles")
     op.drop_index("ix_user_profiles_status", table_name="user_profiles")
     op.drop_index("ix_user_profiles_primary_org", table_name="user_profiles")
-    op.drop_index("ix_user_profiles_keycloak_user_id", table_name="user_profiles")
+    op.drop_index("ix_user_profiles_idp_user_id", table_name="user_profiles")
     op.drop_index("ix_user_profiles_email", table_name="user_profiles")
     op.drop_table("user_profiles")

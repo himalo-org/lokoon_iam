@@ -8,7 +8,7 @@ import {
   base64UrlEncode,
   checkRouteAccess,
   createAuthenticatedFetch,
-  createKeycloakRealmConfig,
+  createIdpRealmConfig,
   createRouteGuard,
   generateCodeChallenge,
   generateCodeVerifier,
@@ -400,7 +400,7 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
   });
 
   it("builds realm-isolated OidcConfig with distinct issuer and JWKS endpoints", () => {
-    const cfg = createKeycloakRealmConfig({
+    const cfg = createIdpRealmConfig({
       baseUrl: "http://localhost:8005/",
       realm: "partner-booking",
       clientId: "partner-booking-web",

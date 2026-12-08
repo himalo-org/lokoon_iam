@@ -8,7 +8,7 @@ flowchart TB
         WEB["Web Apps & Portals\n(Places, Events, Account, Admin)"]
         MOB["Mobile App\n(Flutter PKCE)"]
         NGX["NGINX API Gateway\n(Rate Limit, CORS, Strip X-User-*)"]
-        KC["auth-service (Rust)\n(Realm: lokoon, OIDC, JWKS, MFA)"]
+        IDP["auth-service (Rust)\n(Realm: lokoon, OIDC, JWKS, MFA)"]
     end
 
     subgraph IAM["Lokoon IAM Core Services"]
@@ -24,7 +24,7 @@ flowchart TB
     end
 
     subgraph Storage["Isolated Databases & Brokers"]
-        DB_KC[("PostgreSQL: lokoon_auth")]
+        DB_IDP[("PostgreSQL: lokoon_auth")]
         DB_US[("PostgreSQL: lokoon_user_service")]
         DB_IAM[("PostgreSQL: lokoon_iam")]
         DB_AUD[("PostgreSQL: lokoon_audit")]
@@ -36,16 +36,16 @@ flowchart TB
 
     WEB --> NGX
     MOB --> NGX
-    WEB -->|"Auth Code + PKCE"| KC
-    MOB -->|"Auth Code + PKCE"| KC
+    WEB -->|"Auth Code + PKCE"| IDP
+    MOB -->|"Auth Code + PKCE"| IDP
 
-    NGX -->|"/api/auth/*"| KC
+    NGX -->|"/api/auth/*"| IDP
     NGX -->|"/api/users/*"| US
     NGX -->|"/api/iam/*, /api/admin/*"| IAMAPI
     NGX -->|"/api/places/*"| PLACES
     NGX -->|"/api/events/*"| EVENTS
 
-    KC --- DB_KC
+    IDP --- DB_IDP
     US --- DB_US
     IAMAPI --- DB_IAM
     AUD --- DB_AUD
@@ -53,7 +53,7 @@ flowchart TB
     IAMAPI --- REDIS
     NGX --- REDIS
 
-    IAMAPI -->|"Admin REST (Keycloak-compatible)"| KC
+    IAMAPI -->|"Admin REST (OIDC)"| IDP
     US -->|"Outbox"| RMQ
     IAMAPI -->|"Outbox"| RMQ
     RMQ --> AUD
@@ -64,22 +64,22 @@ flowchart TB
 
     PLACES -->|"gRPC + M2M JWT"| US
     EVENTS -->|"gRPC + M2M JWT"| US
-    PLACES -->|"JWKS"| KC
-    EVENTS -->|"JWKS"| KC
+    PLACES -->|"JWKS"| IDP
+    EVENTS -->|"JWKS"| IDP
 ```
 
 ## 2. Core Data Domain Boundaries
 
 ```mermaid
 erDiagram
-    KEYCLOAK_IDENTITY ||--|| GLOBAL_USER : "keycloak_sub"
+    IDP_IDENTITY ||--|| GLOBAL_USER : "idp_sub"
     GLOBAL_USER ||--o{ ACCOUNT_MIGRATION_MAPPING : "maps legacy IDs"
     GLOBAL_USER ||--o{ ORG_MEMBERSHIP : "belongs to"
     ORGANIZATION ||--o{ ORG_MEMBERSHIP : "has members"
     ORG_MEMBERSHIP ||--o{ ORG_ROLE_ASSIGNMENT : "scoped roles"
     GLOBAL_USER ||--o{ AUDIT_EVENT : "actor or target"
 
-    KEYCLOAK_IDENTITY {
+    IDP_IDENTITY {
         uuid sub PK
         string username
         boolean mfa_enabled
@@ -87,7 +87,7 @@ erDiagram
     }
     GLOBAL_USER {
         uuid global_user_id PK
-        uuid keycloak_sub UK
+        uuid idp_sub UK
         string email
         boolean email_verified
         string status

@@ -21,7 +21,7 @@ from lokoon_auth import (
 from lokoon_events import RabbitMQConfig, RabbitMQPublisher
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.clients.keycloak_admin import KeycloakAdminClient, KeycloakAdminProtocol
+from app.clients.idp_admin import IdpAdminClient, IdpAdminProtocol
 from app.core.config import Settings, get_settings
 from app.core.database import dispose_engine, get_session_factory
 from app.core.exceptions import IAMError
@@ -50,8 +50,8 @@ def build_default_jwt_validator(
 ) -> JWTValidator:
     return JWTValidator(
         AuthConfig(
-            issuer=settings.kc_issuer_url,
-            jwks_url=settings.kc_jwks_url,
+            issuer=settings.idp_issuer_url,
+            jwks_url=settings.idp_jwks_url,
             audiences=(settings.auth_audience,),
             leeway_seconds=settings.auth_leeway_seconds,
         ),
@@ -59,14 +59,14 @@ def build_default_jwt_validator(
     )
 
 
-def build_default_keycloak_admin(settings: Settings) -> KeycloakAdminClient:
-    return KeycloakAdminClient(
-        base_url=settings.kc_internal_url,
-        realm=settings.kc_realm,
-        client_id=settings.kc_client_id,
-        client_secret=settings.kc_client_secret,
+def build_default_idp_admin(settings: Settings) -> IdpAdminClient:
+    return IdpAdminClient(
+        base_url=settings.idp_internal_url,
+        realm=settings.idp_realm,
+        client_id=settings.idp_client_id,
+        client_secret=settings.idp_client_secret,
         platform_admin_secret=settings.platform_admin_secret,
-        timeout_seconds=settings.kc_request_timeout_seconds,
+        timeout_seconds=settings.idp_request_timeout_seconds,
     )
 
 
@@ -74,7 +74,7 @@ def create_app(
     *,
     settings: Settings | None = None,
     jwt_validator: JWTValidator | None = None,
-    keycloak_admin: KeycloakAdminProtocol | None = None,
+    idp_admin: IdpAdminProtocol | None = None,
     enable_background_workers: bool = True,
 ) -> FastAPI:
     cfg = settings or get_settings()
@@ -130,14 +130,14 @@ def create_app(
     app = FastAPI(
         title="Lokoon IAM Management API",
         version="0.1.0",
-        description="Enterprise IAM governance, RBAC/ABAC/ReBAC, Organizations, Applications, Service Accounts, and Keycloak Admin control plane.",
+        description="Enterprise IAM governance, RBAC/ABAC/ReBAC, Organizations, Applications, Service Accounts, and auth-service Admin control plane.",
         lifespan=lifespan,
     )
 
     app.state.settings = cfg
     app.state.jwt_validator = jwt_validator or build_default_jwt_validator(cfg)
     app.state.revocation_filter = app.state.jwt_validator.revocation_filter
-    app.state.keycloak_admin = keycloak_admin or build_default_keycloak_admin(cfg)
+    app.state.idp_admin = idp_admin or build_default_idp_admin(cfg)
 
     app.add_middleware(
         CORSMiddleware,

@@ -59,7 +59,7 @@ MEMBERSHIP_STATUS_SUSPENDED: MembershipStatus
 MEMBERSHIP_STATUS_REMOVED: MembershipStatus
 
 class User(_message.Message):
-    __slots__ = ("id", "keycloak_id", "username", "email", "email_verified", "phone_number", "phone_verified", "display_name", "first_name", "last_name", "avatar_url", "locale", "timezone", "status", "mfa_enabled", "roles", "primary_organization_id", "created_at", "updated_at", "last_login_at", "metadata")
+    __slots__ = ("id", "idp_id", "username", "email", "email_verified", "phone_number", "phone_verified", "display_name", "first_name", "last_name", "avatar_url", "locale", "timezone", "status", "mfa_enabled", "roles", "primary_organization_id", "created_at", "updated_at", "last_login_at", "metadata")
     class MetadataEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -68,7 +68,7 @@ class User(_message.Message):
         value: str
         def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     ID_FIELD_NUMBER: _ClassVar[int]
-    KEYCLOAK_ID_FIELD_NUMBER: _ClassVar[int]
+    IDP_ID_FIELD_NUMBER: _ClassVar[int]
     USERNAME_FIELD_NUMBER: _ClassVar[int]
     EMAIL_FIELD_NUMBER: _ClassVar[int]
     EMAIL_VERIFIED_FIELD_NUMBER: _ClassVar[int]
@@ -89,7 +89,7 @@ class User(_message.Message):
     LAST_LOGIN_AT_FIELD_NUMBER: _ClassVar[int]
     METADATA_FIELD_NUMBER: _ClassVar[int]
     id: str
-    keycloak_id: str
+    idp_id: str
     username: str
     email: str
     email_verified: bool
@@ -109,7 +109,7 @@ class User(_message.Message):
     updated_at: _timestamp_pb2.Timestamp
     last_login_at: _timestamp_pb2.Timestamp
     metadata: _containers.ScalarMap[str, str]
-    def __init__(self, id: _Optional[str] = ..., keycloak_id: _Optional[str] = ..., username: _Optional[str] = ..., email: _Optional[str] = ..., email_verified: _Optional[bool] = ..., phone_number: _Optional[str] = ..., phone_verified: _Optional[bool] = ..., display_name: _Optional[str] = ..., first_name: _Optional[str] = ..., last_name: _Optional[str] = ..., avatar_url: _Optional[str] = ..., locale: _Optional[str] = ..., timezone: _Optional[str] = ..., status: _Optional[_Union[UserStatus, str]] = ..., mfa_enabled: _Optional[bool] = ..., roles: _Optional[_Iterable[str]] = ..., primary_organization_id: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., last_login_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., metadata: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    def __init__(self, id: _Optional[str] = ..., idp_id: _Optional[str] = ..., username: _Optional[str] = ..., email: _Optional[str] = ..., email_verified: _Optional[bool] = ..., phone_number: _Optional[str] = ..., phone_verified: _Optional[bool] = ..., display_name: _Optional[str] = ..., first_name: _Optional[str] = ..., last_name: _Optional[str] = ..., avatar_url: _Optional[str] = ..., locale: _Optional[str] = ..., timezone: _Optional[str] = ..., status: _Optional[_Union[UserStatus, str]] = ..., mfa_enabled: _Optional[bool] = ..., roles: _Optional[_Iterable[str]] = ..., primary_organization_id: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., last_login_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., metadata: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
 class UserProfile(_message.Message):
     __slots__ = ("user_id", "display_name", "first_name", "last_name", "bio", "avatar_url", "cover_url", "locale", "timezone", "country_code", "city", "website_url", "preferences", "updated_at")
@@ -173,16 +173,16 @@ class OrganizationMembership(_message.Message):
     def __init__(self, organization_id: _Optional[str] = ..., organization_slug: _Optional[str] = ..., organization_name: _Optional[str] = ..., role: _Optional[str] = ..., roles: _Optional[_Iterable[str]] = ..., permissions: _Optional[_Iterable[str]] = ..., status: _Optional[_Union[MembershipStatus, str]] = ..., joined_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class GetUserRequest(_message.Message):
-    __slots__ = ("user_id", "keycloak_id", "email", "username")
+    __slots__ = ("user_id", "idp_id", "email", "username")
     USER_ID_FIELD_NUMBER: _ClassVar[int]
-    KEYCLOAK_ID_FIELD_NUMBER: _ClassVar[int]
+    IDP_ID_FIELD_NUMBER: _ClassVar[int]
     EMAIL_FIELD_NUMBER: _ClassVar[int]
     USERNAME_FIELD_NUMBER: _ClassVar[int]
     user_id: str
-    keycloak_id: str
+    idp_id: str
     email: str
     username: str
-    def __init__(self, user_id: _Optional[str] = ..., keycloak_id: _Optional[str] = ..., email: _Optional[str] = ..., username: _Optional[str] = ...) -> None: ...
+    def __init__(self, user_id: _Optional[str] = ..., idp_id: _Optional[str] = ..., email: _Optional[str] = ..., username: _Optional[str] = ...) -> None: ...
 
 class GetUserResponse(_message.Message):
     __slots__ = ("user",)

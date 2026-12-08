@@ -7,10 +7,10 @@ flowchart TD
     START["Legacy Account Detected\n(Events UUID or Places usr_ / vis_)"] --> VER{"Is Source Email\nVerified?"}
     VER -->|"No (Unverified)"| ISOLATE["Create Unlinked Pending Record\nRequire Interactive Email OTP / Login Proof\nBEFORE Merging"]
     VER -->|"Yes (Verified)"| LOOKUP{"Verified Account Exists\nin user-service for Email?"}
-    LOOKUP -->|"No"| CREATE["Create Global User + Keycloak User\nInsert account_migration_mappings"]
+    LOOKUP -->|"No"| CREATE["Create Global User + auth-service User\nInsert account_migration_mappings"]
     LOOKUP -->|"Yes"| LINK["Link Legacy ID to Existing global_user_id\nInsert account_migration_mappings\nEmit iam.user.merged"]
 
-    PLACES_VIS["Places Zero-PII Visitor\n(vis_... + HMAC-SHA256 subject_hash)"] --> LOGIN["User Signs In via Keycloak\n(Verified Email / Google / Apple)"]
+    PLACES_VIS["Places Zero-PII Visitor\n(vis_... + HMAC-SHA256 subject_hash)"] --> LOGIN["User Signs In via auth-service\n(Verified Email / Google / Apple)"]
     LOGIN --> HASH["Compute Legacy HMAC-SHA256(email)\nin places-adapter"]
     HASH --> MATCH{"Matches visitor_identities\nsubject_hash?"}
     MATCH -->|Yes| CLAIM["Claim vis_... -> global_user_id\nPreserve visitor_saves & rewards.players/stamps"]
@@ -22,20 +22,20 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     actor User
-    participant KC as "Keycloak 26"
+    participant IDP as "auth-service"
     participant MIG as "Migration Bridge / SPI"
     participant LEG as "Legacy Hash Store\n(Argon2id)"
 
-    User->>KC: First login (email + password)
+    User->>IDP: First login (email + password)
     alt Standard Account (Events/Places Argon2id)
-        KC->>MIG: Verify legacy Argon2id PHC hash
+        IDP->>MIG: Verify legacy Argon2id PHC hash
         MIG->>LEG: argon2.verify(legacy_hash, password)
         LEG-->>MIG: Match
-        MIG-->>KC: Store native Keycloak Argon2id credential & clear legacy flag
-        KC-->>User: Issue OIDC Tokens (zero password reset required)
+        MIG-->>IDP: Store native auth-service Argon2id credential & clear legacy flag
+        IDP-->>User: Issue OIDC Tokens (zero password reset required)
     else Social-Only Account (Events google_sub with random hash)
-        User->>KC: Sign in via Google Broker (or Reset Password)
-        KC->>KC: Match federated google_sub -> global_user_id
-        KC-->>User: Issue OIDC Tokens (step-up auth replaces password prompt for deletion)
+        User->>IDP: Sign in via Google Broker (or Reset Password)
+        IDP->>IDP: Match federated google_sub -> global_user_id
+        IDP-->>User: Issue OIDC Tokens (step-up auth replaces password prompt for deletion)
     end
 ```

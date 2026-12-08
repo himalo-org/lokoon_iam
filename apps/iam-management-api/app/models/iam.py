@@ -36,7 +36,7 @@ class Application(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     client_type: Mapped[str] = mapped_column(String(32), nullable=False)
     auth_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="shared_sso", index=True)
-    keycloak_realm: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    idp_realm: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", index=True)
     allowed_redirect_uris: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     allowed_origins: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
@@ -48,7 +48,7 @@ class Application(Base):
     session_policy: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     auth_policy: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     credential_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    keycloak_client_uuid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    idp_client_uuid: Mapped[str | None] = mapped_column(String(64), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
@@ -426,7 +426,7 @@ class Group(Base):
     parent_group_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("groups.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    keycloak_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    idp_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -493,7 +493,7 @@ class ServiceAccount(Base):
         UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", index=True)
-    keycloak_service_account_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    idp_service_account_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     allowed_scopes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     roles: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -557,7 +557,7 @@ class AccountMigrationMapping(Base):
     source_system: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     source_user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     global_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
-    keycloak_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    idp_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
     verification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="unverified")
     migration_state: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)

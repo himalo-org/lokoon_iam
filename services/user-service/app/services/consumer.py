@@ -165,9 +165,9 @@ class IamEventProcessor:
         user = await self._get_or_stub_user(session, payload.user_id)
         if user is None:
             return
-        kc_id = _parse_uuid_safe(payload.keycloak_id)
-        if kc_id is not None and user.keycloak_user_id is None:
-            user.keycloak_user_id = kc_id
+        idp_id = _parse_uuid_safe(payload.idp_id)
+        if idp_id is not None and user.idp_user_id is None:
+            user.idp_user_id = idp_id
         if payload.username and not user.username:
             user.username = payload.username
         if payload.email_verified:

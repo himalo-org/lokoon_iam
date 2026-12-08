@@ -57,7 +57,7 @@ def test_proto_roundtrip_serialization() -> None:
     now = Timestamp(seconds=1733472000, nanos=0)
     user = user_service_pb2.User(
         id="user-123",
-        keycloak_id="kc-123",
+        idp_id="auth-123",
         username="alice",
         email="alice@lokoon.io",
         email_verified=True,

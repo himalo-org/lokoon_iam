@@ -26,7 +26,7 @@ async def test_alembic_upgrade_head_and_schema_tables(
         text=True,
         check=True,
     )
-    assert "20261206_0001 (head)" in current_proc.stdout
+    assert "20261208_0002 (head)" in current_proc.stdout
 
     expected_tables = {
         "user_profiles",
@@ -59,7 +59,7 @@ async def test_alembic_upgrade_head_and_schema_tables(
         col_set = set(cols)
         assert {
             "global_user_id",
-            "keycloak_user_id",
+            "idp_user_id",
             "username",
             "full_name",
             "email",

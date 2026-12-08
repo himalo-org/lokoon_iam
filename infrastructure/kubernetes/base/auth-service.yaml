@@ -46,7 +46,7 @@ spec:
           envFrom:
             - configMapRef:
                 name: lokoon-iam-config
-            # AUTH_SECRET_KEY, AUTH_DB_USER/PASSWORD, the five KC_CLIENT_*_SECRET values,
+            # AUTH_SECRET_KEY, AUTH_DB_USER/PASSWORD, the five AUTH_CLIENT_*_SECRET values,
             # SMTP_USERNAME/PASSWORD, optional AUTH_PLATFORM_ADMIN_SECRET and IDP_*_CLIENT_SECRET.
             - secretRef:
                 name: auth-service-secrets
@@ -54,6 +54,10 @@ spec:
             # Keeps RSS flat under bursts (measured: plateaus ~320Mi at 10k concurrent; default glibc grew past 500Mi).
             - name: MALLOC_ARENA_MAX
               value: "2"
+            # HPA max 6 pods x 8 = 48, under the role's CONNECTION LIMIT 50 (postgres init script).
+            # Measured: a 1-CPU pod needs ~4 busy connections at full load.
+            - name: DB_MAX_CONNECTIONS
+              value: "8"
             - name: AUTH_PUBLIC_URL
               value: https://$(AUTH_HOST)
             - name: POSTGRES_HOST
@@ -65,35 +69,35 @@ spec:
             - name: ACCOUNT_PORTAL_URL
               value: https://$(ACCOUNT_HOST)
             # Production refuses localhost/example.com client URLs, so these must be real hostnames.
-            - name: KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS
+            - name: AUTH_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS
               value: '["https://$(ACCOUNT_HOST)/auth/callback"]'
-            - name: KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS
+            - name: AUTH_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS
               value: '["https://$(ACCOUNT_HOST)"]'
-            - name: KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS
+            - name: AUTH_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS
               value: https://$(ACCOUNT_HOST)/*
-            - name: KC_LOKOON_ADMIN_WEB_REDIRECT_URIS
+            - name: AUTH_LOKOON_ADMIN_WEB_REDIRECT_URIS
               value: '["https://$(ADMIN_HOST)/auth/callback", "https://$(ADMIN_HOST)/api/auth/callback"]'
-            - name: KC_LOKOON_ADMIN_WEB_WEB_ORIGINS
+            - name: AUTH_LOKOON_ADMIN_WEB_WEB_ORIGINS
               value: '["https://$(ADMIN_HOST)"]'
-            - name: KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS
+            - name: AUTH_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS
               value: https://$(ADMIN_HOST)/*
-            - name: KC_LOKOON_PLACES_WEB_REDIRECT_URIS
-              value: '["https://$(PLACES_HOST)/auth/callback", "https://$(PLACES_HOST)/api/auth/callback/keycloak"]'
-            - name: KC_LOKOON_PLACES_WEB_WEB_ORIGINS
+            - name: AUTH_LOKOON_PLACES_WEB_REDIRECT_URIS
+              value: '["https://$(PLACES_HOST)/auth/callback", "https://$(PLACES_HOST)/api/auth/callback/lokoon"]'
+            - name: AUTH_LOKOON_PLACES_WEB_WEB_ORIGINS
               value: '["https://$(PLACES_HOST)"]'
-            - name: KC_LOKOON_PLACES_WEB_POST_LOGOUT_URIS
+            - name: AUTH_LOKOON_PLACES_WEB_POST_LOGOUT_URIS
               value: https://$(PLACES_HOST)/*
-            - name: KC_LOKOON_EVENTS_WEB_REDIRECT_URIS
+            - name: AUTH_LOKOON_EVENTS_WEB_REDIRECT_URIS
               value: '["https://$(EVENTS_HOST)/auth/callback"]'
-            - name: KC_LOKOON_EVENTS_WEB_WEB_ORIGINS
+            - name: AUTH_LOKOON_EVENTS_WEB_WEB_ORIGINS
               value: '["https://$(EVENTS_HOST)"]'
-            - name: KC_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS
+            - name: AUTH_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS
               value: https://$(EVENTS_HOST)/*
-            - name: KC_LOKOON_MOBILE_REDIRECT_URIS
+            - name: AUTH_LOKOON_MOBILE_REDIRECT_URIS
               value: '["lokoon://auth/callback"]'
-            - name: KC_LOKOON_MOBILE_WEB_ORIGINS
+            - name: AUTH_LOKOON_MOBILE_WEB_ORIGINS
               value: "[]"
-            - name: KC_LOKOON_MOBILE_POST_LOGOUT_URIS
+            - name: AUTH_LOKOON_MOBILE_POST_LOGOUT_URIS
               value: lokoon://auth/logout
           securityContext:
             allowPrivilegeEscalation: false

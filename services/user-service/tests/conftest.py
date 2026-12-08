@@ -45,8 +45,8 @@ def rsa_keypair() -> tuple[Any, dict[str, Any]]:
 @pytest.fixture(scope="session")
 def test_settings() -> Settings:
     return Settings(
-        kc_issuer_url=TEST_ISSUER,
-        kc_jwks_url=TEST_JWKS_URL,
+        auth_issuer_url=TEST_ISSUER,
+        auth_jwks_url=TEST_JWKS_URL,
         auth_audiences=TEST_AUDIENCE,
         enable_grpc_server=False,
         enable_rabbitmq_consumer=False,

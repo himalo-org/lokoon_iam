@@ -142,7 +142,7 @@ async def test_idempotent_and_out_of_order_iam_event_consumption(
     _, factory = db_engine_and_factory
     processor = IamEventProcessor(factory)
     uid = uuid4()
-    kc_id = uuid4()
+    idp_id = uuid4()
 
     # 1. Out-of-order: iam.user.suspended (v=3) arrives BEFORE iam.user.created (v=1)
     suspend_evt = build_event(
@@ -164,7 +164,7 @@ async def test_idempotent_and_out_of_order_iam_event_consumption(
         producer="iam-management-api",
         payload=UserCreatedPayload(
             user_id=str(uid),
-            keycloak_id=str(kc_id),
+            idp_id=str(idp_id),
             username="late_arrival",
             email_verified=False,
             status="pending_verification",
@@ -176,7 +176,7 @@ async def test_idempotent_and_out_of_order_iam_event_consumption(
     # Duplicate delivery of exact same event_id MUST be ignored idempotently
     assert await processor.handle_event(suspend_evt) is False
 
-    # Now late iam.user.created (v=1) arrives: fills username/kc_id without regressing status!
+    # Now late iam.user.created (v=1) arrives: fills username/idp_id without regressing status!
     assert await processor.handle_event(created_evt) is True
 
     async with factory() as session:
@@ -188,7 +188,7 @@ async def test_idempotent_and_out_of_order_iam_event_consumption(
         assert user.status == "suspended"
         assert user.account_status_reason == "security_investigation"
         assert user.username == "late_arrival"
-        assert user.keycloak_user_id == kc_id
+        assert user.idp_user_id == idp_id
 
         processed_rows = (await session.execute(select(ProcessedEventModel))).scalars().all()
         assert len(processed_rows) == 2

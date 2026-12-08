@@ -31,7 +31,7 @@ export const MFA_AMR_VALUES = new Set<string>([
 export const MFA_ACR_VALUES = new Set<string>([
   "aal2",
   "mfa",
-  "urn:keycloak:acr:mfa",
+  "mfa",
   "2",
   "silver",
   "gold",

@@ -322,7 +322,7 @@ export class LokoonAuthClient {
     });
     if (!res.ok) {
       // Only 400/401 (invalid_grant, revoked/expired refresh token) end the session. A 5xx or
-      // 429 while Keycloak restarts is transient: keep the session so the next call can retry.
+      // 429 while auth-service restarts is transient: keep the session so the next call can retry.
       if (res.status !== 400 && res.status !== 401) {
         throw new AuthSdkError(
           "refresh_unavailable",
@@ -410,10 +410,10 @@ export interface CreateRealmConfigOptions {
 }
 
 /**
- * Create an OidcConfig bound to a specific Keycloak realm ('lokoon' for shared SSO,
+ * Create an OidcConfig bound to a specific auth-service realm ('lokoon' for shared SSO,
  * or an app-dedicated realm for isolated credentials and sessions).
  */
-export function createKeycloakRealmConfig(options: CreateRealmConfigOptions): OidcConfig {
+export function createIdpRealmConfig(options: CreateRealmConfigOptions): OidcConfig {
   const base = options.baseUrl.replace(/\/+$/, "");
   const cleanRealm = options.realm.replace(/^\/+|\/+$/g, "");
   if (!base || !cleanRealm) {

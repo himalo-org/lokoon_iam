@@ -60,7 +60,7 @@ class UserProfileModel(Base):
     global_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), primary_key=True, default=uuid4
     )
-    keycloak_user_id: Mapped[UUID | None] = mapped_column(
+    idp_user_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), unique=True, nullable=True, index=True
     )
     username: Mapped[str | None] = mapped_column(String(150), unique=True, nullable=True)

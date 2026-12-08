@@ -11,7 +11,7 @@ export default function SessionsPage() {
 
   const sessionsQuery = useQuery({
     queryKey: ["account", "sessions"],
-    queryFn: () => api.getKeycloakSessions(),
+    queryFn: () => api.getIdpSessions(),
   });
 
   const terminateMutation = useMutation({

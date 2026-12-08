@@ -46,14 +46,14 @@ spec:
         - secretRef:
             name: iam-management-api-secrets
         env: &id003
-        - name: KC_PUBLIC_URL
+        - name: AUTH_PUBLIC_URL
           value: https://$(AUTH_HOST)
-        - name: KC_INTERNAL_URL
+        - name: AUTH_INTERNAL_URL
           value: http://auth-service:8005
-        - name: KC_ISSUER_URL
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
-        - name: KC_JWKS_URL
-          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
+        - name: AUTH_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
+        - name: AUTH_JWKS_URL
+          value: http://auth-service:8005/realms/$(AUTH_REALM)/protocol/openid-connect/certs
         - name: RABBITMQ_ENABLED
           value: 'true'
         - name: CORS_ALLOWED_ORIGINS
@@ -193,10 +193,10 @@ spec:
           value: '5672'
         - name: RABBITMQ_VHOST
           value: /lokoon
-        - name: KC_ISSUER_URL
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
-        - name: KC_JWKS_URL
-          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
+        - name: AUTH_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
+        - name: AUTH_JWKS_URL
+          value: http://auth-service:8005/realms/$(AUTH_REALM)/protocol/openid-connect/certs
         - name: OTEL_ENABLED
           value: 'false'
         securityContext: &id004
@@ -320,9 +320,9 @@ spec:
             name: notification-service-secrets
         env: &id003
         - name: AUTH_ISSUER
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
         - name: AUTH_JWKS_URL
-          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
+          value: http://auth-service:8005/realms/$(AUTH_REALM)/protocol/openid-connect/certs
         - name: SMTP_START_TLS
           value: 'true'
         - name: OTEL_ENABLED
@@ -445,9 +445,9 @@ spec:
             name: audit-service-secrets
         env: &id003
         - name: AUTH_ISSUER
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
         - name: AUTH_JWKS_URL
-          value: http://auth-service:8005/realms/$(KC_REALM)/protocol/openid-connect/certs
+          value: http://auth-service:8005/realms/$(AUTH_REALM)/protocol/openid-connect/certs
         - name: OTEL_ENABLED
           value: 'false'
         securityContext: &id004
@@ -573,8 +573,8 @@ spec:
           value: http://iam-management-api:8001
         - name: AUDIT_SERVICE_URL
           value: http://audit-service:8004
-        - name: KEYCLOAK_ISSUER_URL
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
+        - name: AUTH_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -676,11 +676,11 @@ spec:
         - secretRef:
             name: admin-console-secrets
         env:
-        - name: KC_ISSUER_URL
-          value: https://$(AUTH_HOST)/realms/$(KC_REALM)
-        - name: KC_INTERNAL_URL
+        - name: AUTH_ISSUER_URL
+          value: https://$(AUTH_HOST)/realms/$(AUTH_REALM)
+        - name: AUTH_INTERNAL_URL
           value: http://auth-service:8005
-        - name: KC_CLIENT_ID
+        - name: AUTH_CLIENT_ID
           value: lokoon-admin-web
         - name: IAM_API_URL
           value: http://iam-management-api:8001

@@ -218,3 +218,68 @@ async fn idp_down_with_empty_cache_is_upstream_error() {
         Err(Error::Upstream(_))
     ));
 }
+
+#[tokio::test]
+async fn discovery_reads_jwks_uri_and_pins_issuer() {
+    let body = Arc::new(StdMutex::new(json!({})));
+    let url = jwks_server(body.clone(), Arc::new(StdMutex::new(false))).await;
+    let issuer = url.trim_end_matches("/certs").to_string();
+    *body.lock().unwrap() = json!({"issuer": issuer, "jwks_uri": "https://keys.example/jwks"});
+    let cfg = Config::discover(&format!("{issuer}/"), AUD).await.unwrap();
+    assert_eq!(cfg.jwks_url, "https://keys.example/jwks");
+    *body.lock().unwrap() = json!({"issuer": "https://evil.example", "jwks_uri": "https://x"});
+    assert_eq!(
+        Config::discover(&issuer, AUD).await.unwrap_err(),
+        Error::Issuer
+    );
+}
+
+#[tokio::test]
+async fn custom_check_rejects() {
+    let f = fixture(Duration::from_secs(300)).await;
+    let v = f.v.with_check(|p| {
+        (p.organization_id.as_deref() == Some("org-9"))
+            .then_some(())
+            .ok_or_else(|| "wrong tenant".to_string())
+    });
+    assert!(v.validate(&sign(&f.k1, &claims())).await.is_ok());
+    let mut other = claims();
+    other["org_id"] = json!("org-1");
+    assert_eq!(
+        v.validate(&sign(&f.k1, &other)).await.unwrap_err(),
+        Error::Rejected("wrong tenant".into())
+    );
+}
+
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn axum_extractor() {
+    use crate::axum::{Authenticated, Rejection};
+    use ::axum::extract::FromRequestParts;
+    use ::axum::response::IntoResponse;
+    let f = fixture(Duration::from_secs(300)).await;
+    let token = sign(&f.k1, &claims());
+    let state = Arc::new(f.v);
+    let parts = |auth: &str| {
+        ::axum::http::Request::builder()
+            .header("authorization", auth)
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
+    };
+    let a = Authenticated::from_request_parts(&mut parts(&format!("Bearer {token}")), &state)
+        .await
+        .unwrap();
+    assert_eq!(a.0.subject, "u-1");
+    assert!(a.require_role("places.editor").is_ok());
+    let denied: Rejection = a.require_scope("admin").unwrap_err();
+    assert_eq!(denied.into_response().status(), 403);
+    let bad = Authenticated::from_request_parts(&mut parts("Bearer junk"), &state)
+        .await
+        .err()
+        .unwrap()
+        .into_response();
+    assert_eq!(bad.status(), 401);
+    assert!(bad.headers().contains_key("www-authenticate"));
+}

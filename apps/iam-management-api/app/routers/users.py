@@ -1,4 +1,4 @@
-"""Keycloak user administration, session revocation, MFA, IdP links, and disabled impersonation."""
+"""auth-service user administration, session revocation, MFA, IdP links, and disabled impersonation."""
 
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ from lokoon_events import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.keycloak_admin import KeycloakAdminProtocol
+from app.clients.idp_admin import IdpAdminProtocol
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.deps import get_keycloak_admin
+from app.core.deps import get_idp_admin
 from app.core.exceptions import ImpersonationDisabledError
 from app.core.security import (
     enforce_step_up_mfa,
@@ -32,8 +32,8 @@ from app.core.security import (
 )
 from app.schemas.iam import (
     BulkUserActionRequest,
-    KeycloakUserCreate,
-    KeycloakUserUpdate,
+    IdpUserCreate,
+    IdpUserUpdate,
     MfaActionRequest,
     UserSuspendRequest,
 )
@@ -50,9 +50,9 @@ async def search_users(
     first: int = 0,
     max_results: int = 50,
     _principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:read")),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> list[dict[str, Any]]:
-    return await kc.search_users(
+    return await idp.search_users(
         search=search, email=email, username=username, first=first, max_results=max_results
     )
 
@@ -61,20 +61,20 @@ async def search_users(
 async def get_user(
     user_id: str,
     _principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:read")),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> dict[str, Any]:
-    return await kc.get_user(user_id)
+    return await idp.get_user(user_id)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_user(
-    body: KeycloakUserCreate,
+    body: IdpUserCreate,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:write")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> dict[str, Any]:
     global_id = body.global_user_id or uuid.uuid4()
-    kc_payload: dict[str, Any] = {
+    idp_payload: dict[str, Any] = {
         "username": body.username,
         "email": body.email,
         "enabled": body.enabled,
@@ -82,11 +82,11 @@ async def create_user(
         "attributes": {"global_user_id": [str(global_id)]},
     }
     if body.first_name:
-        kc_payload["firstName"] = body.first_name
+        idp_payload["firstName"] = body.first_name
     if body.last_name:
-        kc_payload["lastName"] = body.last_name
+        idp_payload["lastName"] = body.last_name
 
-    kc_user_id = await kc.create_user(kc_payload)
+    idp_user_id = await idp.create_user(idp_payload)
     await enqueue_outbox_event(
         session,
         event_type=IamEventType.USER_CREATED,
@@ -95,7 +95,7 @@ async def create_user(
         aggregate_version=1,
         payload=UserCreatedPayload(
             user_id=str(global_id),
-            keycloak_id=kc_user_id or None,
+            idp_id=idp_user_id or None,
             username=body.username,
             email_verified=body.email_verified,
             status="active" if body.enabled else "disabled",
@@ -103,16 +103,16 @@ async def create_user(
         ),
     )
     await session.commit()
-    return {"keycloak_user_id": kc_user_id, "global_user_id": str(global_id), "username": body.username}
+    return {"idp_user_id": idp_user_id, "global_user_id": str(global_id), "username": body.username}
 
 
 @router.patch("/{user_id}")
 async def update_user(
     user_id: str,
-    body: KeycloakUserUpdate,
+    body: IdpUserUpdate,
     _principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:write")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> dict[str, str]:
     payload: dict[str, Any] = {}
     changed: list[str] = []
@@ -129,7 +129,7 @@ async def update_user(
         payload["emailVerified"] = body.email_verified
         changed.append("email_verified")
     if payload:
-        await kc.update_user(user_id, payload)
+        await idp.update_user(user_id, payload)
         await enqueue_outbox_event(
             session,
             event_type=IamEventType.USER_UPDATED,
@@ -148,10 +148,10 @@ async def suspend_user(
     body: UserSuspendRequest = UserSuspendRequest(),
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:suspend")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> dict[str, str]:
     enforce_step_up_mfa(principal)
-    await kc.set_user_enabled(user_id, False)
+    await idp.set_user_enabled(user_id, False)
     caller_id = str(get_caller_uuid(principal))
     await enqueue_outbox_event(
         session,
@@ -174,10 +174,10 @@ async def reactivate_user(
     user_id: str,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:suspend")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> dict[str, str]:
     enforce_step_up_mfa(principal)
-    await kc.set_user_enabled(user_id, True)
+    await idp.set_user_enabled(user_id, True)
     caller_id = str(get_caller_uuid(principal))
     await enqueue_outbox_event(
         session,
@@ -196,10 +196,10 @@ async def delete_user(
     user_id: str,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:delete")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> None:
     enforce_step_up_mfa(principal)
-    await kc.delete_user(user_id)
+    await idp.delete_user(user_id)
     await enqueue_outbox_event(
         session,
         event_type=IamEventType.USER_DELETED,
@@ -220,14 +220,14 @@ async def bulk_user_action(
     body: BulkUserActionRequest,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:suspend")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> dict[str, Any]:
     enforce_step_up_mfa(principal)
     caller_id = str(get_caller_uuid(principal))
     processed: list[str] = []
     for uid in body.user_ids:
         if body.action == "activate":
-            await kc.set_user_enabled(uid, True)
+            await idp.set_user_enabled(uid, True)
             await enqueue_outbox_event(
                 session,
                 event_type=IamEventType.USER_REACTIVATED,
@@ -237,7 +237,7 @@ async def bulk_user_action(
                 payload=UserReactivatedPayload(user_id=uid, reactivated_by=caller_id),
             )
         elif body.action == "suspend":
-            await kc.set_user_enabled(uid, False)
+            await idp.set_user_enabled(uid, False)
             await enqueue_outbox_event(
                 session,
                 event_type=IamEventType.USER_SUSPENDED,
@@ -249,7 +249,7 @@ async def bulk_user_action(
                 ),
             )
         elif body.action == "revoke_sessions":
-            await kc.revoke_user_sessions(uid)
+            await idp.revoke_user_sessions(uid)
             await enqueue_outbox_event(
                 session,
                 event_type=IamEventType.SESSION_REVOKED,
@@ -269,9 +269,9 @@ async def bulk_user_action(
 async def list_user_sessions(
     user_id: str,
     _principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:sessions:read")),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> list[dict[str, Any]]:
-    return await kc.list_user_sessions(user_id)
+    return await idp.list_user_sessions(user_id)
 
 
 @router.post("/{user_id}/sessions/revoke")
@@ -280,10 +280,10 @@ async def revoke_all_user_sessions(
     request: Request,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:sessions:revoke")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> dict[str, Any]:
     enforce_step_up_mfa(principal)
-    await kc.revoke_user_sessions(user_id)
+    await idp.revoke_user_sessions(user_id)
     rev_filter = getattr(request.app.state, "revocation_filter", None)
     if rev_filter is not None:
         rev_filter.revoke(f"user:{user_id}")
@@ -311,10 +311,10 @@ async def revoke_single_session(
     request: Request,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:sessions:revoke")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> None:
     enforce_step_up_mfa(principal)
-    await kc.revoke_session(session_id)
+    await idp.revoke_session(session_id)
     rev_filter = getattr(request.app.state, "revocation_filter", None)
     if rev_filter is not None:
         rev_filter.revoke(session_id)
@@ -339,9 +339,9 @@ async def revoke_single_session(
 async def list_mfa_credentials(
     user_id: str,
     _principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:read")),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> list[dict[str, Any]]:
-    return await kc.list_user_credentials(user_id)
+    return await idp.list_user_credentials(user_id)
 
 
 @router.delete("/{user_id}/mfa-credentials/{credential_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -350,10 +350,10 @@ async def remove_mfa_credential(
     credential_id: str,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:write")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> None:
     enforce_step_up_mfa(principal)
-    await kc.delete_user_credential(user_id, credential_id)
+    await idp.delete_user_credential(user_id, credential_id)
     await enqueue_outbox_event(
         session,
         event_type=IamEventType.CREDENTIALS_CHANGED,
@@ -375,10 +375,10 @@ async def trigger_required_actions(
     user_id: str,
     body: MfaActionRequest,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:write")),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> dict[str, Any]:
     enforce_step_up_mfa(principal)
-    await kc.execute_actions_email(user_id, list(body.actions))
+    await idp.execute_actions_email(user_id, list(body.actions))
     return {"user_id": user_id, "actions": body.actions, "status": "dispatched"}
 
 
@@ -386,9 +386,9 @@ async def trigger_required_actions(
 async def list_linked_idps(
     user_id: str,
     _principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:read")),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> list[dict[str, Any]]:
-    return await kc.list_federated_identities(user_id)
+    return await idp.list_federated_identities(user_id)
 
 
 @router.delete("/{user_id}/federated-identities/{provider}", status_code=status.HTTP_204_NO_CONTENT)
@@ -396,10 +396,10 @@ async def unlink_idp(
     user_id: str,
     provider: str,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:users:write")),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> None:
     enforce_step_up_mfa(principal)
-    await kc.unlink_federated_identity(user_id, provider)
+    await idp.unlink_federated_identity(user_id, provider)
 
 
 @router.post("/{user_id}/impersonate")

@@ -1,5 +1,5 @@
 //! Lokoon auth-service: the identity provider (OIDC/OAuth2, MFA, passkeys, brokering, admin and
-//! account APIs) that replaced Keycloak (ADR 0006).
+//! account APIs), ADR 0006.
 
 mod account;
 mod admin;
@@ -8,13 +8,14 @@ mod catalog;
 mod claims;
 mod config;
 mod crypto;
+mod events;
 mod flow;
-mod import;
 mod mail;
 mod oidc;
 mod pages;
 mod passkey;
 mod store;
+mod usernames;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,18 +44,25 @@ const CORS_SUFFIXES: &[&str] = &[
     "/.well-known/openid-configuration",
 ];
 
-/// CORS only for origins registered on a client of that realm, only where browsers call directly.
 /// Records the caller's address in `oidc::CLIENT_IP` (overwriting anything the client sent): the TCP
-/// peer, or the gateway's `X-Real-IP` when the peer is a private/loopback address (our own proxy,
-/// which resolves the real client from trusted hops). Direct clients can't spoof it.
+/// peer, or the proxy's `X-Real-IP` when the peer is a trusted proxy (`TRUSTED_PROXIES`, default:
+/// private/loopback ranges). Direct clients can't spoof it.
 async fn client_ip(
+    State(st): State<Arc<AppState>>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     mut req: Request,
     next: Next,
 ) -> Response {
-    let via_proxy = match peer.ip() {
-        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
-        std::net::IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+    let via_proxy = if st.cfg.trusted_proxies.is_empty() {
+        match peer.ip() {
+            std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+        }
+    } else {
+        st.cfg
+            .trusted_proxies
+            .iter()
+            .any(|n| config::in_cidr(peer.ip(), *n))
     };
     let forwarded = req
         .headers()
@@ -71,6 +79,85 @@ async fn client_ip(
     next.run(req).await
 }
 
+/// Fixed one-minute window per (client IP, bucket); 429 + Retry-After when exceeded.
+// ponytail: per-replica memory, so the effective limit is N x replicas; move to Redis/Postgres
+// if exact cluster-wide limits matter.
+async fn rate_limit(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Counts = HashMap<(String, bool), u32>;
+    static WINDOW: Mutex<(u64, Option<Counts>)> = Mutex::new((0, None));
+    let path = req.uri().path();
+    let token = [
+        "/protocol/openid-connect/token",
+        "/protocol/openid-connect/token/introspect",
+        "/protocol/openid-connect/revoke",
+    ]
+    .iter()
+    .any(|s| path.ends_with(s));
+    let interactive = (req.method() == Method::POST && path.contains("/login-actions/"))
+        || path.ends_with("/username-available");
+    let limit = match (token, interactive) {
+        (true, _) => st.cfg.rate_limit_token,
+        (_, true) => st.cfg.rate_limit_interactive,
+        _ => 0,
+    };
+    if limit > 0 {
+        let ip = req
+            .headers()
+            .get(oidc::CLIENT_IP)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let minute = now / 60;
+        let over = {
+            let mut w = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+            if w.0 != minute {
+                *w = (minute, Some(HashMap::new()));
+            }
+            let n =
+                w.1.get_or_insert_with(HashMap::new)
+                    .entry((ip, token))
+                    .or_insert(0);
+            *n += 1;
+            *n > limit
+        };
+        if over {
+            let mut r = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": "rate_limited", "error_description": "Too many requests" })),
+            )
+                .into_response();
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(60 - now % 60));
+            return r;
+        }
+    }
+    next.run(req).await
+}
+
+/// nosniff everywhere; HSTS when served over https (pages set their own CSP/XFO).
+async fn security_headers(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    let mut r = next.run(req).await;
+    let h = r.headers_mut();
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if st.cfg.public_url.starts_with("https://") {
+        h.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
+    r
+}
+
+/// CORS only for origins registered on a client of that realm, only where browsers call directly.
 async fn cors(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let origin = req
@@ -170,9 +257,10 @@ async fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("healthcheck") {
         return healthcheck(cfg.port).await;
     }
+    pages::env(); // compile templates (and AUTH_THEME_DIR overrides) now, not on first request
 
     let pool = PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(cfg.db_max_connections)
         .acquire_timeout(Duration::from_secs(5))
         .connect(&cfg.database_url)
         .await
@@ -193,20 +281,12 @@ async fn main() -> Result<()> {
     broker::seed(&mut tx, &cfg)
         .await
         .context("seeding identity providers")?;
-    let keys = KeyRing::load(&mut tx, &cfg.secret_key)
+    let keys = KeyRing::load(&mut tx, &cfg.secret_key, cfg.key_rotation_days)
         .await
         .context("loading signing keys")?;
     tx.commit().await?;
 
-    if args.get(1).map(String::as_str) == Some("import-keycloak") {
-        let source = args
-            .get(2)
-            .context("usage: lokoon-auth-service import-keycloak <keycloak-db-url> [realm]")?;
-        let realm = args.get(3).cloned().unwrap_or_else(|| cfg.realm.clone());
-        return import::run(&pool, &cfg, source, &realm).await;
-    }
-
-    tokio::spawn(purge_expired(pool.clone()));
+    tokio::spawn(purge_expired(pool.clone(), cfg.events_retention_days));
 
     let port = cfg.port;
     let state = Arc::new(AppState {
@@ -216,8 +296,11 @@ async fn main() -> Result<()> {
             .build()?,
         cfg,
         pool,
-        keys,
+        keys: std::sync::RwLock::new(Arc::new(keys)),
     });
+    tokio::spawn(reload_keys(state.clone()));
+    tokio::spawn(events::dispatch(state.clone()));
+    tokio::spawn(usernames::maintain(state.pool.clone()));
     let app = Router::new()
         .route(
             "/health/live",
@@ -249,9 +332,12 @@ async fn main() -> Result<()> {
         .merge(passkey::router())
         .merge(account::router())
         .merge(broker::router())
+        .merge(usernames::router())
         .merge(admin::router())
         .layer(middleware::from_fn_with_state(state.clone(), cors))
-        .layer(middleware::from_fn(client_ip))
+        .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
+        .layer(middleware::from_fn_with_state(state.clone(), client_ip))
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         // Covers slow request bodies too: extractors run inside next.run.
         .layer(middleware::from_fn(|req, next: middleware::Next| async {
             tokio::time::timeout(Duration::from_secs(30), next.run(req))
@@ -273,8 +359,12 @@ async fn main() -> Result<()> {
 
 /// Hourly (first run at start) delete of expired codes, tokens and sessions. Safe on every
 /// replica: plain DELETEs. A session is kept while a live refresh token (offline) still uses it.
-async fn purge_expired(pool: sqlx::PgPool) {
-    const SQL: [&str; 4] = [
+async fn purge_expired(pool: sqlx::PgPool, retention_days: i64) {
+    let events = format!(
+        "DELETE FROM auth_events WHERE delivered_at IS NOT NULL AND created_at < now() - interval '{retention_days} days'"
+    );
+    let sql: [&str; 5] = [
+        &events,
         "DELETE FROM auth_codes WHERE expires_at < now()",
         "DELETE FROM used_action_tokens WHERE expires_at < now()",
         "DELETE FROM refresh_tokens WHERE expires_at < now()",
@@ -286,13 +376,49 @@ async fn purge_expired(pool: sqlx::PgPool) {
     loop {
         tick.tick().await;
         let mut n = 0;
-        for q in SQL {
+        for q in sql {
             match sqlx::query(q).execute(&pool).await {
                 Ok(r) => n += r.rows_affected(),
                 Err(e) => tracing::warn!("purge failed: {e}"),
             }
         }
         tracing::info!("purged {n} expired rows");
+    }
+}
+
+/// Every minute: rotate if due (under the seeding lock), and pick up keys another replica made.
+async fn reload_keys(st: Arc<AppState>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        let res: Result<()> = async {
+            let mut tx = st.pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(7243106)")
+                .execute(&mut *tx)
+                .await?;
+            let mut kids = KeyRing::kids(&mut tx).await?;
+            kids.sort();
+            let mut have: Vec<String> = st.keys().public_der.keys().cloned().collect();
+            have.sort();
+            let due: bool = sqlx::query_scalar(
+                "SELECT $1 > 0 AND NOT EXISTS (SELECT 1 FROM signing_keys WHERE active AND created_at >= now() - make_interval(days => $1::int))",
+            )
+            .bind(st.cfg.key_rotation_days)
+            .fetch_one(&mut *tx)
+            .await?;
+            if due || kids != have {
+                let keys = KeyRing::load(&mut tx, &st.cfg.secret_key, st.cfg.key_rotation_days).await?;
+                tracing::info!("signing keys reloaded; active kid {}", keys.kid);
+                *st.keys.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(keys);
+            }
+            tx.commit().await?;
+            Ok(())
+        }
+        .await;
+        if let Err(e) = res {
+            tracing::warn!("key reload failed: {e}");
+        }
     }
 }
 

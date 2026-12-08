@@ -52,7 +52,7 @@ pub async fn get_idp(conn: &mut PgConnection, realm: &str, alias: &str) -> Resul
     )
 }
 
-/// Keycloak IdentityProviderRepresentation (secret masked).
+/// auth-service IdentityProviderRepresentation (secret masked).
 pub fn idp_rep(i: &Idp) -> Value {
     json!({
         "alias": i.alias, "providerId": i.provider_id, "displayName": i.display_name, "enabled": i.enabled,
@@ -115,7 +115,7 @@ pub async fn upsert_idp(
     let s = |k: &str| cfgv[k].as_str().unwrap_or("").to_string();
     let (issuer, auth, token, userinfo, scopes) = match preset(provider) {
         Some((i, a, t, u, sc)) => (i, a, t, u, sc.to_string()),
-        None if provider == "oidc" || provider == "keycloak-oidc" => {
+        None if provider == "oidc" || provider == "auth-service-oidc" => {
             let sc = if s("defaultScope").is_empty() {
                 "openid email profile".into()
             } else {

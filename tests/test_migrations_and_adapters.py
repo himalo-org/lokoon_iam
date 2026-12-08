@@ -144,11 +144,11 @@ async def test_migration_engine_idempotent_antitakeover_and_rollback() -> None:
 
     reconcile = await engine.reconcile(live_plan)
     assert reconcile.missing_user_profiles == 0
-    assert reconcile.missing_keycloak_users == 0
+    assert reconcile.missing_idp_users == 0
 
     rollback = await engine.rollback("batch-live")
     assert rollback.legacy_domain_data_untouched is True
-    assert rollback.keycloak_users_deleted == live_exec.keycloak_users_created
+    assert rollback.idp_users_deleted == live_exec.idp_users_created
 
 
 @pytest.mark.asyncio
@@ -160,7 +160,7 @@ async def test_places_and_events_auth_bridges_and_consumers() -> None:
     places_token = jwt.encode(
         {
             "iss": issuer,
-            "sub": "kc-user-1",
+            "sub": "auth-user-1",
             "aud": ["lokoon-places-api"],
             "global_user_id": str(uuid.uuid4()),
             "email": "editor@lokoon.dev",
@@ -176,7 +176,7 @@ async def test_places_and_events_auth_bridges_and_consumers() -> None:
     )
 
     places_bridge = PlacesAuthBridge(
-        PlacesAdapterSettings(kc_issuer_url=issuer),
+        PlacesAdapterSettings(idp_issuer_url=issuer),
         validator=_build_mock_validator(pub, issuer=issuer, audience="lokoon-places-api"),
     )
     p_principal = await places_bridge.verify_token(places_token)
@@ -201,7 +201,7 @@ async def test_places_and_events_auth_bridges_and_consumers() -> None:
     )
     places_transition = PlacesAuthBridge(
         PlacesAdapterSettings(
-            kc_issuer_url=issuer,
+            idp_issuer_url=issuer,
             enable_legacy_eddsa_transition=True,
             legacy_eddsa_public_key_pem=ed_pub_pem,
         ),
@@ -224,7 +224,7 @@ async def test_places_and_events_auth_bridges_and_consumers() -> None:
         algorithm="HS256",
     )
     strict_events_bridge = EventsAuthBridge(
-        EventsAdapterSettings(kc_issuer_url=issuer, enable_legacy_hs256_transition=False),
+        EventsAdapterSettings(idp_issuer_url=issuer, enable_legacy_hs256_transition=False),
         validator=_build_mock_validator(pub, issuer=issuer, audience="lokoon-events-api"),
     )
     with pytest.raises(InvalidAlgorithmError):
@@ -232,7 +232,7 @@ async def test_places_and_events_auth_bridges_and_consumers() -> None:
 
     transition_events_bridge = EventsAuthBridge(
         EventsAdapterSettings(
-            kc_issuer_url=issuer,
+            idp_issuer_url=issuer,
             enable_legacy_hs256_transition=True,
             legacy_hs256_secret=hs_secret,
         ),
@@ -302,6 +302,6 @@ async def test_migration_cli_dry_run_and_reconcile(tmp_path) -> None:
     out = await run_cli(args)
     assert out["mode"] == "reconcile"
     assert out["execution"]["users_created"] == 1
-    assert out["reconciliation"]["missing_keycloak_users"] == 0
+    assert out["reconciliation"]["missing_idp_users"] == 0
     assert report_path.exists()
 

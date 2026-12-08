@@ -52,8 +52,7 @@ docker compose up -d postgres redis rabbitmq auth-service nginx-gateway
 1. Apply Alembic migrations for each service database (`user-service`, `iam-management-api`, `audit-service`, `notification-service`).
 2. Start backend services and workers (`user-service` REST + gRPC, `iam-management-api`, `audit-service`, `notification-service`).
 3. Start `apps/admin-console` and `apps/account-portal` via Next.js or Compose profiles.
-4. Clients, roles, scopes and client URLs (`KC_LOKOON_*`) are upserted by auth-service on every start; nothing to patch by hand.
-5. Migrating from Keycloak: `docker compose run --rm auth-service lokoon-auth-service import-keycloak <keycloak-db-url> lokoon` (idempotent; keeps user ids, passwords, OTP, roles, links). See ADR 0006.
+4. Clients, roles, scopes and client URLs (`AUTH_LOKOON_*`) are upserted by auth-service on every start; nothing to patch by hand.
 
 ---
 

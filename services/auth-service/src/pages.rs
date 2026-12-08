@@ -1,4 +1,4 @@
-//! Server-rendered pages (minijinja, HTML auto-escaped). Form ids match Keycloak's so existing
+//! Server-rendered pages (minijinja, HTML auto-escaped). Form ids match the IdP's so existing
 //! tests and scripts that drive the login flow keep working.
 
 use std::sync::OnceLock;
@@ -35,13 +35,13 @@ const LOGIN: &str = r#"{% extends "base.html" %}{% block body %}
 <h1>{{ heading or "Sign in to Lokoon" }}</h1>
 {% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
 {% if info %}<div class="ok" role="status">{{ info }}</div>{% endif %}
-<form id="kc-form-login" method="post" action="{{ action }}">
+<form id="auth-form-login" method="post" action="{{ action }}">
 <label for="username">Email or username</label>
 <input id="username" name="username" value="{{ username }}" autocomplete="username webauthn" required autofocus>
 <label for="password">Password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required>
 <div class="row"><input id="rememberMe" name="rememberMe" type="checkbox" value="on"><label for="rememberMe" style="margin:0">Remember me</label></div>
-<button type="submit" id="kc-login">Sign in</button></form>
+<button type="submit" id="auth-login">Sign in</button></form>
 {% if passkey_url %}<a class="btn secondary" id="passkey-login" href="{{ passkey_url }}">Sign in with a passkey</a>{% endif %}
 {% if magic_url %}<a class="btn secondary" href="{{ magic_url }}">Email me a sign-in link</a>{% endif %}
 {% if providers %}<p class="divider">or continue with</p>{% for p in providers %}<a class="btn secondary" id="social-{{ p.alias }}" href="{{ p.url }}">{{ p.name }}</a>{% endfor %}{% endif %}
@@ -52,10 +52,12 @@ const LOGIN: &str = r#"{% extends "base.html" %}{% block body %}
 const REGISTER: &str = r#"{% extends "base.html" %}{% block body %}
 <h1>Create your account</h1>
 {% if errors %}<div class="err" role="alert"><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
-<form id="kc-register-form" method="post" action="{{ action }}">
+<form id="auth-register-form" method="post" action="{{ action }}">
 <label for="firstName">First name</label><input id="firstName" name="firstName" value="{{ form.first_name }}" autocomplete="given-name">
 <label for="lastName">Last name</label><input id="lastName" name="lastName" value="{{ form.last_name }}" autocomplete="family-name">
 <label for="email">Email</label><input id="email" name="email" type="email" value="{{ form.email }}" autocomplete="email" required>
+<label for="username">Username <span class="muted">(optional)</span></label><input id="username" name="username" value="{{ form.username }}" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*[A-Za-z0-9]" aria-describedby="unhelp">
+<small id="unhelp" class="muted">Sign in with this or your email. Leave blank to use your email.</small>
 <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="new-password" required aria-describedby="pwhelp">
 <small id="pwhelp" class="muted">12+ characters with upper and lower case, a digit and a symbol.</small>
 <label for="password-confirm">Confirm password</label><input id="password-confirm" name="password-confirm" type="password" autocomplete="new-password" required>
@@ -71,7 +73,7 @@ const OTP: &str = r#"{% extends "base.html" %}{% block body %}
 <h1>Two-step verification</h1>
 {% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
 {% if has_otp %}
-<form id="kc-otp-login-form" method="post" action="{{ action }}">
+<form id="auth-otp-login-form" method="post" action="{{ action }}">
 <label for="otp">Code from your authenticator app</label>
 <input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" required autofocus>
 <button type="submit">Verify</button></form>
@@ -79,7 +81,7 @@ const OTP: &str = r#"{% extends "base.html" %}{% block body %}
 {% if passkey_url %}<a class="btn secondary" href="{{ passkey_url }}">Use a passkey</a>{% endif %}
 {% if has_recovery %}
 <details style="margin-top:1rem"><summary>Use a recovery code</summary>
-<form id="kc-recovery-code-login-form" method="post" action="{{ action }}">
+<form id="auth-recovery-code-login-form" method="post" action="{{ action }}">
 <label for="recoveryCode">Recovery code</label><input id="recoveryCode" name="recoveryCode" autocomplete="off" required>
 <button type="submit" class="secondary">Use recovery code</button></form></details>
 {% endif %}
@@ -92,8 +94,8 @@ const TOTP_SETUP: &str = r#"{% extends "base.html" %}{% block body %}
 <ol><li>Install an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, …).</li>
 <li>Scan this code, or enter the key manually.</li><li>Enter the 6-digit code the app shows.</li></ol>
 <div class="qr" aria-hidden="true">{{ qr_svg|safe }}</div>
-<p class="muted">Key (time-based, 6 digits, 30 s):</p><code class="key" id="kc-totp-secret-key">{{ display_key }}</code>
-<form id="kc-totp-settings-form" method="post" action="{{ action }}">
+<p class="muted">Key (time-based, 6 digits, 30 s):</p><code class="key" id="auth-totp-secret-key">{{ display_key }}</code>
+<form id="auth-totp-settings-form" method="post" action="{{ action }}">
 <input type="hidden" name="totpSecret" value="{{ secret }}">
 {% if csrf %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
 <label for="totp">One-time code</label>
@@ -105,8 +107,8 @@ const TOTP_SETUP: &str = r#"{% extends "base.html" %}{% block body %}
 const RECOVERY: &str = r#"{% extends "base.html" %}{% block body %}
 <h1>Save your recovery codes</h1>
 <p>Each code signs you in once if you lose your authenticator. Store them somewhere safe — they won't be shown again.</p>
-<ul class="codes" id="kc-recovery-codes-list">{% for c in codes %}<li>{{ c }}</li>{% endfor %}</ul>
-<form id="kc-recovery-codes-settings-form" method="post" action="{{ action }}">
+<ul class="codes" id="auth-recovery-codes-list">{% for c in codes %}<li>{{ c }}</li>{% endfor %}</ul>
+<form id="auth-recovery-codes-settings-form" method="post" action="{{ action }}">
 {% if csrf %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
 <input type="hidden" name="saved" value="yes">
 <button type="submit">I have saved these codes</button></form>
@@ -116,7 +118,7 @@ const UPDATE_PASSWORD: &str = r#"{% extends "base.html" %}{% block body %}
 <h1>{{ heading or "Update password" }}</h1>
 {% if reason %}<p class="muted">{{ reason }}</p>{% endif %}
 {% if errors %}<div class="err" role="alert"><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
-<form id="kc-passwd-update-form" method="post" action="{{ action }}">
+<form id="auth-passwd-update-form" method="post" action="{{ action }}">
 {% if csrf %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
 {% if ask_current %}<label for="password">Current password</label><input id="password" name="password" type="password" autocomplete="current-password" required>{% endif %}
 <label for="password-new">New password</label><input id="password-new" name="password-new" type="password" autocomplete="new-password" required autofocus>
@@ -129,7 +131,7 @@ const VERIFY_EMAIL: &str = r#"{% extends "base.html" %}{% block body %}
 <h1>Verify your email</h1>
 {% if info %}<div class="ok" role="status">{{ info }}</div>{% endif %}
 <p>We sent a verification link to <strong>{{ email }}</strong>. Open it to continue.</p>
-<form id="kc-verify-email-form" method="post" action="{{ action }}">
+<form id="auth-verify-email-form" method="post" action="{{ action }}">
 <button type="submit" name="continue" value="yes">I've verified my email — continue</button>
 <button type="submit" name="resend" value="yes" class="secondary">Resend the email</button></form>
 {% endblock %}"#;
@@ -195,7 +197,7 @@ const ACCOUNT: &str = r#"{% extends "base.html" %}{% block body %}
 {% if not s.current %}<form method="post" action="{{ base }}/sessions/{{ s.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="small danger" type="submit">Sign out</button></form>{% endif %}</td></tr>{% endfor %}</table>
 {% endblock %}"#;
 
-fn env() -> &'static Environment<'static> {
+pub fn env() -> &'static Environment<'static> {
     static ENV: OnceLock<Environment<'static>> = OnceLock::new();
     ENV.get_or_init(|| {
         let mut e = Environment::new();
@@ -215,6 +217,27 @@ fn env() -> &'static Environment<'static> {
             ("account.html", ACCOUNT),
         ] {
             e.add_template(name, src).expect("template compiles");
+        }
+        // AUTH_THEME_DIR: any file named like a built-in (or `base.html` alone, for branding)
+        // replaces it. A broken override fails startup instead of serving errors.
+        if let Ok(dir) = std::env::var("AUTH_THEME_DIR") {
+            for entry in std::fs::read_dir(&dir)
+                .expect("AUTH_THEME_DIR readable")
+                .flatten()
+            {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.ends_with(".html") {
+                    continue;
+                }
+                let src = std::fs::read_to_string(entry.path()).expect("theme file readable");
+                // Leaked once at startup: templates live for the whole process anyway.
+                e.add_template(
+                    Box::leak(name.into_boxed_str()),
+                    Box::leak(src.into_boxed_str()),
+                )
+                .unwrap_or_else(|err| panic!("theme template {}: {err}", entry.path().display()));
+                tracing::info!("theme override {}", entry.path().display());
+            }
         }
         e
     })
@@ -261,6 +284,21 @@ pub fn message_link(title: &str, text: &str, link: &str, link_text: &str) -> Res
         StatusCode::OK,
         minijinja::context! { title, message => text, link, link_text },
     )
+}
+
+/// Hand-off to a native app (see `oidc::redirect`): navigates via the `Refresh` header and shows a
+/// button for browsers that only follow external protocols on a tap.
+pub fn app_redirect(location: &str) -> Response {
+    let mut r = message_link(
+        "Return to the app",
+        "You're signed in. If the app doesn't open by itself, tap the button.",
+        location,
+        "Open the app",
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!("0;url={location}")) {
+        r.headers_mut().insert(header::REFRESH, v);
+    }
+    r
 }
 
 /// Confirmation page whose button POSTs (email links: link scanners only GET).

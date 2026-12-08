@@ -45,7 +45,7 @@ async def test_live_grpc_user_service_and_benchmark() -> None:
     finally:
         await unauth_client.close()
 
-    # 3. Authenticated gRPC call using live Keycloak M2M token + latency benchmark
+    # 3. Authenticated gRPC call using live auth-service M2M token + latency benchmark
     m2m = ClientCredentialsTokenProvider(
         token_url="http://localhost:8005/realms/lokoon/protocol/openid-connect/token",
         client_id="lokoon-user-service",
@@ -115,7 +115,7 @@ async def test_live_rabbitmq_publish_consume_and_benchmark() -> None:
 @pytest.mark.asyncio
 async def test_live_oidc_pkce_bff_login_and_auth_guards() -> None:
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-        # Admin Console BFF /api/auth/login sets HttpOnly PKCE cookie and redirects to Keycloak S256 PKCE
+        # Admin Console BFF /api/auth/login sets HttpOnly PKCE cookie and redirects to auth-service S256 PKCE
         login_resp = await client.get("http://localhost:3102/api/auth/login?returnTo=/users")
         assert login_resp.status_code in {302, 307}
         loc = login_resp.headers["location"]
@@ -128,6 +128,6 @@ async def test_live_oidc_pkce_bff_login_and_auth_guards() -> None:
         proxy_resp = await client.get("http://localhost:3102/api/proxy/iam/roles")
         assert proxy_resp.status_code == 401
 
-        # Keycloak authorization endpoint renders login page for both clients
-        kc_auth = await client.get(loc)
-        assert kc_auth.status_code == 200
+        # auth-service authorization endpoint renders login page for both clients
+        idp_auth = await client.get(loc)
+        assert idp_auth.status_code == 200

@@ -158,7 +158,7 @@ async def test_brokered_login_through_upstream_oidc_provider(client):
         to_upstream = await client.get(link(page.text, f"/broker/{alias}/login"))
         assert to_upstream.status_code == 302 and to_upstream.headers["location"].startswith(f"{up_oidc}/auth")
         up_page = await client.get(to_upstream.headers["location"])
-        back = await client.post(form_action(up_page.text, "kc-form-login"),
+        back = await client.post(form_action(up_page.text, "auth-form-login"),
                                  data={"username": up_user, "password": PASSWORD})
         assert back.status_code == 303 and back.headers["location"].startswith(endpoint)
         done = await client.get(back.headers["location"])
@@ -174,7 +174,7 @@ async def test_brokered_login_through_upstream_oidc_provider(client):
         async with httpx.AsyncClient(base_url=BASE, timeout=30) as again:
             page = await start_auth(again, challenge=pkce()[1])
             up = await again.get((await again.get(link(page.text, f"/broker/{alias}/login"))).headers["location"])
-            back = await again.post(form_action(up.text, "kc-form-login"), data={"username": up_user, "password": PASSWORD})
+            back = await again.post(form_action(up.text, "auth-form-login"), data={"username": up_user, "password": PASSWORD})
             assert issued_code(await again.get(back.headers["location"]))
         found = (await client.get(f"{BASE}/admin/realms/lokoon/users", headers=h,
                                   params={"email": f"{up_user}@example.com"})).json()

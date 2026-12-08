@@ -91,7 +91,7 @@ def _assert_no_forbidden_keys(mapping: dict[str, Any], path: str = "") -> None:
 
 class UserCreatedPayload(BaseEventPayload):
     user_id: str
-    keycloak_id: str | None = None
+    idp_id: str | None = None
     username: str | None = None
     email_verified: bool = False
     status: str = "pending_verification"

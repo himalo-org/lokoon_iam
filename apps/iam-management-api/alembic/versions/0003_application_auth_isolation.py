@@ -1,4 +1,4 @@
-"""Add auth_mode and keycloak_realm columns to applications for SSO vs isolated realm isolation.
+"""Add auth_mode and idp_realm columns to applications for SSO vs isolated realm isolation.
 
 Revision ID: 0003_application_auth_isolation
 Revises: 0002_seed_lokoon_catalog
@@ -25,7 +25,7 @@ def upgrade() -> None:
     )
     op.add_column(
         "applications",
-        sa.Column("keycloak_realm", sa.String(128), nullable=True, server_default="lokoon"),
+        sa.Column("idp_realm", sa.String(128), nullable=True, server_default="lokoon"),
     )
     op.create_check_constraint(
         "ck_applications_auth_mode",
@@ -33,12 +33,12 @@ def upgrade() -> None:
         "auth_mode IN ('shared_sso', 'isolated_realm', 'external_independent')",
     )
     op.create_index("ix_applications_auth_mode", "applications", ["auth_mode"])
-    op.create_index("ix_applications_keycloak_realm", "applications", ["keycloak_realm"])
+    op.create_index("ix_applications_idp_realm", "applications", ["idp_realm"])
 
 
 def downgrade() -> None:
-    op.drop_index("ix_applications_keycloak_realm", table_name="applications")
+    op.drop_index("ix_applications_idp_realm", table_name="applications")
     op.drop_index("ix_applications_auth_mode", table_name="applications")
     op.drop_constraint("ck_applications_auth_mode", "applications", type_="check")
-    op.drop_column("applications", "keycloak_realm")
+    op.drop_column("applications", "idp_realm")
     op.drop_column("applications", "auth_mode")

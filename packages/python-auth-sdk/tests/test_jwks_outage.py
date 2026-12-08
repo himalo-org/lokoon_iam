@@ -1,4 +1,4 @@
-"""IAM outage behaviour: once keys are cached, a Keycloak outage must not slow or break validation."""
+"""IAM outage behaviour: once keys are cached, a auth-service outage must not slow or break validation."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class FlakyIdP:
         if self.down:
             if self.hang_seconds:
                 await asyncio.sleep(self.hang_seconds)
-            raise httpx.ConnectError("keycloak down", request=request)
+            raise httpx.ConnectError("idp down", request=request)
         return httpx.Response(200, json={"keys": [self.jwk]})
 
 

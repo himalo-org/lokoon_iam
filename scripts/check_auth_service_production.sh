@@ -32,10 +32,10 @@ GOOD=(
   -e SMTP_HOST=smtp.prod-check.lokoon.com -e SMTP_FROM_ADDRESS=no-reply@lokoon.com
 )
 for c in ACCOUNT_PORTAL ADMIN_WEB EVENTS_WEB PLACES_WEB MOBILE; do
-  GOOD+=(-e "KC_LOKOON_${c}_REDIRECT_URIS=$APP/*" -e "KC_LOKOON_${c}_WEB_ORIGINS=$APP" -e "KC_LOKOON_${c}_POST_LOGOUT_URIS=$APP/*")
+  GOOD+=(-e "AUTH_LOKOON_${c}_REDIRECT_URIS=$APP/*" -e "AUTH_LOKOON_${c}_WEB_ORIGINS=$APP" -e "AUTH_LOKOON_${c}_POST_LOGOUT_URIS=$APP/*")
 done
 for s in ADMIN_WEB EVENTS_API IAM_MGMT_API PLACES_API USER_SERVICE; do
-  GOOD+=(-e "KC_CLIENT_${s}_SECRET=$(rnd)")
+  GOOD+=(-e "AUTH_CLIENT_${s}_SECRET=$(rnd)")
 done
 HARDEN=(--read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges --network "$NET")
 
@@ -51,9 +51,9 @@ expect_refusal "must be https" -e AUTH_PUBLIC_URL=http://auth.prod-check.lokoon.
 expect_refusal "SMTP_HOST is required" -e SMTP_HOST=
 expect_refusal "dev placeholders" -e SMTP_HOST=mailpit
 expect_refusal "AUTH_PLATFORM_ADMIN_SECRET" -e AUTH_PLATFORM_ADMIN_SECRET=dev_platform_admin_secret_change_me
-expect_refusal "not allowed in production" -e "KC_LOKOON_ADMIN_WEB_REDIRECT_URIS=http://localhost:3102/*"
-expect_refusal "KC_CLIENT_USER_SERVICE_SECRET is required" -e KC_CLIENT_USER_SERVICE_SECRET=
-expect_refusal "KC_CLIENT_PLACES_API_SECRET is a dev placeholder" -e KC_CLIENT_PLACES_API_SECRET=dev_places_api_secret_change_me
+expect_refusal "not allowed in production" -e "AUTH_LOKOON_ADMIN_WEB_REDIRECT_URIS=http://localhost:3102/*"
+expect_refusal "AUTH_CLIENT_USER_SERVICE_SECRET is required" -e AUTH_CLIENT_USER_SERVICE_SECRET=
+expect_refusal "AUTH_CLIENT_PLACES_API_SECRET is a dev placeholder" -e AUTH_CLIENT_PLACES_API_SECRET=dev_places_api_secret_change_me
 
 docker run -d --name "$NAME" "${HARDEN[@]}" "${GOOD[@]}" "$IMAGE" >/dev/null
 for _ in $(seq 1 40); do

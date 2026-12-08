@@ -1,4 +1,4 @@
-//! Scope resolution and Keycloak-compatible claim building.
+//! Scope resolution and OIDC claim building.
 
 use std::collections::BTreeMap;
 
@@ -60,7 +60,7 @@ pub async fn user_roles(
     Ok((realm, by_client))
 }
 
-/// Claims shared by access tokens, ID tokens and userinfo, gated by scope like Keycloak.
+/// Claims shared by access tokens, ID tokens and userinfo, gated by scope like auth-service.
 pub async fn user_claims(
     conn: &mut PgConnection,
     user: &User,
@@ -101,7 +101,7 @@ pub async fn user_claims(
         }
     }
     if has("lokoon-identity") {
-        // Single-valued like the old Keycloak mappers; org_roles stays a list.
+        // Single-valued like the old auth-service mappers; org_roles stays a list.
         for key in ["global_user_id", "org_id"] {
             if let Some(v) = user.attr(key) {
                 c.insert(key.into(), v.clone());
@@ -117,7 +117,84 @@ pub async fn user_claims(
     if let Some(cid) = &user.service_account_client_id {
         c.insert("client_id".into(), json!(cid));
     }
+    map_claims(&mut c, user, client);
     Ok(c)
+}
+
+/// Claims a client mapper may never set: identity, authorization and token-binding claims.
+const RESERVED: &[&str] = &[
+    "sub",
+    "iss",
+    "aud",
+    "exp",
+    "iat",
+    "nbf",
+    "jti",
+    "typ",
+    "azp",
+    "scope",
+    "sid",
+    "auth_time",
+    "acr",
+    "amr",
+    "mfa_at",
+    "nonce",
+    "at_hash",
+    "realm_access",
+    "resource_access",
+    "client_id",
+    "email",
+    "email_verified",
+    "preferred_username",
+    "global_user_id",
+    "org_id",
+    "org_roles",
+];
+
+/// Per-client custom claims from client attributes (set via the Admin API):
+/// `"claim.<name>": "attr:<user attribute>"` (single value; `attrs:` keeps the list) or
+/// `"claim.<name>": "static:<value>"`. Missing attributes are skipped.
+fn map_claims(c: &mut Map<String, Value>, user: &User, client: &Client) {
+    let Some(attrs) = client.attributes.as_object() else {
+        return;
+    };
+    for (k, v) in attrs {
+        let Some(name) = k.strip_prefix("claim.").filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        if RESERVED.contains(&name) {
+            continue;
+        }
+        // Admin API attributes may arrive as ["value"] lists.
+        let spec = match v {
+            Value::Array(a) => a.first().and_then(Value::as_str),
+            v => v.as_str(),
+        }
+        .unwrap_or("");
+        let value = if let Some(a) = spec.strip_prefix("attr:") {
+            user.attr(a).cloned()
+        } else if let Some(a) = spec.strip_prefix("attrs:") {
+            user.attributes.get(a).filter(|v| !v.is_null()).cloned()
+        } else {
+            spec.strip_prefix("static:").map(|s| json!(s))
+        };
+        if let Some(value) = value {
+            c.insert(name.into(), value);
+        }
+    }
+}
+
+/// `access.token.lifespan` client attribute (seconds, 60..=86400), else the realm default.
+pub fn access_ttl(client: &Client, default: i64) -> i64 {
+    let v = &client.attributes["access.token.lifespan"];
+    let v = match v {
+        Value::Array(a) => a.first().unwrap_or(&Value::Null),
+        v => v,
+    };
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .filter(|t| (60..=86_400).contains(t))
+        .unwrap_or(default)
 }
 
 pub struct AccessParams<'a> {
@@ -189,6 +266,43 @@ mod tests {
             optional_scopes: vec!["offline_access".into()],
             enabled: true,
         }
+    }
+
+    #[test]
+    fn claim_mappers_and_ttl() {
+        let mut cl = client();
+        cl.attributes = json!({
+            "claim.tenant": "attr:tenant", "claim.plan": ["static:pro"], "claim.sub": "static:x",
+            "claim.teams": "attrs:teams", "claim.none": "attr:missing", "access.token.lifespan": "900",
+        });
+        let user = User {
+            id: Uuid::nil(),
+            realm: "r".into(),
+            username: "u".into(),
+            email: None,
+            email_verified: false,
+            first_name: String::new(),
+            last_name: String::new(),
+            password_hash: None,
+            password_changed_at: None,
+            enabled: true,
+            attributes: json!({ "tenant": ["acme"], "teams": ["a", "b"] }),
+            required_actions: vec![],
+            service_account_client_id: None,
+            locked_until: None,
+            created_at: chrono::Utc::now(),
+        };
+        let mut c = Map::new();
+        c.insert("sub".into(), json!("real"));
+        map_claims(&mut c, &user, &cl);
+        assert_eq!(c["tenant"], "acme");
+        assert_eq!(c["plan"], "pro");
+        assert_eq!(c["teams"], json!(["a", "b"]));
+        assert_eq!(c["sub"], "real", "reserved claims can't be overridden");
+        assert!(!c.contains_key("none"));
+        assert_eq!(access_ttl(&cl, 300), 900);
+        cl.attributes = json!({ "access.token.lifespan": 5 });
+        assert_eq!(access_ttl(&cl, 300), 300, "out of range falls back");
     }
 
     #[test]

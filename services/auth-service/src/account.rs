@@ -1,5 +1,5 @@
 //! Self-service: the server-rendered security console (/realms/{r}/account, SSO-cookie auth) and the
-//! Keycloak-compatible Account REST API used by the account portal (bearer auth).
+//! OIDC Account REST API used by the account portal (bearer auth).
 
 use std::sync::Arc;
 
@@ -154,7 +154,7 @@ async fn console_ctx(
             }))
         }
         found => {
-            let resp = login_for(st, &realm, jar.clone(), ret, found.is_some()).await;
+            let resp = login_for(st, &mut conn, &realm, jar.clone(), ret, found.is_some()).await;
             Ok(Err(resp.unwrap_or_else(|e| e.into_response())))
         }
     }
@@ -592,7 +592,7 @@ async fn link_start(
     crate::broker::start_link(&st, &realm, &alias, ctx.user.id, jar).await
 }
 
-// ---------- Account REST API (Keycloak shapes) ----------
+// ---------- Account REST API (auth-service shapes) ----------
 
 async fn api_user(
     st: &AppState,

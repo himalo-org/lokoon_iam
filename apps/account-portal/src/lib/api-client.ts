@@ -4,11 +4,11 @@ import type {
   ConsentRecord,
   DeleteAccountResponse,
   InAppNotification,
-  KeycloakApplication,
-  KeycloakCredentialContainer,
-  KeycloakDevice,
-  KeycloakLinkedAccount,
-  KeycloakSession,
+  IdpApplication,
+  IdpCredentialContainer,
+  IdpDevice,
+  IdpLinkedAccount,
+  IdpSession,
   OrganizationInvitation,
   PaginatedInAppNotifications,
   PersonalDataExport,
@@ -153,49 +153,49 @@ export class AccountPortalApi {
     return this.api.post<InAppNotification>(`/notifications/in-app/${notificationId}/read`);
   }
 
-  // --- Keycloak Account REST API (/realms/lokoon/account/* via /api/proxy/keycloak-account/*) ---
+  // --- auth-service Account REST API (/realms/lokoon/account/* via /api/proxy/account-api/*) ---
 
-  getKeycloakDevices(): Promise<KeycloakDevice[]> {
-    return this.api.get<KeycloakDevice[]>("/keycloak-account/sessions/devices");
+  getIdpDevices(): Promise<IdpDevice[]> {
+    return this.api.get<IdpDevice[]>("/account-api/sessions/devices");
   }
 
-  getKeycloakSessions(): Promise<KeycloakSession[]> {
-    return this.api.get<KeycloakSession[]>("/keycloak-account/sessions");
+  getIdpSessions(): Promise<IdpSession[]> {
+    return this.api.get<IdpSession[]>("/account-api/sessions");
   }
 
   terminateSession(sessionId: string): Promise<void> {
-    return this.api.delete<void>(`/keycloak-account/sessions/${encodeURIComponent(sessionId)}`);
+    return this.api.delete<void>(`/account-api/sessions/${encodeURIComponent(sessionId)}`);
   }
 
   terminateAllOtherSessions(): Promise<void> {
-    return this.api.delete<void>("/keycloak-account/sessions?current=false");
+    return this.api.delete<void>("/account-api/sessions?current=false");
   }
 
-  getKeycloakCredentials(): Promise<KeycloakCredentialContainer[]> {
-    return this.api.get<KeycloakCredentialContainer[]>("/keycloak-account/credentials");
+  getIdpCredentials(): Promise<IdpCredentialContainer[]> {
+    return this.api.get<IdpCredentialContainer[]>("/account-api/credentials");
   }
 
-  deleteKeycloakCredential(credentialId: string): Promise<void> {
-    return this.api.delete<void>(`/keycloak-account/credentials/${encodeURIComponent(credentialId)}`);
+  deleteIdpCredential(credentialId: string): Promise<void> {
+    return this.api.delete<void>(`/account-api/credentials/${encodeURIComponent(credentialId)}`);
   }
 
-  getLinkedAccounts(): Promise<KeycloakLinkedAccount[]> {
-    return this.api.get<KeycloakLinkedAccount[]>("/keycloak-account/linked-accounts");
+  getLinkedAccounts(): Promise<IdpLinkedAccount[]> {
+    return this.api.get<IdpLinkedAccount[]>("/account-api/linked-accounts");
   }
 
   unlinkSocialAccount(providerAlias: string): Promise<void> {
     return this.api.delete<void>(
-      `/keycloak-account/linked-accounts/${encodeURIComponent(providerAlias)}`
+      `/account-api/linked-accounts/${encodeURIComponent(providerAlias)}`
     );
   }
 
-  getConnectedApplications(): Promise<KeycloakApplication[]> {
-    return this.api.get<KeycloakApplication[]>("/keycloak-account/applications");
+  getConnectedApplications(): Promise<IdpApplication[]> {
+    return this.api.get<IdpApplication[]>("/account-api/applications");
   }
 
   revokeApplicationConsent(clientId: string): Promise<void> {
     return this.api.delete<void>(
-      `/keycloak-account/applications/${encodeURIComponent(clientId)}/consent`
+      `/account-api/applications/${encodeURIComponent(clientId)}/consent`
     );
   }
 

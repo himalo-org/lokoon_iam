@@ -24,6 +24,7 @@ from lokoon_auth import (
     JWTValidator,
     KeyNotFoundError,
     TokenExpiredError,
+    TokenInvalidError,
     TokenNotYetValidError,
 )
 
@@ -361,3 +362,38 @@ def test_has_role_ignores_client_roles_without_client_id() -> None:
     )
     assert not p.has_role("super_admin")
     assert p.has_role("super_admin", client_id="rogue-app")
+
+
+async def test_discovery_uses_jwks_uri_and_pins_issuer() -> None:
+    issuer = "https://auth.lokoon.local/realms/lokoon"
+    doc = {"issuer": issuer, "jwks_uri": "https://keys.lokoon.local/jwks"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/realms/lokoon/.well-known/openid-configuration"
+        return httpx.Response(200, json=doc)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        cfg = await AuthConfig.discover(issuer + "/", ["lokoon-places-api"], http_client=c)
+        assert cfg.jwks_url == "https://keys.lokoon.local/jwks" and cfg.issuer == issuer
+        doc["issuer"] = "https://evil.example/realms/lokoon"
+        with pytest.raises(InvalidIssuerError):
+            await AuthConfig.discover(issuer, ["lokoon-places-api"], http_client=c)
+
+
+async def test_extra_check_hook(rsa_keys: tuple[Any, dict[str, Any]]) -> None:
+    priv, jwk_ = rsa_keys
+    validator, _ = _make_validator([{"keys": [jwk_]}])
+
+    def tenant_pinned(p: Any) -> None:
+        if p.raw_claims.get("organization_id") != "org-42":
+            raise TokenInvalidError("wrong tenant")
+
+    validator.extra_check = tenant_pinned
+    ok = jwt.encode(_base_claims(), priv, algorithm="RS256", headers={"kid": "rsa-key-1"})
+    assert (await validator.validate_token(ok)).subject == "user-uuid-123"
+    other = {**_base_claims(), "organization_id": "org-1"}
+    bad = jwt.encode(other, priv, algorithm="RS256", headers={"kid": "rsa-key-1"})
+    with pytest.raises(TokenInvalidError, match="wrong tenant"):
+        await validator.validate_token(bad)
+    with pytest.raises(TokenInvalidError, match="wrong tenant"):
+        validator.validate_token_sync(bad)

@@ -171,7 +171,7 @@ services:
     networks:
       - lokoon-iam-net
 
-  # Lokoon's OIDC provider / IAM core (Rust, ADR 0006). Keycloak-compatible endpoints and Admin REST.
+  # Lokoon's OIDC provider / IAM core (Rust, ADR 0006). OIDC endpoints and Admin REST.
   auth-service:
     build:
       context: .
@@ -185,7 +185,14 @@ services:
       # glibc keeps one arena per thread and rarely returns memory; 2 arenas keeps RSS flat under bursts.
       MALLOC_ARENA_MAX: "2"
       ENVIRONMENT: ${ENVIRONMENT:-development}
-      KC_REALM: ${KC_REALM:-lokoon}
+      # Platform events (iam.credentials.changed, iam.session.revoked, iam.security.alert).
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
+      EVENT_WEBHOOK_URLS: ${AUTH_EVENT_WEBHOOK_URLS:-}
+      EVENT_WEBHOOK_SECRET: ${AUTH_EVENT_WEBHOOK_SECRET:-}
+      RATE_LIMIT_INTERACTIVE_PER_MINUTE: ${AUTH_RATE_LIMIT_INTERACTIVE_PER_MINUTE:-30}
+      RATE_LIMIT_TOKEN_PER_MINUTE: ${AUTH_RATE_LIMIT_TOKEN_PER_MINUTE:-600}
+      PASSWORD_BREACH_CHECK: ${AUTH_PASSWORD_BREACH_CHECK:-false}
+      AUTH_REALM: ${AUTH_REALM:-lokoon}
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8005}
       AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-dev_auth_secret_change_me_0123456789abcdef}
       POSTGRES_HOST: postgres
@@ -195,26 +202,26 @@ services:
       AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:-dev_auth_db_pass_change_me}
       BOOTSTRAP_ADMIN_EMAIL: ${AUTH_BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${AUTH_BOOTSTRAP_ADMIN_PASSWORD:-}
-      KC_CLIENT_ADMIN_WEB_SECRET: ${KC_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}
-      KC_CLIENT_PLACES_API_SECRET: ${KC_CLIENT_PLACES_API_SECRET:-dev_places_api_secret_change_me}
-      KC_CLIENT_EVENTS_API_SECRET: ${KC_CLIENT_EVENTS_API_SECRET:-dev_events_api_secret_change_me}
-      KC_CLIENT_USER_SERVICE_SECRET: ${KC_CLIENT_USER_SERVICE_SECRET:-dev_user_service_secret_change_me}
-      KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
-      KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS: ${KC_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS:-}
-      KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS: ${KC_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS:-}
-      KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS: ${KC_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS:-}
-      KC_LOKOON_ADMIN_WEB_REDIRECT_URIS: ${KC_LOKOON_ADMIN_WEB_REDIRECT_URIS:-}
-      KC_LOKOON_ADMIN_WEB_WEB_ORIGINS: ${KC_LOKOON_ADMIN_WEB_WEB_ORIGINS:-}
-      KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS: ${KC_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS:-}
-      KC_LOKOON_PLACES_WEB_REDIRECT_URIS: ${KC_LOKOON_PLACES_WEB_REDIRECT_URIS:-}
-      KC_LOKOON_PLACES_WEB_WEB_ORIGINS: ${KC_LOKOON_PLACES_WEB_WEB_ORIGINS:-}
-      KC_LOKOON_PLACES_WEB_POST_LOGOUT_URIS: ${KC_LOKOON_PLACES_WEB_POST_LOGOUT_URIS:-}
-      KC_LOKOON_EVENTS_WEB_REDIRECT_URIS: ${KC_LOKOON_EVENTS_WEB_REDIRECT_URIS:-}
-      KC_LOKOON_EVENTS_WEB_WEB_ORIGINS: ${KC_LOKOON_EVENTS_WEB_WEB_ORIGINS:-}
-      KC_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS: ${KC_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS:-}
-      KC_LOKOON_MOBILE_REDIRECT_URIS: ${KC_LOKOON_MOBILE_REDIRECT_URIS:-}
-      KC_LOKOON_MOBILE_WEB_ORIGINS: ${KC_LOKOON_MOBILE_WEB_ORIGINS:-}
-      KC_LOKOON_MOBILE_POST_LOGOUT_URIS: ${KC_LOKOON_MOBILE_POST_LOGOUT_URIS:-}
+      AUTH_CLIENT_ADMIN_WEB_SECRET: ${AUTH_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}
+      AUTH_CLIENT_PLACES_API_SECRET: ${AUTH_CLIENT_PLACES_API_SECRET:-dev_places_api_secret_change_me}
+      AUTH_CLIENT_EVENTS_API_SECRET: ${AUTH_CLIENT_EVENTS_API_SECRET:-dev_events_api_secret_change_me}
+      AUTH_CLIENT_USER_SERVICE_SECRET: ${AUTH_CLIENT_USER_SERVICE_SECRET:-dev_user_service_secret_change_me}
+      AUTH_CLIENT_IAM_MGMT_API_SECRET: ${AUTH_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
+      AUTH_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS: ${AUTH_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS:-}
+      AUTH_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS: ${AUTH_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS:-}
+      AUTH_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS: ${AUTH_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS:-}
+      AUTH_LOKOON_ADMIN_WEB_REDIRECT_URIS: ${AUTH_LOKOON_ADMIN_WEB_REDIRECT_URIS:-}
+      AUTH_LOKOON_ADMIN_WEB_WEB_ORIGINS: ${AUTH_LOKOON_ADMIN_WEB_WEB_ORIGINS:-}
+      AUTH_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS: ${AUTH_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS:-}
+      AUTH_LOKOON_PLACES_WEB_REDIRECT_URIS: ${AUTH_LOKOON_PLACES_WEB_REDIRECT_URIS:-}
+      AUTH_LOKOON_PLACES_WEB_WEB_ORIGINS: ${AUTH_LOKOON_PLACES_WEB_WEB_ORIGINS:-}
+      AUTH_LOKOON_PLACES_WEB_POST_LOGOUT_URIS: ${AUTH_LOKOON_PLACES_WEB_POST_LOGOUT_URIS:-}
+      AUTH_LOKOON_EVENTS_WEB_REDIRECT_URIS: ${AUTH_LOKOON_EVENTS_WEB_REDIRECT_URIS:-}
+      AUTH_LOKOON_EVENTS_WEB_WEB_ORIGINS: ${AUTH_LOKOON_EVENTS_WEB_WEB_ORIGINS:-}
+      AUTH_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS: ${AUTH_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS:-}
+      AUTH_LOKOON_MOBILE_REDIRECT_URIS: ${AUTH_LOKOON_MOBILE_REDIRECT_URIS:-}
+      AUTH_LOKOON_MOBILE_WEB_ORIGINS: ${AUTH_LOKOON_MOBILE_WEB_ORIGINS:-}
+      AUTH_LOKOON_MOBILE_POST_LOGOUT_URIS: ${AUTH_LOKOON_MOBILE_POST_LOGOUT_URIS:-}
       # Master-realm client for cross-realm admin (isolated realm creation). Empty in production = disabled.
       AUTH_PLATFORM_ADMIN_SECRET: ${AUTH_PLATFORM_ADMIN_SECRET:-}
       ACCOUNT_PORTAL_URL: ${ACCOUNT_PORTAL_URL:-http://localhost:3101}
@@ -272,12 +279,12 @@ services:
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       IAM_DATABASE_URL: postgresql+asyncpg://${IAM_DB_USER:-lokoon_iam_user}:${IAM_DB_PASSWORD:-dev_iam_db_pass_change_me}@postgres:5432/${IAM_DB_NAME:-lokoon_iam}
-      KC_PUBLIC_URL: ${KC_PUBLIC_URL:-http://localhost:8005}
-      KC_INTERNAL_URL: http://auth-service:8005
-      KC_REALM: ${KC_REALM:-lokoon}
-      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
-      KC_JWKS_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
-      KC_CLIENT_IAM_MGMT_API_SECRET: ${KC_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8005}
+      AUTH_INTERNAL_URL: http://auth-service:8005
+      AUTH_REALM: ${AUTH_REALM:-lokoon}
+      AUTH_ISSUER_URL: ${AUTH_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      AUTH_JWKS_URL: http://auth-service:8005/realms/${AUTH_REALM:-lokoon}/protocol/openid-connect/certs
+      AUTH_CLIENT_IAM_MGMT_API_SECRET: ${AUTH_CLIENT_IAM_MGMT_API_SECRET:-dev_iam_mgmt_api_secret_change_me}
       # Cross-realm admin (isolated realms) via the master platform-admin client (auth-service's dev default;
       # production has no default there, so the client stays disabled unless the secret is set on both).
       AUTH_PLATFORM_ADMIN_SECRET: ${AUTH_PLATFORM_ADMIN_SECRET:-dev_platform_admin_secret_change_me}
@@ -317,8 +324,8 @@ services:
       USER_DB_NAME: ${USER_DB_NAME:-lokoon_user_service}
       USER_DB_USER: ${USER_DB_USER:-lokoon_user_service_user}
       USER_DB_PASSWORD: ${USER_DB_PASSWORD:-dev_user_db_pass_change_me}
-      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
-      KC_JWKS_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      AUTH_ISSUER_URL: ${AUTH_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      AUTH_JWKS_URL: http://auth-service:8005/realms/${AUTH_REALM:-lokoon}/protocol/openid-connect/certs
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_AMQP_HOST_PORT: "5672"
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-lokoon_mq}
@@ -363,8 +370,8 @@ services:
       SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
       SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
-      AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
-      AUTH_JWKS_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      AUTH_ISSUER: ${AUTH_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      AUTH_JWKS_URL: http://auth-service:8005/realms/${AUTH_REALM:-lokoon}/protocol/openid-connect/certs
       OTEL_ENABLED: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     ports:
@@ -395,8 +402,8 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+asyncpg://${AUDIT_DB_USER:-lokoon_audit_user}:${AUDIT_DB_PASSWORD:-dev_audit_db_pass_change_me}@postgres:5432/${AUDIT_DB_NAME:-lokoon_audit}
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
-      AUTH_ISSUER: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
-      AUTH_JWKS_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}/protocol/openid-connect/certs
+      AUTH_ISSUER: ${AUTH_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      AUTH_JWKS_URL: http://auth-service:8005/realms/${AUTH_REALM:-lokoon}/protocol/openid-connect/certs
       OTEL_ENABLED: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     ports:
@@ -417,7 +424,7 @@ services:
         # NEXT_PUBLIC_* are inlined into the browser bundle at build time.
         PUBLIC_ENV: |
           NEXT_PUBLIC_PORTAL_URL=${ACCOUNT_PORTAL_PUBLIC_URL:-http://localhost:3101}
-          NEXT_PUBLIC_OIDC_ISSUER=${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+          NEXT_PUBLIC_OIDC_ISSUER=${AUTH_ISSUER_URL:-http://localhost:8005/realms/lokoon}
     container_name: lokoon-iam-account-portal
     profiles: ["apps"]
     restart: unless-stopped
@@ -426,12 +433,12 @@ services:
         condition: service_healthy
     environment:
       NEXT_PUBLIC_PORTAL_URL: ${ACCOUNT_PORTAL_PUBLIC_URL:-http://localhost:3101}
-      NEXT_PUBLIC_OIDC_ISSUER: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      NEXT_PUBLIC_OIDC_ISSUER: ${AUTH_ISSUER_URL:-http://localhost:8005/realms/lokoon}
       USER_SERVICE_URL: http://user-service:8002
       NOTIFICATION_SERVICE_URL: http://notification-service:8003
       IAM_MANAGEMENT_API_URL: http://iam-management-api:8001
       AUDIT_SERVICE_URL: http://audit-service:8004
-      KEYCLOAK_ISSUER_URL: http://auth-service:8005/realms/${KC_REALM:-lokoon}
+      AUTH_ISSUER_URL: http://auth-service:8005/realms/${AUTH_REALM:-lokoon}
     ports:
       - "127.0.0.1:${ACCOUNT_PORTAL_PORT:-3101}:3101"
     networks:
@@ -449,12 +456,12 @@ services:
         condition: service_healthy
     environment:
       NEXT_PUBLIC_APP_URL: ${ADMIN_PUBLIC_URL:-http://localhost:3102}
-      NEXT_PUBLIC_KEYCLOAK_ISSUER: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
-      KC_ISSUER_URL: ${KC_ISSUER_URL:-http://localhost:8005/realms/lokoon}
-      KC_INTERNAL_URL: http://auth-service:8005
-      KC_REALM: ${KC_REALM:-lokoon}
-      KC_CLIENT_ID: lokoon-admin-web
-      KC_CLIENT_ADMIN_WEB_SECRET: ${KC_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}
+      NEXT_PUBLIC_AUTH_ISSUER: ${AUTH_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      AUTH_ISSUER_URL: ${AUTH_ISSUER_URL:-http://localhost:8005/realms/lokoon}
+      AUTH_INTERNAL_URL: http://auth-service:8005
+      AUTH_REALM: ${AUTH_REALM:-lokoon}
+      AUTH_CLIENT_ID: lokoon-admin-web
+      AUTH_CLIENT_ADMIN_WEB_SECRET: ${AUTH_CLIENT_ADMIN_WEB_SECRET:-dev_admin_web_secret_change_me}
       ADMIN_BFF_SESSION_SECRET: ${ADMIN_BFF_SESSION_SECRET:-dev_admin_bff_session_secret_32bytes_min_change_me}
       IAM_API_URL: http://iam-management-api:8001
       USER_SERVICE_URL: http://user-service:8002

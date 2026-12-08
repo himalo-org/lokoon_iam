@@ -37,6 +37,10 @@ pub enum Error {
     TokenType(String),
     /// JWKS or token endpoint unreachable / bad response.
     Upstream(String),
+    /// The custom check (`Validator::with_check`) refused the token.
+    Rejected(String),
+    /// Valid token, but missing a required role or scope.
+    Forbidden,
 }
 
 impl std::fmt::Display for Error {
@@ -53,6 +57,8 @@ impl std::fmt::Display for Error {
             Error::Audience => write!(f, "audience not accepted"),
             Error::TokenType(t) => write!(f, "token type not accepted: {t}"),
             Error::Upstream(m) => write!(f, "identity provider error: {m}"),
+            Error::Rejected(m) => write!(f, "token rejected: {m}"),
+            Error::Forbidden => write!(f, "insufficient role or scope"),
         }
     }
 }
@@ -82,7 +88,35 @@ impl Config {
             min_refresh_interval: Duration::from_secs(10),
         }
     }
+
+    /// Reads `jwks_uri` from the issuer's OIDC discovery document (and checks it names this
+    /// issuer), so any IdP path layout works.
+    pub async fn discover(issuer: &str, audience: &str) -> Result<Self, Error> {
+        let mut cfg = Config::new(issuer, audience);
+        let up = |e: reqwest::Error| Error::Upstream(e.to_string());
+        let doc: Value = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(up)?
+            .get(format!("{}/.well-known/openid-configuration", cfg.issuer))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(up)?
+            .json()
+            .await
+            .map_err(up)?;
+        let iss = doc["issuer"].as_str().unwrap_or("").trim_end_matches('/');
+        let jwks = doc["jwks_uri"].as_str().unwrap_or("");
+        if iss != cfg.issuer || jwks.is_empty() {
+            return Err(Error::Issuer);
+        }
+        cfg.jwks_url = jwks.into();
+        Ok(cfg)
+    }
 }
+
+type Check = std::sync::Arc<dyn Fn(&Principal) -> Result<(), String> + Send + Sync>;
 
 /// The authenticated caller, built from a validated access token.
 #[derive(Debug, Clone)]
@@ -192,6 +226,7 @@ pub struct Validator {
     http: reqwest::Client,
     keys: RwLock<Keys>,
     refresh: Mutex<()>,
+    check: Option<Check>,
 }
 
 const ALLOWED: [Algorithm; 2] = [Algorithm::RS256, Algorithm::ES256];
@@ -210,7 +245,24 @@ impl Validator {
                 last_attempt: None,
             }),
             refresh: Mutex::new(()),
+            check: None,
         }
+    }
+
+    /// Runs after all standard checks; `Err(reason)` rejects the token with [`Error::Rejected`].
+    /// For tenant pinning, required MFA (`p.claims["acr"]`), allow-listed clients, ...
+    pub fn with_check(
+        mut self,
+        f: impl Fn(&Principal) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.check = Some(std::sync::Arc::new(f));
+        self
+    }
+
+    /// Use your own client (proxy, custom CA, timeouts, tracing middleware).
+    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
+        self.http = http;
+        self
     }
 
     /// Accepts a raw token or an `Authorization` header value (`Bearer ...`).
@@ -268,7 +320,11 @@ impl Validator {
         {
             return Err(Error::TokenType("ID token".into()));
         }
-        Principal::from_claims(claims)
+        let p = Principal::from_claims(claims)?;
+        if let Some(check) = &self.check {
+            check(&p).map_err(Error::Rejected)?;
+        }
+        Ok(p)
     }
 
     async fn key(&self, kid: &str) -> Result<(DecodingKey, Algorithm), Error> {
@@ -417,3 +473,85 @@ impl ClientCredentials {
 
 #[cfg(test)]
 mod tests;
+
+/// Axum integration (`features = ["axum"]`): an extractor that validates the bearer token.
+///
+/// ```ignore
+/// async fn handler(Authenticated(p): Authenticated) -> String { p.subject }
+/// async fn admin(a: Authenticated) -> Result<String, Rejection> {
+///     Ok(a.require_role("places.admin")?.subject.clone())
+/// }
+/// // state: anything with `Arc<Validator>: FromRef<S>`, e.g. `Router::new().with_state(Arc::new(v))`.
+/// ```
+#[cfg(feature = "axum")]
+pub mod axum {
+    use super::{Error, Principal, Validator};
+    use ::axum::extract::{FromRef, FromRequestParts};
+    use ::axum::http::{header, request::Parts, StatusCode};
+    use ::axum::response::{IntoResponse, Response};
+    use std::sync::Arc;
+
+    pub struct Authenticated(pub Principal);
+
+    /// 401 (with `WWW-Authenticate`), 403 for [`Error::Forbidden`], 503 for [`Error::Upstream`].
+    #[derive(Debug)]
+    pub struct Rejection(pub Error);
+
+    impl IntoResponse for Rejection {
+        fn into_response(self) -> Response {
+            let (status, challenge) = match self.0 {
+                Error::Upstream(_) => (StatusCode::SERVICE_UNAVAILABLE, None),
+                Error::Forbidden => (
+                    StatusCode::FORBIDDEN,
+                    Some(r#"Bearer error="insufficient_scope""#),
+                ),
+                _ => (
+                    StatusCode::UNAUTHORIZED,
+                    Some(r#"Bearer error="invalid_token""#),
+                ),
+            };
+            let mut r = (status, self.0.to_string()).into_response();
+            if let Some(c) = challenge {
+                r.headers_mut().insert(
+                    header::WWW_AUTHENTICATE,
+                    header::HeaderValue::from_static(c),
+                );
+            }
+            r
+        }
+    }
+
+    impl<S> FromRequestParts<S> for Authenticated
+    where
+        Arc<Validator>: FromRef<S>,
+        S: Send + Sync,
+    {
+        type Rejection = Rejection;
+
+        async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Rejection> {
+            let v = Arc::<Validator>::from_ref(state);
+            let h = parts
+                .headers
+                .get(header::AUTHORIZATION)
+                .and_then(|h| h.to_str().ok())
+                .unwrap_or("");
+            v.validate(h).await.map(Authenticated).map_err(Rejection)
+        }
+    }
+
+    impl Authenticated {
+        pub fn require_role(&self, role: &str) -> Result<&Principal, Rejection> {
+            self.require(|p| p.has_role(role))
+        }
+        pub fn require_scope(&self, scope: &str) -> Result<&Principal, Rejection> {
+            self.require(|p| p.has_scope(scope))
+        }
+        pub fn require(&self, allow: impl Fn(&Principal) -> bool) -> Result<&Principal, Rejection> {
+            if allow(&self.0) {
+                Ok(&self.0)
+            } else {
+                Err(Rejection(Error::Forbidden))
+            }
+        }
+    }
+}

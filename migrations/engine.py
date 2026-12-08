@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from migrations.keycloak_sync import InMemoryKeycloakAdmin, MigrationKeycloakProtocol
+from migrations.idp_sync import InMemoryIdpAdmin, MigrationIdpProtocol
 from migrations.models import (
     MigrationExecutionResult,
     MigrationPlan,
@@ -17,7 +17,7 @@ from migrations.models import (
 
 @dataclass
 class _BatchJournal:
-    created_kc_users: list[str] = field(default_factory=list)
+    created_idp_users: list[str] = field(default_factory=list)
     created_mappings: list[tuple[str, str]] = field(default_factory=list)
     created_user_ids: list[uuid.UUID] = field(default_factory=list)
     created_org_slugs: list[str] = field(default_factory=list)
@@ -25,10 +25,10 @@ class _BatchJournal:
 
 
 class MigrationEngine:
-    """Executes MigrationPlan idempotently against Keycloak and records mappings/rollbacks."""
+    """Executes MigrationPlan idempotently against auth-service and records mappings/rollbacks."""
 
-    def __init__(self, keycloak: MigrationKeycloakProtocol | None = None) -> None:
-        self.keycloak: MigrationKeycloakProtocol = keycloak or InMemoryKeycloakAdmin()
+    def __init__(self, idp: MigrationIdpProtocol | None = None) -> None:
+        self.idp: MigrationIdpProtocol = idp or InMemoryIdpAdmin()
         self.mappings: dict[tuple[str, str], dict[str, Any]] = {}
         self.user_profiles: dict[uuid.UUID, dict[str, Any]] = {}
         self.organizations: dict[str, dict[str, Any]] = {}
@@ -96,53 +96,53 @@ class MigrationEngine:
                 journal.created_user_ids.append(user.global_user_id)
                 result.users_created += 1
 
-            kc_user_id: str | None = None
+            idp_user_id: str | None = None
             if user.email:
-                found = await self.keycloak.search_users(email=user.email)
+                found = await self.idp.search_users(email=user.email)
                 if found:
-                    kc_user_id = str(found[0]["id"])
-                    result.keycloak_users_reused += 1
-            if kc_user_id is None:
-                found_by_uname = await self.keycloak.search_users(username=user.username)
+                    idp_user_id = str(found[0]["id"])
+                    result.idp_users_reused += 1
+            if idp_user_id is None:
+                found_by_uname = await self.idp.search_users(username=user.username)
                 if found_by_uname:
-                    kc_user_id = str(found_by_uname[0]["id"])
-                    result.keycloak_users_reused += 1
+                    idp_user_id = str(found_by_uname[0]["id"])
+                    result.idp_users_reused += 1
 
-            if kc_user_id is None:
-                kc_payload: dict[str, Any] = {
+            if idp_user_id is None:
+                idp_payload: dict[str, Any] = {
                     "username": user.username,
                     "enabled": user.status == "active",
                     "emailVerified": user.email_verified,
                     "attributes": {"global_user_id": [str(user.global_user_id)]},
                 }
                 if user.email:
-                    kc_payload["email"] = user.email
+                    idp_payload["email"] = user.email
                 if user.full_name:
                     parts = user.full_name.strip().split(maxsplit=1)
-                    kc_payload["firstName"] = parts[0]
+                    idp_payload["firstName"] = parts[0]
                     if len(parts) > 1:
-                        kc_payload["lastName"] = parts[1]
+                        idp_payload["lastName"] = parts[1]
                 if user.required_actions:
-                    kc_payload["requiredActions"] = list(user.required_actions)
-                kc_user_id = await self.keycloak.create_user(kc_payload)
-                journal.created_kc_users.append(kc_user_id)
-                result.keycloak_users_created += 1
+                    idp_payload["requiredActions"] = list(user.required_actions)
+                idp_user_id = await self.idp.create_user(idp_payload)
+                journal.created_idp_users.append(idp_user_id)
+                result.idp_users_created += 1
 
             if user.realm_roles:
-                await self.keycloak.assign_realm_roles(kc_user_id, list(user.realm_roles))
+                await self.idp.assign_realm_roles(idp_user_id, list(user.realm_roles))
                 result.role_assignments_upserted += len(user.realm_roles)
 
             for client_id, roles in user.client_roles.items():
                 if roles:
-                    await self.keycloak.assign_client_roles(kc_user_id, client_id, list(roles))
+                    await self.idp.assign_client_roles(idp_user_id, client_id, list(roles))
                     result.role_assignments_upserted += len(roles)
 
             for fed in user.federated_identities:
                 provider = fed.get("provider")
                 sub = fed.get("provider_subject")
                 if provider and sub:
-                    await self.keycloak.add_federated_identity(
-                        kc_user_id,
+                    await self.idp.add_federated_identity(
+                        idp_user_id,
                         provider,
                         sub,
                         user.email or user.username,
@@ -164,7 +164,7 @@ class MigrationEngine:
                         "source_system": link.source_system.value,
                         "source_user_id": link.source_user_id,
                         "global_user_id": str(user.global_user_id),
-                        "keycloak_user_id": kc_user_id,
+                        "idp_user_id": idp_user_id,
                         "email": link.email,
                         "verification_status": link.verification_status,
                         "migration_state": "completed",
@@ -187,9 +187,9 @@ class MigrationEngine:
                 gid = uuid.UUID(str(m["global_user_id"]))
                 if gid not in self.user_profiles:
                     report.missing_user_profiles += 1
-                kc_id = m.get("keycloak_user_id")
-                if not kc_id or await self.keycloak.get_user(str(kc_id)) is None:
-                    report.missing_keycloak_users += 1
+                idp_id = m.get("idp_user_id")
+                if not idp_id or await self.idp.get_user(str(idp_id)) is None:
+                    report.missing_idp_users += 1
             elif state == "conflict":
                 report.conflict_mappings += 1
 
@@ -218,8 +218,8 @@ class MigrationEngine:
             if self.organizations.pop(slug, None) is not None:
                 res.organizations_deleted += 1
 
-        for kc_id in journal.created_kc_users:
-            await self.keycloak.delete_user(kc_id)
-            res.keycloak_users_deleted += 1
+        for idp_id in journal.created_idp_users:
+            await self.idp.delete_user(idp_id)
+            res.idp_users_deleted += 1
 
         return res

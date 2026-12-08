@@ -21,7 +21,7 @@ function resolveUpstreamTarget(pathParts: string[], search: string): string | nu
   const userBase = (process.env.USER_SERVICE_URL ?? "http://127.0.0.1:8002").replace(/\/+$/, "");
   const notifBase = (process.env.NOTIFICATION_SERVICE_URL ?? "http://127.0.0.1:8003").replace(/\/+$/, "");
   const iamBase = (process.env.IAM_MANAGEMENT_API_URL ?? "http://127.0.0.1:8001").replace(/\/+$/, "");
-  const kcIssuer = (process.env.KEYCLOAK_ISSUER_URL ?? "http://localhost:8005/realms/lokoon").replace(/\/+$/, "");
+  const kcIssuer = (process.env.AUTH_ISSUER_URL ?? "http://localhost:8005/realms/lokoon").replace(/\/+$/, "");
 
   switch (prefix) {
     case "users":
@@ -30,7 +30,7 @@ function resolveUpstreamTarget(pathParts: string[], search: string): string | nu
       return `${notifBase}/api/v1/notifications/${subPath}${search}`;
     case "iam":
       return `${iamBase}/api/v1/${subPath}${search}`;
-    case "keycloak-account":
+    case "account-api":
       return `${kcIssuer}/account/${subPath}${search}`;
     default:
       return null;

@@ -1,4 +1,4 @@
-"""Keycloak JWKS bridge, role mapper, and user-service gRPC lookup for Lokoon Places."""
+"""auth-service JWKS bridge, role mapper, and user-service gRPC lookup for Lokoon Places."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ class PlacesPrincipal:
     """Normalized identity context consumed by Lokoon Places APIs."""
 
     global_user_id: str | None
-    keycloak_sub: str
+    idp_sub: str
     legacy_actor_id: str | None
     actor_type: str  # "staff" | "visitor"
     email: str | None
@@ -45,7 +45,7 @@ class PlacesPrincipal:
     places_roles: frozenset[str] = field(default_factory=frozenset)
     organization_roles: frozenset[str] = field(default_factory=frozenset)
     permissions: frozenset[str] = field(default_factory=frozenset)
-    auth_source: str = "keycloak"
+    auth_source: str = "lokoon-iam"
 
 
 def map_principal_to_places(
@@ -53,7 +53,7 @@ def map_principal_to_places(
     *,
     legacy_actor_id: str | None = None,
 ) -> PlacesPrincipal:
-    """Translate a validated Keycloak AuthenticatedPrincipal into a PlacesPrincipal."""
+    """Translate a validated auth-service AuthenticatedPrincipal into a PlacesPrincipal."""
     places_roles = set(principal.client_roles.get(PLACES_CLIENT_ID, ()))
     for r in principal.all_roles:
         if r.startswith("places."):
@@ -82,7 +82,7 @@ def map_principal_to_places(
 
     return PlacesPrincipal(
         global_user_id=principal.global_user_id,
-        keycloak_sub=principal.subject,
+        idp_sub=principal.subject,
         legacy_actor_id=resolved_legacy_id,
         actor_type=actor_type,
         email=principal.email,
@@ -91,12 +91,12 @@ def map_principal_to_places(
         places_roles=frozenset(places_roles),
         organization_roles=principal.organization_roles,
         permissions=frozenset(perms),
-        auth_source="keycloak",
+        auth_source="lokoon-iam",
     )
 
 
 class PlacesAuthBridge:
-    """Verifies Keycloak RS256/ES256 tokens (with optional legacy EdDSA transition fallback)."""
+    """Verifies auth-service RS256/ES256 tokens (with optional legacy EdDSA transition fallback)."""
 
     def __init__(
         self,
@@ -109,8 +109,8 @@ class PlacesAuthBridge:
         self.revocation_filter = revocation_filter or RevokedTokenBloomFilter()
         self.validator = validator or JWTValidator(
             AuthConfig(
-                issuer=self.settings.kc_issuer_url,
-                jwks_url=self.settings.kc_jwks_url,
+                issuer=self.settings.auth_issuer_url,
+                jwks_url=self.settings.auth_jwks_url,
                 audiences=(self.settings.audience, "lokoon-places-web"),
             ),
             revocation_filter=self.revocation_filter,
@@ -120,12 +120,12 @@ class PlacesAuthBridge:
         try:
             principal = await self.validator.validate_token(token)
             return map_principal_to_places(principal)
-        except Exception as kc_err:
+        except Exception as idp_err:
             if (
                 self.settings.enable_legacy_eddsa_transition
                 and self.settings.legacy_eddsa_public_key_pem
             ):
-                return self._verify_legacy_eddsa(token, kc_err)
+                return self._verify_legacy_eddsa(token, idp_err)
             raise
 
     def _verify_legacy_eddsa(self, token: str, original_err: Exception) -> PlacesPrincipal:
@@ -142,7 +142,7 @@ class PlacesAuthBridge:
             )
         except Exception as exc:
             raise TokenInvalidError(
-                f"Both Keycloak and legacy Places EdDSA verification failed: {original_err}"
+                f"Both auth-service and legacy Places EdDSA verification failed: {original_err}"
             ) from exc
 
         legacy_roles = [str(r) for r in claims.get("roles", [])]
@@ -154,7 +154,7 @@ class PlacesAuthBridge:
         sub = str(claims["sub"])
         return PlacesPrincipal(
             global_user_id=claims.get("global_user_id"),
-            keycloak_sub=sub,
+            idp_sub=sub,
             legacy_actor_id=sub,
             actor_type="visitor" if sub.startswith("vis_") else "staff",
             email=claims.get("email"),

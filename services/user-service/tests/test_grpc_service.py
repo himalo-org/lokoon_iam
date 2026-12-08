@@ -56,11 +56,11 @@ async def grpc_channel_and_client(
 
 async def _seed_user(factory: async_sessionmaker[AsyncSession]) -> UserProfileModel:
     uid = uuid4()
-    kc_id = uuid4()
+    idp_id = uuid4()
     org_id = uuid4()
     user = UserProfileModel(
         global_user_id=uid,
-        keycloak_user_id=kc_id,
+        idp_user_id=idp_id,
         username="alice.wonder",
         full_name="Alice Wonder",
         first_name="Alice",
@@ -292,9 +292,9 @@ async def test_grpc_all_8_rpcs_end_to_end(
         realm_roles=[],
     )
 
-    # 1. GetUser by keycloak_id, email, username
-    by_kc = await client.get_user(keycloak_id=str(user.keycloak_user_id), bearer_token=svc_token)
-    assert by_kc.user.id == str(user.global_user_id)
+    # 1. GetUser by idp_id, email, username
+    by_idp = await client.get_user(idp_id=str(user.idp_user_id), bearer_token=svc_token)
+    assert by_idp.user.id == str(user.global_user_id)
     by_email = await client.get_user(email="ALICE@LOKOON.IO", bearer_token=svc_token)
     assert by_email.user.id == str(user.global_user_id)
     by_uname = await client.get_user(username="alice.wonder", bearer_token=svc_token)

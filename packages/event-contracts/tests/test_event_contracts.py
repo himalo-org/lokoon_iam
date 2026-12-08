@@ -23,7 +23,7 @@ from lokoon_events import (
 from pydantic import ValidationError
 
 SAMPLE_PAYLOADS: dict[IamEventType, dict[str, Any]] = {
-    IamEventType.USER_CREATED: {"user_id": "u-1", "keycloak_id": "kc-1", "username": "alice"},
+    IamEventType.USER_CREATED: {"user_id": "u-1", "idp_id": "auth-1", "username": "alice"},
     IamEventType.USER_UPDATED: {"user_id": "u-1", "changed_fields": ["display_name"]},
     IamEventType.USER_VERIFIED: {
         "user_id": "u-1",

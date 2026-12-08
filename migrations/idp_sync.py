@@ -1,4 +1,4 @@
-"""Keycloak 26 Admin REST client and in-memory double for account migration."""
+"""auth-service Admin REST client and in-memory double for account migration."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any, Protocol
 import httpx
 
 
-class MigrationKeycloakProtocol(Protocol):
+class MigrationIdpProtocol(Protocol):
     async def search_users(
         self, *, email: str | None = None, username: str | None = None
     ) -> list[dict[str, Any]]: ...
@@ -26,8 +26,8 @@ class MigrationKeycloakProtocol(Protocol):
     ) -> None: ...
 
 
-class InMemoryKeycloakAdmin:
-    """In-memory Keycloak Admin double for unit testing without network calls."""
+class InMemoryIdpAdmin:
+    """In-memory auth-service Admin double for unit testing without network calls."""
 
     def __init__(self) -> None:
         self.users: dict[str, dict[str, Any]] = {}
@@ -89,15 +89,15 @@ class InMemoryKeycloakAdmin:
         )
 
 
-class MigrationKeycloakClient:
-    """Async httpx Keycloak 26 Admin REST client for account migration & rollback."""
+class MigrationIdpClient:
+    """Async httpx auth-service Admin REST client for account migration & rollback."""
 
     def __init__(
         self,
         *,
         base_url: str = "http://127.0.0.1:8180",
         realm: str = "lokoon",
-        admin_username: str = "kc-bootstrap-admin",
+        admin_username: str = "auth-bootstrap-admin",
         admin_password: str = "DevAdminChangeMe!2026",
         client_id: str | None = None,
         client_secret: str | None = None,

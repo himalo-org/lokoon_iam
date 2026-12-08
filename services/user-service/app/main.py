@@ -40,7 +40,7 @@ def create_app(
 
     if jwt_validator is None:
         auth_cfg = AuthConfig(
-            issuer=cfg.kc_issuer_url,
+            issuer=cfg.auth_issuer_url,
             jwks_url=cfg.resolved_jwks_url,
             audiences=cfg.resolved_audiences,
             leeway_seconds=cfg.auth_leeway_seconds,

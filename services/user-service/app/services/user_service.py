@@ -121,7 +121,7 @@ def serialize_user_profile(user: UserProfileModel, tier: PiiTier) -> UserProfile
     """Map a UserProfileModel to UserProfileResponse respecting PII minimization tier."""
     base = {
         "global_user_id": user.global_user_id,
-        "keycloak_user_id": user.keycloak_user_id,
+        "idp_user_id": user.idp_user_id,
         "username": user.username,
         "display_name": user.display_name or user.full_name,
         "avatar_url": user.avatar_url,
@@ -180,7 +180,7 @@ async def get_user_by_identifier(
     session: AsyncSession,
     *,
     user_id: UUID | str | None = None,
-    keycloak_id: UUID | str | None = None,
+    idp_id: UUID | str | None = None,
     email: str | None = None,
     username: str | None = None,
 ) -> UserProfileModel | None:
@@ -192,14 +192,14 @@ async def get_user_by_identifier(
         stmt = stmt.where(
             or_(
                 UserProfileModel.global_user_id == parsed,
-                UserProfileModel.keycloak_user_id == parsed,
+                UserProfileModel.idp_user_id == parsed,
             )
         )
-    elif keycloak_id is not None:
-        parsed = _parse_uuid_safe(keycloak_id)
+    elif idp_id is not None:
+        parsed = _parse_uuid_safe(idp_id)
         if parsed is None:
             return None
-        stmt = stmt.where(UserProfileModel.keycloak_user_id == parsed)
+        stmt = stmt.where(UserProfileModel.idp_user_id == parsed)
     elif email is not None:
         stmt = stmt.where(func.lower(UserProfileModel.email) == email.strip().lower())
     elif username is not None:
@@ -252,13 +252,13 @@ async def get_or_provision_me(
 ) -> UserProfileModel:
     """Resolve authenticated caller's profile, auto-provisioning on first login if needed."""
     candidate_id = _parse_uuid_safe(principal.global_user_id) or _parse_uuid_safe(principal.subject)
-    kc_id = _parse_uuid_safe(principal.keycloak_id) or _parse_uuid_safe(principal.subject)
+    idp_id = _parse_uuid_safe(principal.idp_id) or _parse_uuid_safe(principal.subject)
 
     user: UserProfileModel | None = None
     if candidate_id is not None:
         user = await get_user_by_identifier(session, user_id=candidate_id)
-    if user is None and kc_id is not None:
-        user = await get_user_by_identifier(session, keycloak_id=kc_id)
+    if user is None and idp_id is not None:
+        user = await get_user_by_identifier(session, idp_id=idp_id)
     if user is not None:
         return user
 
@@ -273,7 +273,7 @@ async def get_or_provision_me(
     email_norm = principal.email.strip().lower() if principal.email else None
     user = UserProfileModel(
         global_user_id=global_id,
-        keycloak_user_id=kc_id,
+        idp_user_id=idp_id,
         username=principal.username,
         full_name=full_name,
         first_name=first_name,
@@ -295,7 +295,7 @@ async def get_or_provision_me(
         aggregate_version=1,
         payload=UserCreatedPayload(
             user_id=str(user.global_user_id),
-            keycloak_id=str(user.keycloak_user_id) if user.keycloak_user_id else None,
+            idp_id=str(user.idp_user_id) if user.idp_user_id else None,
             username=user.username,
             email_verified=user.email_verified,
             status=user.status,
@@ -319,7 +319,7 @@ async def create_user_profile(
     global_id = data.global_user_id or uuid4()
     user = UserProfileModel(
         global_user_id=global_id,
-        keycloak_user_id=data.keycloak_user_id,
+        idp_user_id=data.idp_user_id,
         username=data.username,
         full_name=data.full_name,
         first_name=data.first_name,
@@ -353,7 +353,7 @@ async def create_user_profile(
         aggregate_version=1,
         payload=UserCreatedPayload(
             user_id=str(user.global_user_id),
-            keycloak_id=str(user.keycloak_user_id) if user.keycloak_user_id else None,
+            idp_id=str(user.idp_user_id) if user.idp_user_id else None,
             username=user.username,
             email_verified=user.email_verified,
             status=user.status,
@@ -365,7 +365,7 @@ async def create_user_profile(
     except IntegrityError as exc:
         await session.rollback()
         raise ConflictError(
-            "User with conflicting email, username, or keycloak_user_id already exists"
+            "User with conflicting email, username, or idp_user_id already exists"
         ) from exc
     await session.refresh(user)
     return user

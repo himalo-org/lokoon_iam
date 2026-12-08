@@ -89,8 +89,8 @@ def _principal_user_ids(principal: AuthenticatedPrincipal) -> set[str]:
     ids = {principal.subject}
     if principal.global_user_id:
         ids.add(principal.global_user_id)
-    if principal.keycloak_id:
-        ids.add(principal.keycloak_id)
+    if principal.idp_id:
+        ids.add(principal.idp_id)
     return ids
 
 

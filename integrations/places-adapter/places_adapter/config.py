@@ -9,8 +9,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class PlacesAdapterSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="PLACES_ADAPTER_", extra="ignore")
 
-    kc_issuer_url: str = Field(default="http://localhost:8005/realms/lokoon")
-    kc_jwks_url: str = Field(
+    auth_issuer_url: str = Field(default="http://localhost:8005/realms/lokoon")
+    auth_jwks_url: str = Field(
         default="http://localhost:8005/realms/lokoon/protocol/openid-connect/certs"
     )
     audience: str = Field(default="lokoon-places-api")

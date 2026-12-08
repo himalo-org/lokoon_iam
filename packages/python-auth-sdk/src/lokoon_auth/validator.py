@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,15 +26,20 @@ from lokoon_auth.models import AuthConfig, AuthenticatedPrincipal
 
 
 class JWTValidator:
-    """Validates OIDC/Keycloak access tokens against JWKS with strict security checks."""
+    """Validates OIDC/auth-service access tokens against JWKS with strict security checks."""
 
     def __init__(
         self,
         config: AuthConfig,
         jwks_cache: JWKSCache | None = None,
         revocation_filter: RevokedTokenBloomFilter | None = None,
+        extra_check: Callable[[AuthenticatedPrincipal], None] | None = None,
     ) -> None:
+        """``extra_check`` runs after all standard checks; raise an ``AuthError`` subclass
+        (e.g. ``TokenInvalidError`` or ``InsufficientPermissionsError``) to reject the token.
+        Use it for tenant pinning, required MFA (``principal.raw_claims["acr"]``) and the like."""
         self.config = config
+        self.extra_check = extra_check
         self.jwks_cache = jwks_cache or JWKSCache(
             config.jwks_url,
             ttl_seconds=config.jwks_cache_ttl_seconds,
@@ -153,7 +158,7 @@ class JWTValidator:
             audiences=audiences,
             token_type=claims.get("typ"),
             global_user_id=_opt_str(claims.get("global_user_id")) or sub,
-            keycloak_id=_opt_str(claims.get("keycloak_id")) or sub,
+            idp_id=_opt_str(claims.get("idp_id")) or sub,
             username=_opt_str(claims.get("preferred_username")) or _opt_str(claims.get("username")),
             email=_opt_str(claims.get("email")),
             email_verified=bool(claims.get("email_verified", False)),
@@ -182,6 +187,8 @@ class JWTValidator:
             and await self.revocation_filter.is_revoked(principal.jti)
         ):
             raise TokenInvalidError("JWT has been revoked")
+        if self.extra_check is not None:
+            self.extra_check(principal)
         return principal
 
     def validate_token_sync(self, token: str) -> AuthenticatedPrincipal:
@@ -195,6 +202,8 @@ class JWTValidator:
             and self.revocation_filter.is_revoked_sync(principal.jti)
         ):
             raise TokenInvalidError("JWT has been revoked")
+        if self.extra_check is not None:
+            self.extra_check(principal)
         return principal
 
 

@@ -16,9 +16,9 @@ from lokoon_events import (
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.keycloak_admin import KeycloakAdminProtocol
+from app.clients.idp_admin import IdpAdminProtocol
 from app.core.database import get_db
-from app.core.deps import get_keycloak_admin
+from app.core.deps import get_idp_admin
 from app.core.exceptions import ConflictError, NotFoundError
 from app.core.security import (
     enforce_org_resource_access,
@@ -126,7 +126,7 @@ async def rotate_service_account_secret(
     body: SecretRotationRequest = SecretRotationRequest(),
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:service_accounts:write")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> SecretRotationResponse:
     enforce_step_up_mfa(principal)
     sa_obj = (
@@ -138,10 +138,10 @@ async def rotate_service_account_secret(
     if sa_obj.status == "revoked":
         raise ConflictError("Cannot rotate secret for a revoked service account")
 
-    clients = await kc.list_clients(client_id=sa_obj.client_id)
+    clients = await idp.list_clients(client_id=sa_obj.client_id)
     new_secret: str | None = None
     if clients and clients[0].get("id"):
-        rot = await kc.rotate_client_secret(clients[0]["id"])
+        rot = await idp.rotate_client_secret(clients[0]["id"])
         new_secret = rot.get("value")
     if not new_secret:
         new_secret = f"lok_sa_{secrets.token_urlsafe(32)}"
@@ -222,7 +222,7 @@ async def revoke_service_account(
     body: ServiceAccountRevokeRequest = ServiceAccountRevokeRequest(),
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:service_accounts:write")),
     session: AsyncSession = Depends(get_db),
-    kc: KeycloakAdminProtocol = Depends(get_keycloak_admin),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> ServiceAccount:
     enforce_step_up_mfa(principal)
     sa_obj = (
@@ -253,9 +253,9 @@ async def revoke_service_account(
         cred.status = "revoked"
         cred.revoked_at = now
 
-    clients = await kc.list_clients(client_id=sa_obj.client_id)
+    clients = await idp.list_clients(client_id=sa_obj.client_id)
     if clients and clients[0].get("id"):
-        await kc.update_client(clients[0]["id"], {"enabled": False})
+        await idp.update_client(clients[0]["id"], {"enabled": False})
 
     await session.flush()
     await enqueue_outbox_event(

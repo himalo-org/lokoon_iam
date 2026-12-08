@@ -258,3 +258,85 @@ func TestMiddleware(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscovery(t *testing.T) {
+	var issuer string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/realms/x/.well-known/openid-configuration" {
+			w.WriteHeader(404)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": "https://keys.example/jwks"})
+	}))
+	defer srv.Close()
+	issuer = srv.URL + "/realms/x"
+	cfg, err := Discover(ctx, issuer+"/", aud)
+	if err != nil || cfg.JWKSURL != "https://keys.example/jwks" || cfg.Issuer != issuer {
+		t.Fatalf("discover: %v %+v", err, cfg)
+	}
+	issuer = "https://evil.example/realms/x" // document claims another issuer
+	if _, err := Discover(ctx, srv.URL+"/realms/x", aud); !errors.Is(err, ErrIssuer) {
+		t.Fatalf("mismatched issuer accepted: %v", err)
+	}
+}
+
+func TestCheckHookGuardsAndOptions(t *testing.T) {
+	k1 := newRSA(t, "k1")
+	i := newIdP(t, k1)
+	cfg := NewConfig(iss, aud)
+	cfg.JWKSURL = i.srv.URL
+	cfg.Check = func(p *Principal) error {
+		if p.OrganizationID != "org-9" {
+			return errors.New("wrong tenant")
+		}
+		return nil
+	}
+	v := NewValidator(cfg)
+	if _, err := v.Validate(ctx, k1.sign(t, claims())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Validate(ctx, k1.sign(t, with("org_id", "org-1"))); !errors.Is(err, ErrRejected) {
+		t.Fatalf("check hook ignored: %v", err)
+	}
+
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	var seen error
+	mw := v.MiddlewareWith(MiddlewareOptions{
+		Extract: func(r *http.Request) string {
+			c, _ := r.Cookie("at")
+			if c == nil {
+				return ""
+			}
+			return c.Value
+		},
+		OnError: func(w http.ResponseWriter, r *http.Request, err error) { seen = err; w.WriteHeader(418) },
+	})
+	tok := k1.sign(t, claims())
+	for _, tc := range []struct {
+		name  string
+		h     http.Handler
+		code  int
+		token string
+	}{
+		{"cookie extractor", mw(ok), 204, tok},
+		{"custom error handler", mw(ok), 418, ""},
+		{"role ok", mw(RequireRole("places.editor")(ok)), 204, tok},
+		{"role missing", mw(RequireRole("super_admin")(ok)), 403, tok},
+		{"scope ok", mw(RequireScope("places.read")(ok)), 204, tok},
+		{"scope missing", mw(RequireScope("places.read", "admin")(ok)), 403, tok},
+		{"guard without middleware", RequireRole("user")(ok), 401, tok},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/", nil)
+		if tc.token != "" {
+			req.AddCookie(&http.Cookie{Name: "at", Value: tc.token})
+		}
+		tc.h.ServeHTTP(rec, req)
+		if rec.Code != tc.code {
+			t.Errorf("%s: got %d", tc.name, rec.Code)
+		}
+	}
+	if !errors.Is(seen, ErrMissing) {
+		t.Errorf("OnError got %v", seen)
+	}
+}

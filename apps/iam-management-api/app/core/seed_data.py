@@ -20,7 +20,7 @@ LOKOON_APPLICATIONS: list[dict[str, Any]] = [
         "client_type": "public",
         "allowed_redirect_uris": [
             "http://localhost:3000/auth/callback",
-            "http://localhost:3000/api/auth/callback/keycloak",
+            "http://localhost:3000/api/auth/callback/lokoon",
             "http://localhost:8080/places/auth/callback",
             "https://places.lokoon.local/auth/callback",
         ],
@@ -174,7 +174,7 @@ LOKOON_APPLICATIONS: list[dict[str, Any]] = [
     {
         "client_id": "lokoon-iam-management-api",
         "name": "Lokoon IAM Management API",
-        "description": "Enterprise IAM governance, RBAC/ABAC, and Keycloak control plane",
+        "description": "Enterprise IAM governance, RBAC/ABAC, and auth-service control plane",
         "client_type": "confidential",
         "allowed_redirect_uris": [],
         "allowed_origins": [],

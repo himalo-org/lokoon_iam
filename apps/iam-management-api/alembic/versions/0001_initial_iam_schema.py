@@ -38,7 +38,7 @@ def upgrade() -> None:
         sa.Column("session_policy", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default="{}"),
         sa.Column("auth_policy", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default="{}"),
         sa.Column("credential_expires_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("keycloak_client_uuid", sa.String(64), nullable=True),
+        sa.Column("idp_client_uuid", sa.String(64), nullable=True),
         sa.Column("version", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("created_by", postgresql.UUID(as_uuid=True), nullable=True),
         sa.Column("updated_by", postgresql.UUID(as_uuid=True), nullable=True),
@@ -292,7 +292,7 @@ def upgrade() -> None:
         sa.Column("description", sa.Text(), nullable=True),
         sa.Column("organization_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True),
         sa.Column("parent_group_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("groups.id", ondelete="SET NULL"), nullable=True),
-        sa.Column("keycloak_group_id", sa.String(64), nullable=True),
+        sa.Column("idp_group_id", sa.String(64), nullable=True),
         sa.Column("version", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
@@ -337,7 +337,7 @@ def upgrade() -> None:
         sa.Column("description", sa.Text(), nullable=True),
         sa.Column("organization_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True),
         sa.Column("status", sa.String(32), nullable=False, server_default="active"),
-        sa.Column("keycloak_service_account_user_id", sa.String(64), nullable=True),
+        sa.Column("idp_service_account_user_id", sa.String(64), nullable=True),
         sa.Column("allowed_scopes", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default="[]"),
         sa.Column("roles", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default="[]"),
         sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=True),
@@ -385,7 +385,7 @@ def upgrade() -> None:
         sa.Column("source_system", sa.String(32), nullable=False),
         sa.Column("source_user_id", sa.String(128), nullable=False),
         sa.Column("global_user_id", postgresql.UUID(as_uuid=True), nullable=False),
-        sa.Column("keycloak_user_id", postgresql.UUID(as_uuid=True), nullable=True),
+        sa.Column("idp_user_id", postgresql.UUID(as_uuid=True), nullable=True),
         sa.Column("email", sa.String(320), nullable=True),
         sa.Column("verification_status", sa.String(32), nullable=False, server_default="unverified"),
         sa.Column("migration_state", sa.String(32), nullable=False, server_default="pending"),
@@ -401,7 +401,7 @@ def upgrade() -> None:
         sa.CheckConstraint("migration_state IN ('pending', 'mapped', 'synced', 'conflict', 'failed', 'completed')", name="ck_migration_state"),
     )
     op.create_index("ix_account_migration_mappings_global_user_id", "account_migration_mappings", ["global_user_id"])
-    op.create_index("ix_account_migration_mappings_keycloak_user_id", "account_migration_mappings", ["keycloak_user_id"])
+    op.create_index("ix_account_migration_mappings_idp_user_id", "account_migration_mappings", ["idp_user_id"])
 
     op.create_table(
         "privacy_requests",

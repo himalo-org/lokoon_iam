@@ -84,12 +84,12 @@ async def test_auth_service_outage_does_not_break_or_slow_token_validation() -> 
                 start = time.perf_counter()
                 code = (await client.get(url, headers=auth)).status_code
                 elapsed = time.perf_counter() - start
-                assert code == before[url], f"{url}: {before[url]} -> {code} during Keycloak outage"
-                assert elapsed < FAST_S, f"{url}: {elapsed:.1f}s during Keycloak outage"
+                assert code == before[url], f"{url}: {before[url]} -> {code} during auth-service outage"
+                assert elapsed < FAST_S, f"{url}: {elapsed:.1f}s during auth-service outage"
 
         assert await _wait_until(
             lambda: _ok(client, "http://localhost:8005/realms/lokoon/.well-known/openid-configuration"), 60
-        ), "Keycloak did not recover"
+        ), "auth-service did not recover"
 
 
 async def _ok(client: httpx.AsyncClient, url: str) -> bool:

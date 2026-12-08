@@ -141,7 +141,7 @@ async def test_lockout_after_failures(client):
 
 async def test_login_bound_to_browser_cookie(client):
     page = await start_auth(client, challenge=pkce()[1])
-    action = form_action(page.text, "kc-form-login")
+    action = form_action(page.text, "auth-form-login")
     client.cookies.clear()  # e.g. a login-CSRF form posted from another browser
     resp = await client.post(action, data={"username": "a", "password": "b"})
     assert resp.status_code == 400 and "Cookie not found" in resp.text
@@ -149,7 +149,7 @@ async def test_login_bound_to_browser_cookie(client):
 
 async def test_tampered_login_state_rejected(client):
     page = await start_auth(client, challenge=pkce()[1])
-    action = form_action(page.text, "kc-form-login")
+    action = form_action(page.text, "auth-form-login")
     head, _, s = action.partition("s=")
     body, _, mac = s.partition(".")
     resp = await client.post(f"{head}s={body[:-2]}AA.{mac}", data={"username": "a", "password": "b"})

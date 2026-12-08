@@ -26,7 +26,7 @@ class UserCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     global_user_id: UUID | None = None
-    keycloak_user_id: UUID | None = None
+    idp_user_id: UUID | None = None
     username: str | None = Field(default=None, min_length=2, max_length=150)
     full_name: str | None = Field(default=None, max_length=255)
     first_name: str | None = Field(default=None, max_length=120)
@@ -127,7 +127,7 @@ class UserProfileResponse(BaseModel):
     """PII-minimizable user profile representation."""
 
     global_user_id: UUID
-    keycloak_user_id: UUID | None = None
+    idp_user_id: UUID | None = None
     username: str | None = None
     display_name: str | None = None
     avatar_url: str | None = None

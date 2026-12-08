@@ -13,7 +13,7 @@ export default function SecurityPage() {
 
   const credentialsQuery = useQuery({
     queryKey: ["account", "credentials"],
-    queryFn: () => api.getKeycloakCredentials(),
+    queryFn: () => api.getIdpCredentials(),
   });
 
   const linkedQuery = useQuery({
@@ -27,7 +27,7 @@ export default function SecurityPage() {
   });
 
   const deleteCredentialMutation = useMutation({
-    mutationFn: (credentialId: string) => api.deleteKeycloakCredential(credentialId),
+    mutationFn: (credentialId: string) => api.deleteIdpCredential(credentialId),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["account", "credentials"] }),
   });
 
