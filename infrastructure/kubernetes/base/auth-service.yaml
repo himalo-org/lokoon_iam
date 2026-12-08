@@ -43,6 +43,12 @@ spec:
       containers:
         - name: auth-service
           image: ghcr.io/lokoon/auth-service
+          # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+          # without this, every rollout or node drain answers in-flight requests with 502.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           ports:
             - containerPort: 8005
               name: http

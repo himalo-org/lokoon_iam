@@ -116,6 +116,8 @@ out += [
                         {
                             "name": "mailpit",
                             "image": "axllent/mailpit:latest",
+                            # Accept the generated SMTP credentials over plain SMTP (test sink only).
+                            "args": ["--smtp-auth-accept-any", "--smtp-auth-allow-insecure"],
                             "ports": [{"containerPort": 1025}, {"containerPort": 8025}],
                             "securityContext": {
                                 "allowPrivilegeEscalation": False,

@@ -4,6 +4,23 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Production acceptance test (2026-12-08) — k3s, through the ingress
+All suites green (Python 7 packages, TS SDK + 2 apps, Go `-race`, Rust SDK, auth-service unit + 57 conformance,
+production check). On the cluster: `scripts/k8s_acceptance.py` 20/20, load, and failure drills. Four fixes:
+- **Rate-limited requests came back as 500/502 behind an ingress.** auth-service answers 429 without reading the body,
+  so hyper closes the connection, but Traefik reused it. The 429 now says `Connection: close`
+  (over-limit token burst: 33 of 3000 were 5xx, now 0 of 9000).
+- **Every rollout or node drain answered in-flight requests with 502** (1,092 of 300k when one auth-service pod was
+  deleted). SIGTERM races the endpoint removal; all 8 HTTP containers now get a 5 s `preStop` sleep.
+  Pod kill + full rolling restart under load: 500,000 requests, 0 errors.
+- **Refresh-token reuse and authorization-code replay end the session.** Before, only the token family was revoked,
+  and the stolen access token stayed valid until it expired. Now `iam.session.revoked` makes every service reject it
+  (measured 0.6–0.8 s across pods).
+- Local smoke: the SMTP sink accepts the generated credentials (auth-service refused to send without AUTH).
+- Measured through Traefik: discovery 16.6k rps (p99 11.7 ms), JWKS 22k rps (p99 9 ms), 0 errors; HPA scaled
+  auth-service 2 to 4. Postgres pod restart: token endpoint unavailable ~11 s, recovered without any pod restart, and
+  events flowed again afterwards.
+
 ### First real Kubernetes run (2026-12-08) — k3s, from an overlay
 Applying the manifests to a real cluster (`scripts/k8s_localize.py`, DEPLOYMENT §4) found three bugs that schema validation can't:
 - **user-service crashed on start in any cluster:** Kubernetes injects `USER_SERVICE_PORT=tcp://10.43…:8002` for the `user-service` Service, and the `user_service_port` setting read it. All 12 pod specs now set `enableServiceLinks: false` (services are found by DNS).

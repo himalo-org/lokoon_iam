@@ -35,6 +35,8 @@ async def test_interactive_rate_limit_per_ip(client):
     assert 429 not in statuses[:INTERACTIVE_LIMIT]
     limited = await client.post(url, data={})
     assert limited.status_code == 429 and 0 < int(limited.headers["retry-after"]) <= 60
+    # The body is never read, so the connection is closed; proxies must be told (else 500/502s).
+    assert limited.headers["connection"] == "close"
     # Another IP is unaffected.
     async with httpx.AsyncClient(headers={"X-Real-IP": "198.19.0.7"}) as other:
         assert (await other.post(url, data={})).status_code != 429
@@ -222,6 +224,22 @@ async def test_user_lifecycle_is_announced(client):
     assert created["user_id"] == gid and created["idp_id"] == user_id and created["username"] == username.lower()
     assert (await event("iam.user.suspended")) == {"user_id": gid, "reason_code": "disabled", "suspended_by": "auth-service"}
     assert (await event("iam.user.reactivated")) == {"user_id": gid, "reactivated_by": "auth-service"}
+
+
+async def test_refresh_reuse_ends_the_session(client):
+    """Reuse of a rotated refresh token is treated as theft: the session ends, so its access tokens die
+    everywhere (introspection, and services via iam.session.revoked), not only its refresh tokens."""
+    from conftest import refresh, signed_in
+
+    tokens, _ = await signed_in(client)
+    me = ("lokoon-iam-management-api", IAM_SECRET)
+    url = f"{OIDC}/token/introspect"
+    assert (await client.post(url, data={"token": tokens["access_token"]}, auth=me)).json()["active"]
+    r1 = await refresh(client, tokens["refresh_token"])
+    assert (await refresh(client, tokens["refresh_token"]))["error"] == "invalid_grant"  # reuse
+    assert (await refresh(client, r1["refresh_token"]))["error"] == "invalid_grant"
+    for at in (tokens["access_token"], r1["access_token"]):
+        assert not (await client.post(url, data={"token": at}, auth=me)).json()["active"]
 
 
 async def test_pkce_downgrade_rejected_and_required_per_client(client):

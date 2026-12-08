@@ -134,6 +134,10 @@ async fn rate_limit(State(st): State<Arc<AppState>>, req: Request, next: Next) -
                 .into_response();
             r.headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(60 - now % 60));
+            // The request body is never read, so hyper drops the connection after this response.
+            // Say so: a proxy that reuses it anyway (Traefik did) turns the 429 into 500/502s.
+            r.headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
             return r;
         }
     }

@@ -565,6 +565,21 @@ async fn token_response(st: &AppState, conn: &mut PgConnection, i: Issue<'_>) ->
     Ok(no_store(Json(body).into_response()))
 }
 
+/// Theft response (code replay, refresh-token reuse): end the whole session, not only its refresh
+/// tokens. The `iam.session.revoked` event makes every service reject the session's access tokens
+/// within about a second instead of honouring them until they expire.
+async fn revoke_session(conn: &mut PgConnection, session: Uuid) -> anyhow::Result<()> {
+    sqlx::query("UPDATE refresh_tokens SET revoked = TRUE WHERE session_id = $1")
+        .bind(session)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE sessions SET revoked = TRUE WHERE id = $1 AND NOT revoked")
+        .bind(session)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 async fn revoke_family(conn: &mut PgConnection, family: Uuid) -> anyhow::Result<()> {
     sqlx::query("UPDATE refresh_tokens SET revoked = TRUE WHERE family_id = $1")
         .bind(family)
@@ -648,10 +663,7 @@ async fn token(
                     .await?;
             if claimed.rows_affected() != 1 {
                 // Replay: kill everything issued from this login.
-                sqlx::query("UPDATE refresh_tokens SET revoked = TRUE WHERE session_id = $1")
-                    .bind(code.session_id)
-                    .execute(&mut *conn)
-                    .await?;
+                revoke_session(&mut conn, code.session_id).await?;
                 return bad("Code already used");
             }
             if p(&f, "redirect_uri") != code.redirect_uri {
@@ -709,6 +721,7 @@ async fn token(
             if claimed.rows_affected() != 1 {
                 // Reuse of a rotated token: assume theft.
                 revoke_family(&mut conn, rt.family_id).await?;
+                revoke_session(&mut conn, rt.session_id).await?;
                 crate::events::token_reuse(
                     &mut conn,
                     &realm,

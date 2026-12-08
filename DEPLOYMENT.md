@@ -84,6 +84,12 @@ kubectl kustomize infrastructure/kubernetes/overlays/example | uv run --with pyy
 docker cp local.yaml lokoon-k3s:/tmp/ && docker exec lokoon-k3s kubectl apply --server-side -f /tmp/local.yaml
 curl -k --resolve auth.iam.example-corp.net:18443:127.0.0.1 https://auth.iam.example-corp.net:18443/realms/lokoon/.well-known/openid-configuration
 ```
+Then the acceptance journey (20 checks: sign-up, email, PKCE, SDK validation, events, refresh reuse ending the
+session on every pod, rate limits). Run it on the real cluster too, with `AUTH_URL`/`API_URL`/`ACCOUNT_URL` set:
+```sh
+pip install packages/proto packages/python-auth-sdk
+python scripts/k8s_acceptance.py http://<smtp-sink or test mailbox API>:8025
+```
 
 ### What the manifests do
 - All pods: non-root, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`, no service-account token. The `lokoon-iam` namespace enforces Pod Security `restricted`.

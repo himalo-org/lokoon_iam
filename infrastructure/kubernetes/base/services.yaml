@@ -40,6 +40,12 @@ spec:
       containers:
       - name: iam-management-api
         image: ghcr.io/lokoon/iam-management-api
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8001
           name: http
@@ -174,6 +180,12 @@ spec:
       containers:
       - name: user-service
         image: ghcr.io/lokoon/user-service
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8002
           name: http
@@ -319,6 +331,12 @@ spec:
       containers:
       - name: notification-service
         image: ghcr.io/lokoon/notification-service
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8003
           name: http
@@ -447,6 +465,12 @@ spec:
       containers:
       - name: audit-service
         image: ghcr.io/lokoon/audit-service
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8004
           name: http
@@ -573,6 +597,12 @@ spec:
       containers:
       - name: account-portal
         image: ghcr.io/lokoon/account-portal
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 3101
           name: http
@@ -685,6 +715,12 @@ spec:
       containers:
       - name: admin-console
         image: ghcr.io/lokoon/admin-console
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 3102
           name: http
@@ -798,6 +834,12 @@ spec:
       containers:
       - name: nginx
         image: nginxinc/nginx-unprivileged:stable-alpine
+        # Stay up while the endpoint removal reaches the ingress (it races SIGTERM);
+        # without this, every rollout or node drain answers in-flight requests with 502.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8080
           name: http
