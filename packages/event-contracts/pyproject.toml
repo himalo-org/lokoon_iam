@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lokoon-event-contracts"
-version = "0.1.0"
+version = "0.2.1"
 description = "Versioned Pydantic v2 IAM event contracts and RabbitMQ publisher/consumer helpers."
 requires-python = ">=3.11"
 dependencies = [

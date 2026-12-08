@@ -4,6 +4,11 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### SDK release 0.2.1 (2026-12-08) — every SDK from one tag
+The release workflow now tests Go (`-race`) and Rust (clippy, tests) before publishing anything, ships
+`lokoon-event-contracts` as a wheel (the documented revocation feed `follow_revocations` lives there and was never
+released), and pushes the Go module tag itself. No code changes from 0.2.0. Install for each language: `packages/README.md`.
+
 ### SDK release 0.2.0 (2026-12-08) — tag `sdk-v0.2.0`
 npm `@himalo-org/auth-sdk`, Python `lokoon-auth-sdk` + `lokoon-iam-proto`, Rust `lokoon-auth` (git tag), Go module tag
 `packages/go-auth-sdk/v0.2.0`. Contains the SDK bug hunt and expert-review round 2 above. **Behaviour change:**

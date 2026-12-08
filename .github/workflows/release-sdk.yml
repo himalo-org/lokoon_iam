@@ -1,6 +1,9 @@
-# Publishes the auth SDKs on a tag `sdk-vX.Y.Z` (all three package versions must equal X.Y.Z):
+# Releases every SDK on a tag `sdk-vX.Y.Z` (all package versions must equal X.Y.Z). Everything is tested
+# before anything is published:
 #   npm    -> GitHub Packages: @himalo-org/auth-sdk
-#   Python -> GitHub Release assets: lokoon-auth-sdk + lokoon-iam-proto (wheel + sdist)
+#   Python -> GitHub Release assets: lokoon-auth-sdk, lokoon-iam-proto, lokoon-event-contracts (wheel + sdist)
+#   Rust   -> git dependency on this tag (crate `lokoon-auth`; private, so not on crates.io)
+#   Go     -> module tag `packages/go-auth-sdk/vX.Y.Z`, pushed by this workflow
 # Release: bump the versions, merge, then `git tag sdk-v0.2.0 && git push origin sdk-v0.2.0`.
 name: Release SDKs
 
@@ -24,24 +27,47 @@ jobs:
           ts=$(jq -r .version packages/typescript-auth-sdk/package.json)
           py=$(grep -m1 '^version' packages/python-auth-sdk/pyproject.toml | cut -d'"' -f2)
           pr=$(grep -m1 '^version' packages/proto/pyproject.toml | cut -d'"' -f2)
-          echo "tag=$v ts=$ts python=$py proto=$pr"
-          [ "$v" = "$ts" ] && [ "$v" = "$py" ] && [ "$v" = "$pr" ]
+          ev=$(grep -m1 '^version' packages/event-contracts/pyproject.toml | cut -d'"' -f2)
+          rs=$(grep -m1 '^version' packages/rust-auth-sdk/Cargo.toml | cut -d'"' -f2)
+          echo "tag=$v ts=$ts python=$py proto=$pr events=$ev rust=$rs"
+          [ "$v" = "$ts" ] && [ "$v" = "$py" ] && [ "$v" = "$pr" ] && [ "$v" = "$ev" ] && [ "$v" = "$rs" ]
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: packages/go-auth-sdk/go.mod
+      - name: Test Go SDK
+        working-directory: packages/go-auth-sdk
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Test Rust SDK
+        working-directory: packages/rust-auth-sdk
+        run: |
+          rustup component add clippy rustfmt
+          cargo fmt --check
+          cargo clippy --all-targets --all-features -- -D warnings
+          cargo test --all-features
 
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Test Python SDK
-        working-directory: packages/python-auth-sdk
-        run: uv sync && uv run pytest -q
+      - name: Test Python packages
+        run: |
+          (cd packages/python-auth-sdk && uv sync && uv run pytest -q)
+          (cd packages/event-contracts && uv sync && uv run pytest -q)
       - name: Build Python wheels + sdists
         run: |
           uv build --out-dir dist packages/proto
           uv build --out-dir dist packages/python-auth-sdk
+          uv build --out-dir dist packages/event-contracts
       - name: Smoke-install wheels in a clean venv (no repo paths)
         run: |
           uv venv /tmp/consumer
           uv pip install --python /tmp/consumer/bin/python dist/*.whl
-          cd /tmp && /tmp/consumer/bin/python -c "from lokoon_auth import JWTValidator, UserServiceClient; print('ok')"
+          cd /tmp && /tmp/consumer/bin/python -c "from lokoon_auth import JWTValidator, UserServiceClient; from lokoon_events import follow_revocations; print('ok')"
 
       - uses: pnpm/action-setup@v4
         with:
@@ -67,4 +93,10 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "Auth SDKs ${GITHUB_REF_NAME#sdk-v}" \
-            --notes "npm: \`@himalo-org/auth-sdk@${GITHUB_REF_NAME#sdk-v}\` (GitHub Packages). Python: install both wheels below. See packages/README.md."
+            --notes "npm: \`@himalo-org/auth-sdk@${GITHUB_REF_NAME#sdk-v}\` (GitHub Packages). Python: wheels below. Go: \`go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v${GITHUB_REF_NAME#sdk-v}\`. Rust: git dependency with \`tag = \"$GITHUB_REF_NAME\"\`. See packages/README.md."
+
+      - name: Tag the Go module
+        run: |
+          t="packages/go-auth-sdk/v${GITHUB_REF_NAME#sdk-v}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$t" >/dev/null; then echo "$t exists"; exit 0; fi
+          git tag "$t" "$GITHUB_SHA" && git push origin "refs/tags/$t"

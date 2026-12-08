@@ -1,6 +1,6 @@
 [package]
 name = "lokoon-auth"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Validate Lokoon IAM access tokens (JWKS cache, RS256/ES256) and fetch M2M tokens"
 license = "UNLICENSED"
