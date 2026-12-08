@@ -121,6 +121,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - run: cargo install cargo-audit --locked && cargo audit
       - name: Start service
         run: |
           cargo build --release --locked
@@ -133,6 +134,27 @@ jobs:
       - name: OIDC conformance suite (live, incl. Python SDK token validation)
         working-directory: services/auth-service/conformance
         run: uv sync && uv run pytest -q
+
+  sdks-rust-go:
+    name: Rust & Go auth SDKs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/rust-auth-sdk
+      - name: Rust SDK
+        working-directory: packages/rust-auth-sdk
+        run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Go SDK
+        working-directory: packages/go-auth-sdk
+        run: test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...
 
   frontend-portals:
     name: TypeScript SDK & Next.js Portals

@@ -206,6 +206,8 @@ async fn main() -> Result<()> {
         return import::run(&pool, &cfg, source, &realm).await;
     }
 
+    tokio::spawn(purge_expired(pool.clone()));
+
     let port = cfg.port;
     let state = Arc::new(AppState {
         webauthn: webauthn(&cfg)?,
@@ -250,6 +252,12 @@ async fn main() -> Result<()> {
         .merge(admin::router())
         .layer(middleware::from_fn_with_state(state.clone(), cors))
         .layer(middleware::from_fn(client_ip))
+        // Covers slow request bodies too: extractors run inside next.run.
+        .layer(middleware::from_fn(|req, next: middleware::Next| async {
+            tokio::time::timeout(Duration::from_secs(30), next.run(req))
+                .await
+                .unwrap_or_else(|_| axum::http::StatusCode::REQUEST_TIMEOUT.into_response())
+        }))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
@@ -261,6 +269,31 @@ async fn main() -> Result<()> {
     .with_graceful_shutdown(shutdown_signal())
     .await?;
     Ok(())
+}
+
+/// Hourly (first run at start) delete of expired codes, tokens and sessions. Safe on every
+/// replica: plain DELETEs. A session is kept while a live refresh token (offline) still uses it.
+async fn purge_expired(pool: sqlx::PgPool) {
+    const SQL: [&str; 4] = [
+        "DELETE FROM auth_codes WHERE expires_at < now()",
+        "DELETE FROM used_action_tokens WHERE expires_at < now()",
+        "DELETE FROM refresh_tokens WHERE expires_at < now()",
+        "DELETE FROM sessions s WHERE (s.expires_at < now() OR s.revoked)
+           AND NOT EXISTS (SELECT 1 FROM refresh_tokens r
+                           WHERE r.session_id = s.id AND r.expires_at > now() AND NOT r.revoked)",
+    ];
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        let mut n = 0;
+        for q in SQL {
+            match sqlx::query(q).execute(&pool).await {
+                Ok(r) => n += r.rows_affected(),
+                Err(e) => tracing::warn!("purge failed: {e}"),
+            }
+        }
+        tracing::info!("purged {n} expired rows");
+    }
 }
 
 async fn shutdown_signal() {

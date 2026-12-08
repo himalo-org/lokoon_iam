@@ -49,7 +49,9 @@ D:\lokoon_iam\
 ├── packages/
 │   ├── event-contracts/        # Pydantic v2 RabbitMQ event contracts & helpers
 │   ├── proto/                  # Versioned gRPC protobufs & generated stubs
+│   ├── go-auth-sdk/            # Go token validation, net/http middleware & M2M (stdlib only)
 │   ├── python-auth-sdk/        # Shared Python FastAPI/gRPC auth & JWKS SDK
+│   ├── rust-auth-sdk/          # Rust token validation & M2M (`lokoon-auth` crate)
 │   └── typescript-auth-sdk/    # Shared TypeScript OIDC PKCE & RBAC SDK
 ├── services/
 │   ├── auth-service/           # Rust OIDC provider (replaces Keycloak, ADR 0006) + conformance suite

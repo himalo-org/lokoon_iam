@@ -182,6 +182,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      # glibc keeps one arena per thread and rarely returns memory; 2 arenas keeps RSS flat under bursts.
+      MALLOC_ARENA_MAX: "2"
       ENVIRONMENT: ${ENVIRONMENT:-development}
       KC_REALM: ${KC_REALM:-lokoon}
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8005}

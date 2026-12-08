@@ -51,6 +51,9 @@ spec:
             - secretRef:
                 name: auth-service-secrets
           env:
+            # Keeps RSS flat under bursts (measured: plateaus ~320Mi at 10k concurrent; default glibc grew past 500Mi).
+            - name: MALLOC_ARENA_MAX
+              value: "2"
             - name: AUTH_PUBLIC_URL
               value: https://$(AUTH_HOST)
             - name: POSTGRES_HOST

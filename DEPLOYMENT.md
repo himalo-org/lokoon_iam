@@ -70,6 +70,8 @@ Render: `kubectl kustomize infrastructure/kubernetes/base` (CI renders it and va
    Set the repo variables `ACCOUNT_PORTAL_PUBLIC_ENV` and `ADMIN_CONSOLE_PUBLIC_ENV` (newline-separated `NEXT_PUBLIC_*=...` lines). The portals inline them at build time.
 5. **Ingress namespace:** if your ingress controller isn't in `kube-system`, edit `allow-ingress-controller-to-edge` in `network-policies.yaml`.
 
+Before the first deploy, run `scripts/check_auth_service_production.sh` (needs the Compose Postgres): it proves the auth-service image refuses every dev placeholder and starts healthy with a full production config under the same hardening as the pod.
+
 ### What the manifests do
 - All pods: non-root, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`, no service-account token. The `lokoon-iam` namespace enforces Pod Security `restricted`.
 - Python services run `alembic upgrade head` as an init container (guarded by a Postgres advisory lock), then probe `/readyz` (readiness) and `/healthz` (liveness).

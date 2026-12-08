@@ -1,0 +1,9 @@
+[advisories]
+ignore = [
+  # Marvin (rsa timing). We never do a private-key op with `rsa`: it only generates/parses the
+  # signing key. RS256 signing is done by jsonwebtoken -> ring. Revisit if rsa is used to sign/decrypt.
+  "RUSTSEC-2023-0071",
+  # libsqlite3-sys is in Cargo.lock via sqlx's optional sqlite feature but never compiled
+  # (`cargo tree -i libsqlite3-sys` prints nothing).
+  "RUSTSEC-2026-0459",
+]
