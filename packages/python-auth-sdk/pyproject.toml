@@ -1,12 +1,14 @@
 [build-system]
-requires = ["hatchling>=1.24.0"]
+requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "lokoon-auth-sdk"
-version = "0.2.1"
+version = "0.2.2"
 description = "Enterprise IAM authentication, JWT/JWKS validation, FastAPI, M2M, and gRPC SDK for Lokoon services."
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.111.0",
     "grpcio>=1.62.0",
@@ -18,6 +20,9 @@ dependencies = [
 
 [tool.uv.sources]
 lokoon-iam-proto = { path = "../proto", editable = true }
+
+[project.urls]
+Repository = "https://github.com/himalo-org/lokoon_iam"
 
 [dependency-groups]
 dev = [

@@ -760,7 +760,7 @@ dev = [
 
 [[package]]
 name = "lokoon-auth-sdk"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "../../packages/python-auth-sdk" }
 dependencies = [
     { name = "fastapi" },
@@ -789,7 +789,7 @@ dev = [
 
 [[package]]
 name = "lokoon-event-contracts"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "../../packages/event-contracts" }
 dependencies = [
     { name = "aio-pika" },
@@ -810,7 +810,7 @@ dev = [
 
 [[package]]
 name = "lokoon-iam-proto"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "../../packages/proto" }
 dependencies = [
     { name = "grpcio" },
