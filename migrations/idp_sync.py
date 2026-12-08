@@ -95,7 +95,7 @@ class MigrationIdpClient:
     def __init__(
         self,
         *,
-        base_url: str = "http://127.0.0.1:8180",
+        base_url: str = "http://127.0.0.1:8005",
         realm: str = "lokoon",
         admin_username: str = "auth-bootstrap-admin",
         admin_password: str = "DevAdminChangeMe!2026",

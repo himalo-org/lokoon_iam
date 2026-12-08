@@ -11,13 +11,6 @@ export const ADMIN_ALLOWED_ROLES = [
   "organization.viewer",
 ] as const;
 
-export const PLATFORM_WIDE_ADMIN_ROLES = new Set<string>([
-  "super_admin",
-  "platform_admin",
-  "security_admin",
-  "iam_admin",
-]);
-
 export const MFA_AMR_VALUES = new Set<string>([
   "mfa",
   "otp",
@@ -38,41 +31,6 @@ export const MFA_ACR_VALUES = new Set<string>([
 ]);
 
 export const DEFAULT_STEP_UP_MAX_AGE_SECONDS = 300;
-
-export const ROLE_HIERARCHY_RANK: Record<string, number> = {
-  super_admin: 100,
-  platform_admin: 90,
-  security_admin: 85,
-  iam_admin: 80,
-  support_admin: 70,
-  auditor: 60,
-  developer: 40,
-  user: 10,
-  mfa_required: 5,
-  "organization.owner": 80,
-  "organization.admin": 70,
-  "organization.manager": 55,
-  "organization.finance": 45,
-  "organization.editor": 40,
-  "organization.staff": 30,
-  "organization.member": 20,
-  "organization.viewer": 10,
-  "places.admin": 70,
-  "places.manager": 60,
-  "places.editor": 50,
-  "places.moderator": 45,
-  "places.owner": 40,
-  "places.contributor": 25,
-  "places.traveler": 10,
-  "events.admin": 70,
-  "events.manager": 60,
-  "events.moderator": 50,
-  "events.organizer": 45,
-  "events.finance": 40,
-  "events.checkin_staff": 30,
-  "events.support": 30,
-  "events.attendee": 10,
-};
 
 export const ROLE_PERMISSIONS_MAP: Record<string, readonly string[]> = {
   super_admin: ["*"],

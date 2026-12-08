@@ -107,4 +107,3 @@ export const phoneVerificationSchema = z.object({
     .regex(/^\+?[0-9\s()-]{7,20}$/, "Enter a valid phone number including country code"),
 });
 
-export type PhoneVerificationFormValues = z.infer<typeof phoneVerificationSchema>;

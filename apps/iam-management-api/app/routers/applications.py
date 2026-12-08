@@ -45,7 +45,7 @@ from app.services.outbox_service import enqueue_outbox_event
 router = APIRouter(prefix="/api/v1/applications", tags=["applications"])
 
 
-_KC_SYNC_FIELDS = {"auth_mode", "idp_realm", "status", "allowed_redirect_uris", "allowed_origins", "logout_redirect_uris"}
+_IDP_SYNC_FIELDS = {"auth_mode", "idp_realm", "status", "allowed_redirect_uris", "allowed_origins", "logout_redirect_uris"}
 # Apps owned by a product service ("lokoon-<svc>-web|api"); IAM's own apps stay IAM-admin only.
 _SERVICE_APP = re.compile(r"lokoon-([a-z]+)-(?:web|api)")
 _IAM_OWNED_SERVICES = {"admin", "account", "iam", "user"}
@@ -313,7 +313,7 @@ async def update_application(
     if body.status == "deleted" and app.deleted_at is None:
         app.deleted_at = datetime.now(UTC)
     app.updated_by = caller_id
-    if _KC_SYNC_FIELDS & set(updates):
+    if _IDP_SYNC_FIELDS & set(updates):
         # Before commit: if auth-service rejects the change, the registry change is rolled back too.
         await _sync_idp_client(idp, app, old_realm)
     await session.flush()

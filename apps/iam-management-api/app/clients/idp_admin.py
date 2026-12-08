@@ -44,10 +44,6 @@ class IdpAdminProtocol(Protocol):
 
     async def list_realm_roles(self) -> list[dict[str, Any]]: ...
     async def create_realm_role(self, name: str, description: str | None = None) -> dict[str, Any]: ...
-    async def update_realm_role(self, name: str, description: str | None = None) -> None: ...
-    async def delete_realm_role(self, name: str) -> None: ...
-    async def assign_realm_roles_to_user(self, user_id: str, roles: list[dict[str, Any]]) -> None: ...
-    async def revoke_realm_roles_from_user(self, user_id: str, roles: list[dict[str, Any]]) -> None: ...
 
     async def get_realm(self, realm: str) -> dict[str, Any] | None: ...
     async def ensure_realm(
@@ -61,7 +57,6 @@ class IdpAdminProtocol(Protocol):
     async def list_clients(
         self, client_id: str | None = None, *, realm: str | None = None
     ) -> list[dict[str, Any]]: ...
-    async def get_client(self, client_uuid: str, *, realm: str | None = None) -> dict[str, Any]: ...
     async def create_client(self, payload: dict[str, Any], *, realm: str | None = None) -> str: ...
     async def update_client(
         self, client_uuid: str, payload: dict[str, Any], *, realm: str | None = None
@@ -77,16 +72,9 @@ class IdpAdminProtocol(Protocol):
         *,
         realm: str | None = None,
     ) -> dict[str, Any]: ...
-    async def assign_client_roles_to_user(
-        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
-    ) -> None: ...
-    async def revoke_client_roles_from_user(
-        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
-    ) -> None: ...
     async def rotate_client_secret(
         self, client_uuid: str, *, realm: str | None = None
     ) -> dict[str, Any]: ...
-    async def get_service_account_user(self, client_uuid: str) -> dict[str, Any]: ...
 
     async def get_realm_keys(self) -> dict[str, Any]: ...
     async def get_jwks(self) -> dict[str, Any]: ...
@@ -121,11 +109,6 @@ class IdpAdminClient:
         self._external_client = async_client
         self._token: _CachedToken | None = None
         self._lock = asyncio.Lock()
-
-    def _client_ctx(self) -> httpx.AsyncClient:
-        if self._external_client is not None:
-            return self._external_client
-        return httpx.AsyncClient(timeout=self.timeout_seconds)
 
     async def _fetch_token(self, *, force_bootstrap: bool = False) -> str:
         # The master platform-admin client is used ONLY for explicit cross-realm operations and is never
@@ -373,30 +356,6 @@ class IdpAdminClient:
         resp = await self._request("GET", f"{self._admin_prefix()}/roles/{name}")
         return dict(resp.json())
 
-    async def update_realm_role(self, name: str, description: str | None = None) -> None:
-        await self._request(
-            "PUT",
-            f"{self._admin_prefix()}/roles/{name}",
-            json_body={"name": name, "description": description or ""},
-        )
-
-    async def delete_realm_role(self, name: str) -> None:
-        await self._request("DELETE", f"{self._admin_prefix()}/roles/{name}")
-
-    async def assign_realm_roles_to_user(self, user_id: str, roles: list[dict[str, Any]]) -> None:
-        await self._request(
-            "POST",
-            f"{self._admin_prefix()}/users/{user_id}/role-mappings/realm",
-            json_body=roles,
-        )
-
-    async def revoke_realm_roles_from_user(self, user_id: str, roles: list[dict[str, Any]]) -> None:
-        await self._request(
-            "DELETE",
-            f"{self._admin_prefix()}/users/{user_id}/role-mappings/realm",
-            json_body=roles,
-        )
-
     async def list_clients(
         self, client_id: str | None = None, *, realm: str | None = None
     ) -> list[dict[str, Any]]:
@@ -408,14 +367,6 @@ class IdpAdminClient:
             force_bootstrap=self._requires_cross_realm_admin(realm),
         )
         return list(resp.json())
-
-    async def get_client(self, client_uuid: str, *, realm: str | None = None) -> dict[str, Any]:
-        resp = await self._request(
-            "GET",
-            f"{self._admin_prefix(realm)}/clients/{client_uuid}",
-            force_bootstrap=self._requires_cross_realm_admin(realm),
-        )
-        return dict(resp.json())
 
     async def create_client(self, payload: dict[str, Any], *, realm: str | None = None) -> str:
         resp = await self._request(
@@ -466,24 +417,6 @@ class IdpAdminClient:
         resp = await self._request("GET", f"{prefix}/clients/{client_uuid}/roles/{name}", force_bootstrap=force)
         return dict(resp.json())
 
-    async def assign_client_roles_to_user(
-        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
-    ) -> None:
-        await self._request(
-            "POST",
-            f"{self._admin_prefix()}/users/{user_id}/role-mappings/clients/{client_uuid}",
-            json_body=roles,
-        )
-
-    async def revoke_client_roles_from_user(
-        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
-    ) -> None:
-        await self._request(
-            "DELETE",
-            f"{self._admin_prefix()}/users/{user_id}/role-mappings/clients/{client_uuid}",
-            json_body=roles,
-        )
-
     async def rotate_client_secret(
         self, client_uuid: str, *, realm: str | None = None
     ) -> dict[str, Any]:
@@ -491,12 +424,6 @@ class IdpAdminClient:
             "POST",
             f"{self._admin_prefix(realm)}/clients/{client_uuid}/client-secret",
             force_bootstrap=self._requires_cross_realm_admin(realm),
-        )
-        return dict(resp.json())
-
-    async def get_service_account_user(self, client_uuid: str) -> dict[str, Any]:
-        resp = await self._request(
-            "GET", f"{self._admin_prefix()}/clients/{client_uuid}/service-account-user"
         )
         return dict(resp.json())
 
@@ -627,23 +554,6 @@ class InMemoryIdpAdminClient:
         self.realm_roles[name] = role
         return role
 
-    async def update_realm_role(self, name: str, description: str | None = None) -> None:
-        if name in self.realm_roles:
-            self.realm_roles[name]["description"] = description or ""
-
-    async def delete_realm_role(self, name: str) -> None:
-        self.realm_roles.pop(name, None)
-
-    async def assign_realm_roles_to_user(self, user_id: str, roles: list[dict[str, Any]]) -> None:
-        current = self.user_realm_roles.setdefault(user_id, set())
-        for role in roles:
-            current.add(role["name"])
-
-    async def revoke_realm_roles_from_user(self, user_id: str, roles: list[dict[str, Any]]) -> None:
-        current = self.user_realm_roles.setdefault(user_id, set())
-        for role in roles:
-            current.discard(role["name"])
-
     async def get_realm(self, realm: str) -> dict[str, Any] | None:
         existing = self.realms.get(realm)
         return dict(existing) if existing is not None else None
@@ -672,14 +582,6 @@ class InMemoryIdpAdminClient:
         if client_id:
             return [c for c in clients if c.get("clientId") == client_id]
         return clients
-
-    async def get_client(self, client_uuid: str, *, realm: str | None = None) -> dict[str, Any]:
-        if client_uuid not in self.clients:
-            raise IdpSyncError(f"auth-service client {client_uuid} not found")
-        c = self.clients[client_uuid]
-        if realm and c.get("_realm", "lokoon") != realm:
-            raise IdpSyncError(f"auth-service client {client_uuid} not found in realm {realm}")
-        return dict(c)
 
     async def create_client(self, payload: dict[str, Any], *, realm: str | None = None) -> str:
         cid = str(uuid.uuid4())
@@ -718,20 +620,6 @@ class InMemoryIdpAdminClient:
         roles_map[name] = role
         return role
 
-    async def assign_client_roles_to_user(
-        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
-    ) -> None:
-        current = self.user_client_roles.setdefault((user_id, client_uuid), set())
-        for role in roles:
-            current.add(role["name"])
-
-    async def revoke_client_roles_from_user(
-        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
-    ) -> None:
-        current = self.user_client_roles.setdefault((user_id, client_uuid), set())
-        for role in roles:
-            current.discard(role["name"])
-
     async def rotate_client_secret(
         self, client_uuid: str, *, realm: str | None = None
     ) -> dict[str, Any]:
@@ -741,9 +629,6 @@ class InMemoryIdpAdminClient:
             raise IdpSyncError(f"auth-service client {client_uuid} not found in realm {realm}")
         new_secret = f"idp_rot_{secrets.token_urlsafe(24)}"
         return {"type": "secret", "value": new_secret}
-
-    async def get_service_account_user(self, client_uuid: str) -> dict[str, Any]:
-        return {"id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"sa:{client_uuid}")), "username": f"service-account-{client_uuid}"}
 
     async def get_realm_keys(self) -> dict[str, Any]:
         return dict(self.keys_metadata)
