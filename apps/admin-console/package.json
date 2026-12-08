@@ -9,8 +9,7 @@
     "start": "next start -p 3102",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "lint": "eslint ."
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@himalo-org/auth-sdk": "file:../../packages/typescript-auth-sdk",

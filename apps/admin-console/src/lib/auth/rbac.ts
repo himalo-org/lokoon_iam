@@ -1,16 +1,12 @@
 import {
   type AuthSession,
-  checkRouteAccess,
   hasAnyRole,
-  type RouteAccessResult,
 } from "@himalo-org/auth-sdk";
 import {
   ADMIN_ALLOWED_ROLES,
   DEFAULT_STEP_UP_MAX_AGE_SECONDS,
   MFA_ACR_VALUES,
   MFA_AMR_VALUES,
-  PLATFORM_WIDE_ADMIN_ROLES,
-  ROLE_HIERARCHY_RANK,
   ROLE_PERMISSIONS_MAP,
 } from "./constants";
 
@@ -51,11 +47,6 @@ export function hasAdminConsoleAccess(session: AuthSession | null): boolean {
   return hasAnyRole(session, [...ADMIN_ALLOWED_ROLES]);
 }
 
-export function isPlatformAdmin(session: Pick<AdminSessionView, "roles"> | null): boolean {
-  if (!session) return false;
-  return session.roles.some((role) => PLATFORM_WIDE_ADMIN_ROLES.has(role));
-}
-
 export function getEffectiveAdminPermissions(
   session: Pick<AuthSession, "permissions" | "allRoles" | "organizationRoles" | "claims"> | null
 ): string[] {
@@ -87,46 +78,6 @@ export function hasAdminPermission(
   }
   const [prefix] = permission.split(":");
   return Boolean(prefix && sessionView.permissions.includes(`${prefix}:*`));
-}
-
-export function getMaxHierarchyRank(roles: string[]): number {
-  if (roles.length === 0) return 0;
-  return Math.max(...roles.map((r) => ROLE_HIERARCHY_RANK[r] ?? 10));
-}
-
-export function checkAdminRouteAccess(
-  session: AuthSession | null,
-  requiredPermissions: string[] = [],
-  nowMs = Date.now()
-): RouteAccessResult {
-  const baseCheck = checkRouteAccess(
-    session,
-    { roles: [...ADMIN_ALLOWED_ROLES] },
-    nowMs
-  );
-  if (!baseCheck.allowed || !session) {
-    return baseCheck;
-  }
-  if (requiredPermissions.length === 0) {
-    return baseCheck;
-  }
-
-  const effective = getEffectiveAdminPermissions(session);
-  const missing = requiredPermissions.filter((perm) => {
-    if (effective.includes("*") || effective.includes(perm)) return false;
-    const [prefix] = perm.split(":");
-    return !(prefix && effective.includes(`${prefix}:*`));
-  });
-
-  if (missing.length > 0) {
-    return {
-      allowed: false,
-      reason: "missing_permission",
-      missing,
-      session,
-    };
-  }
-  return { allowed: true, session };
 }
 
 export function evaluateStepUpMfa(
@@ -197,10 +148,6 @@ export function evaluateStepUpMfa(
       ? undefined
       : `Step-up MFA verification is stale (${ageSeconds}s > ${maxAgeSeconds}s)`,
   };
-}
-
-export function isImpersonationAllowed(): boolean {
-  return process.env.NEXT_PUBLIC_IMPERSONATION_ENABLED === "true";
 }
 
 const SECRET_KEY_PATTERN = /(secret|password|private_key|token|credential|api_key)/i;

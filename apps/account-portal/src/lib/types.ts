@@ -239,13 +239,3 @@ export interface OrganizationInvitation {
   created_at: string;
 }
 
-export interface ActivityEvent {
-  id: string;
-  timestamp: string;
-  category: "authentication" | "credentials" | "sessions" | "privacy" | "profile";
-  title: string;
-  description: string;
-  status: "success" | "warning" | "info";
-  source: string;
-  metadata?: Record<string, string>;
-}

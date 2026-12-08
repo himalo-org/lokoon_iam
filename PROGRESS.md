@@ -29,7 +29,7 @@ Last updated: `2026-12-06`
 | Root Documentation & ADRs | `*.md`, `docs/**` | `Implemented` | 14 root docs + 5 ADRs + 6 Mermaid diagram docs authored |
 | Docker Compose & Env Template | `docker-compose.yml`, `.env.example` | `Tested` | Core containers (`postgres`, `redis`, `rabbitmq`, `mailpit`, `auth-service`, `nginx-gateway`) healthy |
 | PostgreSQL Isolation SQL | `infrastructure/postgresql/` | `Tested` | Isolated DBs (`lokoon_auth`, `lokoon_iam`, `lokoon_user_service`, `lokoon_audit`, `lokoon_notifications`) migrated |
-| auth-service Realm `lokoon` | `infrastructure/auth-service/` | `Tested` | OIDC discovery, JWKS, and M2M `client_credentials` verified live on `:8180` |
+| auth-service Realm `lokoon` | `infrastructure/auth-service/` | `Tested` | OIDC discovery, JWKS, and M2M `client_credentials` verified live on `:8005` |
 | NGINX API Gateway | `infrastructure/nginx/` | `Tested` | `nginx -t` passed; `/`, `/healthz`, `/api/auth/`, `/api/iam/`, `/api/users/`, `/api/notifications/`, `/api/audit/` return HTTP 200/401 |
 | RabbitMQ Topology & Redis | `infrastructure/rabbitmq/` | `Tested` | RabbitMQ `:15673` & Redis `:6380` healthy; service consumers connected |
 | Monitoring & K3s Manifests | `infrastructure/monitoring/`, `infrastructure/kubernetes/` | `Tested` | Prometheus (`:9090`), Grafana (`:3100`), & OTel Collector (`:4317/:4318`) running & healthy; K8s YAML manifests validated (`test_kubernetes_manifests_yaml_valid`) |
