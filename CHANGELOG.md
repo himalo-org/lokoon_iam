@@ -4,6 +4,12 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### SDK release 0.2.0 (2026-12-08) — tag `sdk-v0.2.0`
+npm `@himalo-org/auth-sdk`, Python `lokoon-auth-sdk` + `lokoon-iam-proto`, Rust `lokoon-auth` (git tag), Go module tag
+`packages/go-auth-sdk/v0.2.0`. Contains the SDK bug hunt and expert-review round 2 above. **Behaviour change:**
+`hasRole`/`has_role`/`HasRole` check realm and org roles only; check client roles with
+`requireClientRole`/`require_client_role`/`RequireClientRole`.
+
 ### Production acceptance test (2026-12-08) — k3s, through the ingress
 All suites green (Python 7 packages, TS SDK + 2 apps, Go `-race`, Rust SDK, auth-service unit + 57 conformance,
 production check). On the cluster: `scripts/k8s_acceptance.py` 20/20, load, and failure drills. Four fixes:

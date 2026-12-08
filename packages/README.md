@@ -18,7 +18,7 @@ Elsewhere, use a fine-grained PAT stored as a secret.
 ```
 
 ```sh
-pnpm add @himalo-org/auth-sdk@^0.1.0
+pnpm add @himalo-org/auth-sdk@^0.2.0
 ```
 
 ```ts
@@ -30,8 +30,8 @@ import { LokoonAuthClient } from "@himalo-org/auth-sdk";
 Wheels are attached to the GitHub Release. Download both, then install:
 
 ```sh
-gh release download sdk-v0.1.0 -R himalo-org/lokoon_iam -p '*.whl' -D wheels
-pip install wheels/*.whl            # or: uv add wheels/lokoon_auth_sdk-0.1.0-py3-none-any.whl
+gh release download sdk-v0.2.0 -R himalo-org/lokoon_iam -p '*.whl' -D wheels
+pip install wheels/*.whl            # or: uv add wheels/lokoon_auth_sdk-0.2.0-py3-none-any.whl
 ```
 
 ```python
