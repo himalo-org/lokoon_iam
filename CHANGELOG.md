@@ -4,6 +4,9 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Added (2026-12-08) — push device token sync
+- notification-service stores users' push tokens (FCM/APNs/Web Push): `PUT/GET/DELETE /api/v1/notifications/devices` for apps, `GET /api/v1/notifications/users/{id}/devices` for senders (`notifications:send`, now granted to `lokoon-places-api`/`lokoon-events-api`). Upsert by token (moves between accounts), 20 per user, stale (>270 days) hidden from senders, deleted on `iam.user.deleted`. Storage only: no push sending. Migration `0002_push_devices` ([docs](services/notification-service/PUSH_DEVICES.md)).
+
 ### Expert review (2026-12-08) — security, customization, SDKs, scalability ([review](docs/reviews/2026-12-08-expert-review.md))
 - Keycloak fully removed: no Keycloak names in code, config, env (`KC_*` → `AUTH_*`, `KEYCLOAK_*` → `IDP_*`/`AUTH_*`), DB columns (alembic `0004_rename_idp_columns`, user-service `20261208_0002`), proto (`keycloak_id` → `idp_id`, same tag), HTML form ids (`kc-*` → `auth-*`), acr value (`mfa`). The `import-keycloak` command and PBKDF2 verification are gone (all users already on argon2).
 - auth-service: event outbox (`auth_events`) written by DB triggers and handlers → RabbitMQ `iam.events` (`iam.credentials.changed`, `iam.session.revoked`, `iam.security.alert`) and HMAC-signed webhooks; Admin REST `GET /admin/realms/{realm}/events`. Fixes the portal MFA badge never updating.

@@ -6,11 +6,12 @@ import asyncio
 import fnmatch
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Select, and_, func, select
+from sqlalchemy import Select, and_, delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from notification_service.config import Settings
@@ -18,11 +19,13 @@ from notification_service.metrics import NOTIFICATIONS_RETRIES, NOTIFICATIONS_SE
 from notification_service.models import (
     InAppNotification,
     NotificationRecord,
+    PushDevice,
     UserNotificationPreferencesCache,
     WebhookEndpoint,
 )
 from notification_service.providers import EmailProvider, WebhookProvider
 from notification_service.schemas import (
+    PushDeviceRegisterRequest,
     SendNotificationRequest,
     WebhookCreateRequest,
     WebhookUpdateRequest,
@@ -534,3 +537,75 @@ async def delete_webhook_endpoint(session: AsyncSession, webhook_id: UUID) -> bo
     await session.delete(endpoint)
     await session.commit()
     return True
+
+
+MAX_PUSH_DEVICES_PER_USER = 20
+# FCM treats tokens unused for 270 days as expired; don't hand those to senders.
+PUSH_TOKEN_STALE_AFTER = timedelta(days=270)
+
+
+async def register_push_device(
+    session: AsyncSession, *, user_id: str, body: PushDeviceRegisterRequest
+) -> PushDevice:
+    """Upsert by token: refreshes last_seen, and moves the token if another user had it."""
+    for attempt in (1, 2):
+        device = (
+            await session.execute(select(PushDevice).where(PushDevice.token == body.token))
+        ).scalar_one_or_none()
+        now = datetime.now(UTC)
+        if device is None:
+            device = PushDevice(token=body.token, user_id=user_id, created_at=now)
+            session.add(device)
+        device.user_id = user_id
+        device.platform = body.platform
+        device.app_id = body.app_id
+        device.device_name = body.device_name
+        device.last_seen_at = now
+        try:
+            await session.flush()
+            break
+        except IntegrityError:  # same token registered concurrently: retry as an update
+            await session.rollback()
+            if attempt == 2:
+                raise
+    # Keep the newest N per user.
+    extra = (
+        await session.execute(
+            select(PushDevice.id)
+            .where(PushDevice.user_id == user_id)
+            .order_by(PushDevice.last_seen_at.desc())
+            .offset(MAX_PUSH_DEVICES_PER_USER)
+        )
+    ).scalars().all()
+    if extra:
+        await session.execute(delete(PushDevice).where(PushDevice.id.in_(extra)))
+    await session.commit()
+    await session.refresh(device)
+    return device
+
+
+async def list_push_devices(
+    session: AsyncSession, *, user_ids: set[str] | list[str], fresh_only: bool = False
+) -> list[PushDevice]:
+    stmt = select(PushDevice).where(PushDevice.user_id.in_(sorted({u for u in user_ids if u})))
+    if fresh_only:
+        stmt = stmt.where(PushDevice.last_seen_at >= datetime.now(UTC) - PUSH_TOKEN_STALE_AFTER)
+    return list((await session.execute(stmt.order_by(PushDevice.last_seen_at.desc()))).scalars())
+
+
+async def delete_push_devices(
+    session: AsyncSession,
+    *,
+    user_ids: set[str] | list[str],
+    device_id: UUID | None = None,
+    token: str | None = None,
+) -> int:
+    """Delete one device (by id or token) or, with neither, all devices of the users."""
+    stmt = delete(PushDevice).where(PushDevice.user_id.in_(sorted({u for u in user_ids if u})))
+    if device_id is not None:
+        stmt = stmt.where(PushDevice.id == device_id)
+    if token is not None:
+        stmt = stmt.where(PushDevice.token == token)
+    result = await session.execute(stmt)
+    await session.commit()
+    return int(result.rowcount or 0)

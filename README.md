@@ -13,7 +13,7 @@ Centralized Identity, Authentication, Authorization, User Directory, Organizatio
 - **Central User Service (`services/user-service`):** Authoritative global user profile (`global_user_id`), preferences, demographics, verification status, account lifecycle (suspend/reactivate/soft-delete/merge), and gRPC + REST APIs.
 - **IAM Management API (`services/iam-management-api`):** Fine-grained platform, product, and organization roles/permissions, organization & membership management, service accounts / OAuth client governance, and delegation/step-up policy enforcement.
 - **Immutable Audit & Security Logging (`services/audit-service`):** Hash-chained, append-only security and administrative audit trail with correlation IDs and compliance export.
-- **Notification Service (`services/notification-service`):** Transactional identity emails/alerts (verification, password reset, security alerts, MFA changes) driven by domain events via RabbitMQ (`iam.events`) and SMTP.
+- **Notification Service (`services/notification-service`):** Transactional identity emails/alerts (verification, password reset, security alerts, MFA changes) driven by domain events via RabbitMQ (`iam.events`) and SMTP. Also stores users' push device tokens (FCM/APNs/Web Push) for other services to send pushes; it does not send pushes itself ([API](services/notification-service/PUSH_DEVICES.md)).
 - **Reusable Auth SDKs & Contracts (`packages/`):**
   - `packages/proto`: Versioned gRPC/Protobuf contracts (`lokoon.iam.user.v1`).
   - `packages/event-contracts`: Versioned Pydantic v2 event schemas & RabbitMQ publisher/consumer helpers with DLQ/retry and idempotency.

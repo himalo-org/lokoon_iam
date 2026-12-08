@@ -24,6 +24,7 @@ from notification_service.models import ProcessedEvent
 from notification_service.providers import EmailProvider, WebhookProvider
 from notification_service.schemas import SendNotificationRequest
 from notification_service.service import (
+    delete_push_devices,
     deliver_notification,
     dispatch_matching_webhooks,
     upsert_user_preferences_cache,
@@ -193,6 +194,10 @@ class NotificationEventConsumer:
                 return
 
             template_key, recipient_id, ctx = map_event_to_notifications(envelope)
+
+            if envelope.event_type == IamEventType.USER_DELETED and recipient_id:
+                # A deleted account must not keep receiving pushes on its old phones.
+                await delete_push_devices(session, user_ids=[str(recipient_id)])
 
             if envelope.event_type == IamEventType.USER_CREATED and recipient_id:
                 await upsert_user_preferences_cache(session, user_id=str(recipient_id))

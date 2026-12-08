@@ -277,6 +277,8 @@ fn specs() -> Vec<Spec> {
                 "places:read",
                 "places:write",
                 "users:read",
+                // Read users' push tokens from notification-service to send pushes.
+                "notifications:send",
             ],
         ),
         service(
@@ -288,6 +290,8 @@ fn specs() -> Vec<Spec> {
                 "events:read",
                 "events:write",
                 "users:read",
+                // Read users' push tokens from notification-service to send pushes.
+                "notifications:send",
             ],
         ),
         service(
