@@ -342,6 +342,8 @@ services:
       auth-service:
         condition: service_healthy
     environment:
+      # Encrypts stored webhook signing secrets; production refuses the dev default.
+      WEBHOOK_SIGNING_MASTER_KEY: ${WEBHOOK_SIGNING_MASTER_KEY:-dev-notification-webhook-key-change-in-production}
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+asyncpg://${NOTIF_DB_USER:-lokoon_notifications_user}:${NOTIF_DB_PASSWORD:-dev_notif_db_pass_change_me}@postgres:5432/${NOTIF_DB_NAME:-lokoon_notifications}
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon
