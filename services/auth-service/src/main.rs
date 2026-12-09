@@ -87,7 +87,7 @@ pub const BUCKET_INTERACTIVE: u8 = 0;
 pub const BUCKET_TOKEN: u8 = 1;
 /// Password sign-ins on the token endpoint: the login page's budget, not the token budget.
 pub const BUCKET_PASSWORD: u8 = 2;
-/// Sign-in code requests per phone number (keyed by the number, not the IP).
+/// Per target, not per IP: sign-in codes per phone number, reset mails per account.
 pub const BUCKET_PHONE: u8 = 3;
 
 /// Fixed one-minute window per (client IP, bucket). Some(seconds to wait) when over `limit`.
@@ -279,6 +279,17 @@ async fn main() -> Result<()> {
         return healthcheck(cfg.port).await;
     }
     pages::env(); // compile templates (and AUTH_THEME_DIR overrides) now, not on first request
+    if !phone::ready(&cfg) {
+        tracing::warn!("SMS_PROVIDERS is empty: phone sign-in, sign-up and texted codes are off");
+    } else if cfg
+        .sms_providers
+        .iter()
+        .all(|p| p.daily_limit == 0 && p.monthly_limit == 0)
+    {
+        tracing::info!(
+            "no SMS provider has a daily or monthly limit: spend is capped only by rate limits"
+        );
+    }
 
     // Wait for Postgres (pod start order, failover) instead of exiting: a crash loop backs off up
     // to 5 min in Kubernetes, which would keep us down long after the database is back.
@@ -347,6 +358,11 @@ async fn main() -> Result<()> {
             get(|| async {
                 use std::sync::atomic::Ordering::Relaxed;
                 let (ok, bad) = (oidc::LOGIN_SUCCESS.load(Relaxed), oidc::LOGIN_FAILURE.load(Relaxed));
+                let (sent, fallbacks, undelivered) = (
+                    phone::SENT.load(Relaxed),
+                    phone::FALLBACKS.load(Relaxed),
+                    phone::UNDELIVERED.load(Relaxed),
+                );
                 (
                     [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
                     format!(
@@ -355,8 +371,13 @@ async fn main() -> Result<()> {
                             "# TYPE lokoon_auth_login_attempts_total counter\n",
                             "lokoon_auth_login_attempts_total{{outcome=\"success\"}} {}\n",
                             "lokoon_auth_login_attempts_total{{outcome=\"failure\"}} {}\n",
+                            "# HELP lokoon_auth_sms_total Texted codes: sent, handed to the next provider, or undelivered.\n",
+                            "# TYPE lokoon_auth_sms_total counter\n",
+                            "lokoon_auth_sms_total{{outcome=\"sent\"}} {}\n",
+                            "lokoon_auth_sms_total{{outcome=\"fallback\"}} {}\n",
+                            "lokoon_auth_sms_total{{outcome=\"undelivered\"}} {}\n",
                         ),
-                        ok, bad
+                        ok, bad, sent, fallbacks, undelivered
                     ),
                 )
             }),

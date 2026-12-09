@@ -115,8 +115,11 @@ async def test_live_rabbitmq_publish_consume_and_benchmark() -> None:
 @pytest.mark.asyncio
 async def test_live_bff_sign_in_without_redirect_and_auth_guards() -> None:
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-        # The console signs in with its own form: no redirect endpoint any more.
-        assert (await client.get("http://localhost:3102/api/auth/login?returnTo=/users")).status_code == 405
+        # The console signs in with its own form: no redirect endpoint any more. GET only tells the
+        # form what the realm allows.
+        opts = await client.get("http://localhost:3102/api/auth/login?returnTo=/users")
+        assert opts.status_code == 200 and "location" not in opts.headers
+        assert {"phoneLogin", "smsSecondFactor"} <= opts.json().keys()
         assert (await client.get("http://localhost:3102/api/auth/callback")).status_code == 404
 
         # Credentials are only accepted from the console's own origin (login CSRF).

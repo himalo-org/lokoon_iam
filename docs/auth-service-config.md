@@ -67,12 +67,16 @@ What phones may do is each realm's choice, all off by default. Set them with the
 | Realm setting | |
 |---|---|
 | `phoneLoginAllowed` | Sign in with a code texted to the account's verified number (portal and admin console show "Use phone number") |
-| `phoneRegistrationAllowed` | A code texted to a number without an account creates one on sign-in (username `user-…`, never the number); same `202` either way, so no account discovery |
+| `phoneRegistrationAllowed` | A code texted to a number without an account creates one on sign-in (username `user-…`, never the number); same `202` either way, so no account discovery. Turns phone sign-in on too (those accounts have no other way in). Anyone can make the service text any allowed number, so set `SMS_ALLOWED_PREFIXES`, `SMS_SIGNUP_PER_HOUR` and provider limits before turning it on |
 | `smsSecondFactorAllowed` | A texted code counts as the second factor (amr `pwd sms mfa`). The token endpoint's `mfa_required` / `action_required` answer then carries `sms_available` and `phone_hint` (`•••• 78`); sign in again with `send_phone_code=true`, then with `phone_code`. Never offered after a phone sign-in (same factor twice). A pending `CONFIGURE_TOTP` still applies |
 
 Apps read them from `GET /realms/{r}/login-actions/sign-in-options` (no auth, CORS) to decide what their form
 shows: `phoneLogin`, `phoneRegistration`, `smsSecondFactor`, `registrationAllowed`, `resetPasswordAllowed`.
 Phone sign-in or sign-up while the realm has both off: `403 phone_sign_in_disabled`.
+
+Accounts without a password (phone sign-up, social sign-in) confirm sign-in method changes (set a password, add an
+authenticator, change or remove the number) with a sign-in from the last 5 minutes instead of `current_password`.
+A number that is an account's only way in can't be removed until it has a password (`409 phone_needed`).
 
 | Variable | Default | |
 |---|---|---|
@@ -80,7 +84,13 @@ Phone sign-in or sign-up while the realm has both off: `403 phone_sign_in_disabl
 | `SMS_<NAME>_TYPE` | the name | `twilio`, `vonage`, `textbelt` or `http` |
 | `SMS_<NAME>_DAILY_LIMIT` | `0` (none) | Messages per UTC day, counted in Postgres across replicas. Over it, the next provider is used |
 | `SMS_<NAME>_MONTHLY_LIMIT` | `0` (none) | Messages per UTC calendar month, same rules (for free tiers counted per month) |
+| `SMS_SIGNUP_PER_HOUR` | `50` | Phone sign-up codes per realm and hour that haven't been used; over it, new numbers get no text (same `202`). `0`: no cap |
 | `SMS_ALLOWED_PREFIXES` | any | e.g. `+977,+1`: numbers elsewhere are refused (keeps SMS spend, and toll fraud, to your countries) |
+
+In production with `SMS_PROVIDERS` empty, every phone feature is off (sign-in options report `false`, the endpoints
+answer `403 phone_sign_in_disabled` / `503 sms_unavailable`), so no app offers a code that can't arrive. Provider
+URLs must be `https://`; plain `http://` only to a private or loopback address (a gateway phone on your LAN), else
+the service doesn't start. `/metrics`: `lokoon_auth_sms_total{outcome="sent"|"fallback"|"undelivered"}`.
 
 Per type: `twilio`: `_ACCOUNT_SID`, `_AUTH_TOKEN`, `_FROM` (a number, or a Messaging Service SID `MG…`).
 `vonage`: `_API_KEY`, `_API_SECRET`, `_FROM`. `textbelt`: `_KEY` (`textbelt` = their free key, 1 text a day).

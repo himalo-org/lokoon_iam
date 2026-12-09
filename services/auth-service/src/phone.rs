@@ -6,6 +6,7 @@
 //! `SMS_<NAME>_*` (see docs/auth-service-config.md); `SMS_<NAME>_TYPE` defaults to the name.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -19,6 +20,18 @@ use crate::config::Config;
 use crate::crypto::{ct_eq, sha256_hex};
 
 pub const CODE_TTL_MINUTES: i64 = 10;
+
+/// `/metrics` counters: texts delivered, provider hand-offs (error, timeout or limit), texts no
+/// provider could deliver (alert on this one).
+pub static SENT: AtomicU64 = AtomicU64::new(0);
+pub static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+pub static UNDELIVERED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether texts can go out: in production only with a provider (dev logs them instead). Phone
+/// features count as off without it, so apps don't offer a sign-in that can never arrive.
+pub fn ready(cfg: &Config) -> bool {
+    !cfg.is_production() || !cfg.sms_providers.is_empty()
+}
 const MAX_ATTEMPTS: i32 = 5;
 const RESEND_SECONDS: i64 = 60;
 /// Per number and per account: caps SMS cost if someone tries to pump messages.
@@ -89,9 +102,33 @@ pub fn providers_from_env() -> Result<Vec<SmsProvider>> {
                     bail!("SMS provider {name} needs {prefix}{}", key.to_uppercase());
                 }
             }
+            let url = p.opt("url");
+            if !url.is_empty() && !plaintext_ok(url) {
+                bail!("{prefix}URL must be https:// (http only to a private or loopback address)");
+            }
             Ok(p)
         })
         .collect()
+}
+
+/// Codes travel in the request: plain http only inside a private network (an SMS gateway phone on
+/// the LAN, a sidecar), never across the internet.
+fn plaintext_ok(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match (u.scheme(), u.host()) {
+        ("https", _) => true,
+        ("http", Some(url::Host::Ipv4(ip))) => ip.is_private() || ip.is_loopback(),
+        ("http", Some(url::Host::Ipv6(ip))) => ip.is_loopback(),
+        ("http", Some(url::Host::Domain(d))) => {
+            d == "localhost"
+                || d.ends_with(".local")
+                || d.ends_with(".internal")
+                || !d.contains('.')
+        }
+        _ => false,
+    }
 }
 
 /// E.164 (`+` and 8–15 digits; spaces, dashes, dots and brackets ignored), limited to
@@ -170,12 +207,16 @@ pub async fn check(
     realm: &str,
     phone: &str,
     purpose: &str,
+    owner: Option<Uuid>,
     code: &str,
 ) -> Result<Option<(i64, Option<Uuid>, bool)>> {
+    // `owner`: only that account's codes, so another account asking for codes to the same number
+    // can't shadow (or burn the attempts of) yours.
     // Every check takes an attempt in one statement first, so parallel guesses can't exceed the cap.
     let row: Option<(i64, Option<Uuid>, String)> = sqlx::query_as(
         "UPDATE phone_codes SET attempts = attempts + 1
          WHERE id = (SELECT id FROM phone_codes WHERE realm = $1 AND phone = $2 AND purpose = $3
+                     AND ($5::uuid IS NULL OR user_id = $5)
                      AND expires_at > now() ORDER BY created_at DESC LIMIT 1)
            AND attempts < $4
          RETURNING id, user_id, code_hash",
@@ -184,6 +225,7 @@ pub async fn check(
     .bind(phone)
     .bind(purpose)
     .bind(MAX_ATTEMPTS)
+    .bind(owner)
     .fetch_optional(&mut *conn)
     .await?;
     let Some((id, user_id, hash)) = row else {
@@ -232,6 +274,7 @@ pub async fn send(
     }
     for p in &cfg.sms_providers {
         if !reserve(pool, p).await? {
+            FALLBACKS.fetch_add(1, Relaxed);
             tracing::info!(
                 "SMS provider {} reached its daily or monthly limit; trying the next",
                 p.name
@@ -239,8 +282,12 @@ pub async fn send(
             continue;
         }
         match tokio::time::timeout(Duration::from_secs(15), deliver(http, p, to, text)).await {
-            Ok(Ok(())) => return Ok(()),
+            Ok(Ok(())) => {
+                SENT.fetch_add(1, Relaxed);
+                return Ok(());
+            }
             Ok(Err(e)) => {
+                FALLBACKS.fetch_add(1, Relaxed);
                 tracing::warn!("SMS provider {} failed: {e:#}; trying the next", p.name);
                 // Not delivered, so it doesn't use up the quota. (A timeout might have been sent: kept.)
                 sqlx::query(
@@ -250,9 +297,13 @@ pub async fn send(
                 .execute(pool)
                 .await?;
             }
-            Err(_) => tracing::warn!("SMS provider {} timed out; trying the next", p.name),
+            Err(_) => {
+                FALLBACKS.fetch_add(1, Relaxed);
+                tracing::warn!("SMS provider {} timed out; trying the next", p.name);
+            }
         }
     }
+    UNDELIVERED.fetch_add(1, Relaxed);
     bail!("every SMS provider failed or reached its limit")
 }
 
@@ -415,6 +466,27 @@ mod tests {
         cfg.sms_allowed_prefixes = vec!["+977".into()];
         assert!(normalize(&cfg, "+9779812345678").is_some());
         assert!(normalize(&cfg, "+14155550100").is_none());
+    }
+
+    #[test]
+    fn plain_http_only_inside_private_networks() {
+        for ok in [
+            "https://api.example.com/sms",
+            "http://192.168.1.50:8080/message",
+            "http://127.0.0.1:9000/sms",
+            "http://sms-gateway:9000/sms",
+            "http://phone.local/x",
+        ] {
+            assert!(plaintext_ok(ok), "{ok}");
+        }
+        for bad in [
+            "http://api.example.com/sms",
+            "http://8.8.8.8/sms",
+            "ftp://x/y",
+            "nope",
+        ] {
+            assert!(!plaintext_ok(bad), "{bad}");
+        }
     }
 
     #[test]

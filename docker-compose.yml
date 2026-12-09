@@ -181,6 +181,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # SMS provider credentials (SMS_<NAME>_*: names depend on your providers, so they can't be listed
+    # below). Optional; copy sms.env.example. Empty SMS_PROVIDERS (dev): codes are logged.
+    env_file:
+      - path: ./sms.env
+        required: false
     environment:
       # glibc keeps one arena per thread and rarely returns memory; 2 arenas keeps RSS flat under bursts.
       MALLOC_ARENA_MAX: "2"
@@ -250,6 +255,9 @@ services:
       IDP_GITHUB_CLIENT_ID: ${IDP_GITHUB_CLIENT_ID:-}
       IDP_GITHUB_CLIENT_SECRET: ${IDP_GITHUB_CLIENT_SECRET:-}
       LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      SMS_PROVIDERS: ${SMS_PROVIDERS:-}
+      SMS_ALLOWED_PREFIXES: ${SMS_ALLOWED_PREFIXES:-}
+      SMS_SIGNUP_PER_HOUR: ${SMS_SIGNUP_PER_HOUR:-50}
     ports:
       - "127.0.0.1:${AUTH_SERVICE_HOST_PORT:-8005}:8005"
     healthcheck:

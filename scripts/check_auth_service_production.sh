@@ -3,6 +3,7 @@
 #  1. ENVIRONMENT=production refuses to start on each dev placeholder.
 #  2. A complete production config starts healthy under the K8s hardening (read-only FS,
 #     UID 10001, all capabilities dropped, no-new-privileges) and serves an https issuer.
+#  3. Without SMS providers, phone features stay off even where a realm turns them on.
 # Uses a scratch DB + role (dropped at the end), never lokoon_auth.
 # Usage: scripts/check_auth_service_production.sh [image]   (default: lokoon_iam-auth-service)
 set -euo pipefail
@@ -54,6 +55,7 @@ expect_refusal "AUTH_PLATFORM_ADMIN_SECRET" -e AUTH_PLATFORM_ADMIN_SECRET=dev_pl
 expect_refusal "not allowed in production" -e "AUTH_LOKOON_ADMIN_WEB_REDIRECT_URIS=http://localhost:3102/*"
 expect_refusal "AUTH_CLIENT_USER_SERVICE_SECRET is required" -e AUTH_CLIENT_USER_SERVICE_SECRET=
 expect_refusal "AUTH_CLIENT_PLACES_API_SECRET is a dev placeholder" -e AUTH_CLIENT_PLACES_API_SECRET=dev_places_api_secret_change_me
+expect_refusal "SMS_GW_URL must be https" -e SMS_PROVIDERS=gw -e SMS_GW_TYPE=http -e SMS_GW_URL=http://sms.example.com/send
 
 docker run -d --name "$NAME" "${HARDEN[@]}" "${GOOD[@]}" "$IMAGE" >/dev/null
 for _ in $(seq 1 40); do
@@ -69,6 +71,12 @@ if [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME" 2>/dev/null)" = hea
   [ "$dev" = 0 ] && echo "ok   no localhost client URLs seeded" || { echo "FAIL $dev clients with localhost URLs"; fail=1; }
   pa=$(psql_su -d auth_prod_check -tAc "SELECT enabled FROM clients WHERE realm='master' AND client_id='lokoon-platform-admin'")
   [ "$pa" != t ] && echo "ok   platform-admin client disabled (got '${pa:-absent}')" || { echo "FAIL platform-admin enabled"; fail=1; }
+  psql_su -d auth_prod_check -c "UPDATE realms SET phone_login = TRUE, phone_registration = TRUE, sms_mfa = TRUE" >/dev/null
+  curl_in() { docker run --rm --network "$NET" curlimages/curl:8.11.1 -s "$@"; }
+  opts=$(curl_in "http://$NAME:8005/realms/lokoon/login-actions/sign-in-options")
+  grep -q '"phoneLogin":false' <<<"$opts" && grep -q '"smsSecondFactor":false' <<<"$opts"     && echo "ok   no SMS providers: phone features report off" || { echo "FAIL sign-in options: $opts"; fail=1; }
+  code=$(curl_in -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -d '{"phone":"+15550001111"}'     "http://$NAME:8005/realms/lokoon/login-actions/phone-code")
+  [ "$code" = 403 ] && echo "ok   no SMS providers: phone code refused (403)" || { echo "FAIL phone code: $code"; fail=1; }
 else
   echo "FAIL production container not healthy:"; docker logs "$NAME" 2>&1 | tail -15; fail=1
 fi

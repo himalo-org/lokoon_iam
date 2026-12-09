@@ -2,7 +2,7 @@
 
 Needs the fake provider (sms_sink.py) and auth-service started with four providers in order:
 `capped` (DAILY_LIMIT=1) -> `monthly` (MONTHLY_LIMIT=1) -> `broken` (always fails) -> `sink`,
-and SMS_SINK_URL pointing at it.
+SMS_SIGNUP_PER_HOUR=2, and SMS_SINK_URL pointing at it. Run against a fresh stack (the sign-up cap is per hour).
 """
 
 from __future__ import annotations
@@ -200,6 +200,18 @@ async def test_sign_up_with_only_a_phone_number(client):
     assert again.status_code == 200, again.text
     assert claims_of(again.json()["id_token"])["sub"] == claims["sub"]
 
+    # No password: a fresh sign-in stands in for one, and the number can't go while it's the only way in.
+    token = again.json()["access_token"]
+    remove = await client.request("DELETE", f"{BASE}/realms/lokoon/account/phone",
+                                  headers={"Authorization": f"Bearer {token}"}, json={})
+    assert remove.status_code == 409 and remove.json()["error"] == "phone_needed"
+    assert (await account(client, token, "password", {"new_password": PASSWORD})).status_code == 204
+
+
+async def test_phone_sign_up_alone_also_lets_those_accounts_sign_in(client):
+    await set_options(client, phoneLoginAllowed=False, phoneRegistrationAllowed=True)
+    assert (await client.get(OPTIONS_URL)).json()["phoneLogin"] is True
+
 
 async def test_texted_code_as_the_second_factor(client):
     username, token = await signed_in_user(client)
@@ -250,3 +262,28 @@ async def test_texted_code_instead_of_setting_up_an_app(client):
     ok = await password_grant(client, username, phone_code=await last_code(phone, 2), **step_up)
     assert ok.status_code == 200, ok.text
     assert claims_of(ok.json()["access_token"])["acr"] == "2"
+
+
+async def test_wrong_texted_codes_do_not_lock_the_account(client):
+    username, token = await signed_in_user(client)
+    phone = new_number()
+    await add_phone(client, token, phone)
+    await asyncio.sleep(61)
+    assert (await client.post(CODE_URL, json={"phone": phone})).status_code == 202
+    code = await last_code(phone, 2)
+    wrong = f"{(int(code) + 1) % 1_000_000:06}"
+    for _ in range(6):  # more than LOGIN_MAX_FAILURES: anyone who knows the number could send these
+        assert (await password_grant(client, "", "", phone=phone, phone_code=wrong)).json()["error"] == "invalid_grant"
+    assert (await password_grant(client, username)).status_code == 200
+
+
+async def test_unused_sign_up_codes_are_capped(client):
+    # Last in this file: SMS_SIGNUP_PER_HOUR=2 and no other test leaves an unused sign-up code.
+    await set_options(client, phoneRegistrationAllowed=True)
+    numbers = [new_number() for _ in range(3)]
+    for n in numbers:
+        assert (await client.post(CODE_URL, json={"phone": n})).status_code == 202
+    await last_code(numbers[0])
+    await last_code(numbers[1])
+    await asyncio.sleep(2)
+    assert await texts(numbers[2]) == []  # over the cap: same answer, no text

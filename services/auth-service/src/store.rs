@@ -21,6 +21,13 @@ pub struct Realm {
     pub sms_mfa: bool,
 }
 
+impl Realm {
+    /// Phone sign-in is on. Phone sign-up turns it on too: those accounts have no other way in.
+    pub fn phone_sign_in(&self) -> bool {
+        self.phone_login || self.phone_registration
+    }
+}
+
 #[derive(sqlx::FromRow, Clone)]
 pub struct User {
     pub id: Uuid,

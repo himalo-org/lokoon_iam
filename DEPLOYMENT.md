@@ -67,7 +67,8 @@ Render: `kubectl kustomize infrastructure/kubernetes/overlays/<env>` (CI renders
 4. **Images:** CI pushes `ghcr.io/<owner>/<service>:<git-sha>` on main. Pin them in the overlay:
    `kustomize edit set image ghcr.io/lokoon/iam-management-api=ghcr.io/<owner>/iam-management-api:<sha>` (repeat for all 7, including `auth-service`).
    Set the repo variables `ACCOUNT_PORTAL_PUBLIC_ENV` and `ADMIN_CONSOLE_PUBLIC_ENV` (newline-separated `NEXT_PUBLIC_*=...` lines). The portals inline them at build time.
-5. **Ingress namespace:** if your ingress controller isn't in `kube-system`, edit `allow-ingress-controller-to-edge` in `network-policies.yaml`.
+5. **SMS (only if a realm turns on phone sign-in, sign-up or the texted second factor):** set `SMS_PROVIDERS`, `SMS_ALLOWED_PREFIXES` (your countries) and `SMS_SIGNUP_PER_HOUR` in the overlay's `config.env`, and each provider's `SMS_<NAME>_*` credentials in the `auth-service` Vault entry. Give every provider a `DAILY_LIMIT` or `MONTHLY_LIMIT`. Provider URLs must be https (boot fails otherwise); the pod's egress allows only port 443 to the internet, so a LAN SMS-gateway phone needs its own NetworkPolicy rule. Without providers, phone features stay off and the options endpoint says so. Alert on `lokoon_auth_sms_total{outcome="undelivered"}` (every provider failed) and watch `outcome="fallback"` (a provider erroring or at its limit). Turn the features on per realm with the Admin API (`phoneLoginAllowed`, `phoneRegistrationAllowed`, `smsSecondFactorAllowed`).
+6. **Ingress namespace:** if your ingress controller isn't in `kube-system`, edit `allow-ingress-controller-to-edge` in `network-policies.yaml`.
 
 Before the first deploy, run `scripts/check_auth_service_production.sh` (needs the Compose Postgres): it proves the auth-service image refuses every dev placeholder and starts healthy with a full production config under the same hardening as the pod.
 

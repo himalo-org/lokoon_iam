@@ -792,6 +792,7 @@ async fn grant_failure(
     user: Option<&User>,
     reason: &str,
     desc: &str,
+    lockout: bool,
 ) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
     crate::oidc::count(&crate::oidc::LOGIN_FAILURE);
     let ip = crate::oidc::client_ip(headers);
@@ -805,7 +806,7 @@ async fn grant_failure(
         json!({ "reason": reason }),
     )
     .await?;
-    if let Some(u) = user.filter(|u| !locked(u)) {
+    if let Some(u) = user.filter(|u| lockout && !locked(u)) {
         record_failure(conn, &st.cfg, u.id).await?;
     }
     Ok(Err(crate::oidc::oauth_error(
@@ -830,14 +831,14 @@ pub async fn password_login(
     // First factor: the password, or a code texted to the account's verified phone number
     // (or, where the realm allows it, to a new number: that creates the account).
     let by_phone = !p(f, "phone").is_empty();
-    if by_phone && !realm.phone_login && !realm.phone_registration {
+    if by_phone && !(realm.phone_sign_in() && crate::phone::ready(&st.cfg)) {
         return Ok(Err(phone_disabled()));
     }
     let mut phone_code_id = None;
     let (user, ok) = if by_phone {
         let phone = crate::phone::normalize(&st.cfg, p(f, "phone")).unwrap_or_default();
         let code = p(f, "phone_code");
-        match crate::phone::check(conn, &st.cfg, &realm.name, &phone, "login", code).await? {
+        match crate::phone::check(conn, &st.cfg, &realm.name, &phone, "login", None, code).await? {
             Some((id, uid, matched)) => {
                 phone_code_id = Some(id);
                 let uid = match uid {
@@ -875,6 +876,9 @@ pub async fn password_login(
             user.as_ref(),
             "invalid_credentials",
             "Invalid user credentials",
+            // Wrong texted codes don't lock the account: anyone who knows the number could, and
+            // the code itself already allows only 5 tries.
+            !by_phone,
         )
         .await;
     };
@@ -928,12 +932,15 @@ pub async fn password_login(
     let needs_mfa = has_factor || configure || wants_mfa || has_mfa_role(conn, &st.cfg, u).await?;
     // A code texted to the account's verified number, where the realm allows it as the second
     // factor (not after signing in with a texted code: that would be the same factor twice).
-    let sms_factor = needs_mfa && realm.sms_mfa && !by_phone && u.phone_verified;
+    let sms_factor =
+        needs_mfa && realm.sms_mfa && crate::phone::ready(&st.cfg) && !by_phone && u.phone_verified;
     if sms_factor {
         let phone = u.phone_number.clone().unwrap_or_default();
         let code = p(f, "phone_code");
         if !code.is_empty() {
-            match crate::phone::check(conn, &st.cfg, &realm.name, &phone, "mfa", code).await? {
+            match crate::phone::check(conn, &st.cfg, &realm.name, &phone, "mfa", Some(u.id), code)
+                .await?
+            {
                 Some((id, Some(uid), true)) if uid == u.id => {
                     phone_code_id = Some(id);
                     amr.extend(["sms".to_string(), "mfa".to_string()]);
@@ -941,7 +948,8 @@ pub async fn password_login(
                 _ => {
                     let ctx = (st, realm.name.as_str(), client_id, headers);
                     let desc = "Invalid or expired texted code";
-                    return grant_failure(conn, ctx, Some(u), "invalid_second_factor", desc).await;
+                    return grant_failure(conn, ctx, Some(u), "invalid_second_factor", desc, true)
+                        .await;
                 }
             }
         } else if p(f, "send_phone_code") == "true" {
@@ -949,16 +957,15 @@ pub async fn password_login(
                 crate::phone::issue(conn, &st.cfg, &realm.name, &phone, "mfa", Some(u.id)).await?;
             let desc = match issued {
                 Some(code) => {
-                    let text = crate::phone::code_text(&code);
-                    if let Err(e) =
-                        crate::phone::send(&st.cfg, &st.pool, &st.http, &phone, &text).await
-                    {
-                        tracing::error!("second-factor SMS not sent: {e:#}");
-                        return refused(
-                            "sms_unavailable",
-                            "We couldn't send a text right now. Use another way to confirm.",
-                        );
-                    }
+                    // Off the request: a slow provider chain mustn't hold this DB connection.
+                    let (cfg, pool, http) = (st.cfg.clone(), st.pool.clone(), st.http.clone());
+                    let to = phone.clone();
+                    tokio::spawn(async move {
+                        let text = crate::phone::code_text(&code);
+                        if let Err(e) = crate::phone::send(&cfg, &pool, &http, &to, &text).await {
+                            tracing::error!("second-factor SMS not sent: {e:#}");
+                        }
+                    });
                     "We texted a code to your phone."
                 }
                 None => "A code was texted recently. Wait a minute before asking for another.",
@@ -984,7 +991,7 @@ pub async fn password_login(
         if !good {
             let ctx = (st, realm.name.as_str(), client_id, headers);
             let desc = "Invalid authenticator or recovery code";
-            return grant_failure(conn, ctx, Some(u), "invalid_second_factor", desc).await;
+            return grant_failure(conn, ctx, Some(u), "invalid_second_factor", desc, true).await;
         }
         amr.push(if recovery.is_empty() { "otp" } else { "mfa" }.into());
     }
@@ -1920,6 +1927,11 @@ async fn forgot_password_api(
         return Ok(not_found());
     };
     let username = body["username"].as_str().unwrap_or("");
+    // Per account, not per IP: reset mails to one person can't be pumped from many addresses.
+    let key = format!("reset:{realm_name}:{}", username.trim().to_lowercase());
+    if let Some(wait) = crate::over_limit(&key, crate::BUCKET_PHONE, 3) {
+        return Ok(crate::too_many_requests(wait));
+    }
     let user = store::find_login_user(&mut conn, &realm_name, username)
         .await?
         .filter(|u| u.enabled && realm.reset_password_allowed);
@@ -1943,14 +1955,40 @@ async fn send_login_code(st: &AppState, realm: &Realm, phone: &str) -> anyhow::R
     .await?;
     // Signs in the number's account, or (where allowed) signs up a number nobody has.
     let user_id = match owner {
-        Some((id, true)) if realm.phone_login => Some(id),
+        Some((id, true)) if realm.phone_sign_in() => Some(id),
         None if realm.phone_registration => None,
         _ => return Ok(()),
     };
-    let issued = crate::phone::issue(&mut conn, &st.cfg, &realm.name, phone, "login", user_id);
+    // One transaction: for sign-up codes, the cap check and the new code are atomic (a per-realm
+    // lock), so parallel requests can't all slip under SMS_SIGNUP_PER_HOUR.
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
+    if user_id.is_none() && st.cfg.sms_signup_per_hour > 0 {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('phone_signup:' || $1))")
+            .bind(&realm.name)
+            .execute(&mut *tx)
+            .await?;
+        // Used sign-up codes belong to an account by now, so only unused ones count.
+        let unused: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM phone_codes WHERE realm = $1 AND user_id IS NULL
+             AND created_at > now() - interval '1 hour'",
+        )
+        .bind(&realm.name)
+        .fetch_one(&mut *tx)
+        .await?;
+        if unused >= st.cfg.sms_signup_per_hour {
+            tracing::warn!(
+                "phone sign-up codes paused in {}: SMS_SIGNUP_PER_HOUR reached",
+                realm.name
+            );
+            return Ok(());
+        }
+    }
+    let issued = crate::phone::issue(&mut tx, &st.cfg, &realm.name, phone, "login", user_id);
     let Some(code) = issued.await? else {
         return Ok(());
     };
+    tx.commit().await?;
     drop(conn);
     crate::phone::send(
         &st.cfg,
@@ -1986,7 +2024,7 @@ async fn phone_code_api(
         return Ok(not_found());
     };
     drop(conn);
-    if !realm.phone_login && !realm.phone_registration {
+    if !(realm.phone_sign_in() && crate::phone::ready(&st.cfg)) {
         return Ok(phone_disabled());
     }
     // Everything that depends on the number being registered runs after the answer, so neither
@@ -2002,18 +2040,16 @@ async fn phone_code_api(
 /// What an app's own sign-in form should offer in this realm (the realm's developer chooses).
 async fn sign_in_options(State(st): St, Path(realm_name): Path<String>) -> R {
     let mut conn = st.pool.acquire().await?;
-    let Some(r) = store::get_realm(&mut conn, &realm_name)
-        .await?
-        .filter(|r| r.enabled)
-    else {
+    let Some(r) = store::get_realm(&mut conn, &realm_name).await? else {
         return Ok(not_found());
     };
+    let sms = crate::phone::ready(&st.cfg);
     Ok(axum::Json(json!({
         "registrationAllowed": r.registration_allowed,
         "resetPasswordAllowed": r.reset_password_allowed,
-        "phoneLogin": r.phone_login,
-        "phoneRegistration": r.phone_registration,
-        "smsSecondFactor": r.sms_mfa,
+        "phoneLogin": sms && r.phone_sign_in(),
+        "phoneRegistration": sms && r.phone_registration,
+        "smsSecondFactor": sms && r.sms_mfa,
     }))
     .into_response())
 }

@@ -883,14 +883,24 @@ fn api_error(status: StatusCode, error: &str, desc: &str) -> R {
     ))
 }
 
+/// Seconds after sign-in during which an account without a password (phone sign-up, social
+/// sign-in) may change its sign-in methods: it has no password to confirm with.
+const FRESH_SIGN_IN_SECS: i64 = 300;
+
 /// Re-authentication for sign-in method changes: a stolen access token alone can't change them.
 /// Wrong guesses count toward the account lockout.
 async fn current_password_ok(
     st: &AppState,
     conn: &mut PgConnection,
+    claims: &Value,
     u: &User,
     body: &Value,
 ) -> anyhow::Result<bool> {
+    if u.password_hash.is_none() {
+        let auth_time = claims["auth_time"].as_i64().unwrap_or(0);
+        return Ok(!crate::flow::locked(u)
+            && chrono::Utc::now().timestamp() - auth_time <= FRESH_SIGN_IN_SECS);
+    }
     let given = body["current_password"].as_str().unwrap_or("");
     let ok = !crate::flow::locked(u)
         && crypto::verify_password_async(u.password_hash.as_deref(), given).await;
@@ -901,13 +911,14 @@ async fn current_password_ok(
 }
 
 macro_rules! reauth {
-    ($st:expr, $conn:expr, $u:expr, $body:expr) => {
-        if !current_password_ok($st, $conn, $u, $body).await? {
-            return api_error(
-                StatusCode::FORBIDDEN,
-                "invalid_password",
-                "Current password is incorrect.",
-            );
+    ($st:expr, $conn:expr, $claims:expr, $u:expr, $body:expr) => {
+        if !current_password_ok($st, $conn, $claims, $u, $body).await? {
+            let desc = if $u.password_hash.is_some() {
+                "Current password is incorrect."
+            } else {
+                "Sign in again, then retry within 5 minutes."
+            };
+            return api_error(StatusCode::FORBIDDEN, "invalid_password", desc);
         }
     };
 }
@@ -920,7 +931,7 @@ async fn api_password(
 ) -> R {
     let mut conn = st.pool.acquire().await?;
     let (claims, u) = api_auth!(&st, &mut conn, &realm, &headers);
-    reauth!(&st, &mut conn, &u, &body);
+    reauth!(&st, &mut conn, &claims, &u, &body);
     let new = body["new_password"].as_str().unwrap_or("");
     let errors = change_password(&mut conn, &st.cfg, &u, new, new).await?;
     if !errors.is_empty() {
@@ -957,8 +968,8 @@ async fn api_totp(
     Json(body): Json<Value>,
 ) -> R {
     let mut conn = st.pool.acquire().await?;
-    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
-    reauth!(&st, &mut conn, &u, &body);
+    let (claims, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &claims, &u, &body);
     let Some(secret) = body["secret"].as_str().filter(|s| !s.is_empty()) else {
         let secret = crypto::new_totp_secret();
         let account = u.email.clone().unwrap_or(u.username.clone());
@@ -994,8 +1005,8 @@ async fn api_phone(
     Json(body): Json<Value>,
 ) -> R {
     let mut conn = st.pool.acquire().await?;
-    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
-    reauth!(&st, &mut conn, &u, &body);
+    let (claims, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &claims, &u, &body);
     let Some(phone) = crate::phone::normalize(&st.cfg, body["phone"].as_str().unwrap_or("")) else {
         return api_error(
             StatusCode::BAD_REQUEST,
@@ -1003,6 +1014,13 @@ async fn api_phone(
             "Enter the number in international format, starting with + and the country code.",
         );
     };
+    if !crate::phone::ready(&st.cfg) {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "sms_unavailable",
+            "Text messages aren't set up on this server.",
+        );
+    }
     let Some(code) =
         crate::phone::issue(&mut conn, &st.cfg, &realm, &phone, "verify", Some(u.id)).await?
     else {
@@ -1040,7 +1058,16 @@ async fn api_phone_verify(
     let phone =
         crate::phone::normalize(&st.cfg, body["phone"].as_str().unwrap_or("")).unwrap_or_default();
     let code = body["code"].as_str().unwrap_or("");
-    let checked = crate::phone::check(&mut conn, &st.cfg, &realm, &phone, "verify", code).await?;
+    let checked = crate::phone::check(
+        &mut conn,
+        &st.cfg,
+        &realm,
+        &phone,
+        "verify",
+        Some(u.id),
+        code,
+    )
+    .await?;
     let used = match checked {
         Some((id, Some(uid), true)) if uid == u.id => crate::phone::consume(&mut conn, id).await?,
         _ => false,
@@ -1076,8 +1103,16 @@ async fn api_phone_delete(
     Json(body): Json<Value>,
 ) -> R {
     let mut conn = st.pool.acquire().await?;
-    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
-    reauth!(&st, &mut conn, &u, &body);
+    let (claims, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &claims, &u, &body);
+    if u.password_hash.is_none() && u.phone_verified {
+        // ponytail: social-only links aren't counted; set a password first, then remove the number.
+        return api_error(
+            StatusCode::CONFLICT,
+            "phone_needed",
+            "This number is how you sign in. Set a password first, then remove it.",
+        );
+    }
     sqlx::query("UPDATE users SET phone_number = NULL, phone_verified = FALSE WHERE id = $1")
         .bind(u.id)
         .execute(&mut *conn)
@@ -1092,8 +1127,8 @@ async fn api_recovery_codes(
     Json(body): Json<Value>,
 ) -> R {
     let mut conn = st.pool.acquire().await?;
-    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
-    reauth!(&st, &mut conn, &u, &body);
+    let (claims, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &claims, &u, &body);
     let codes = new_recovery_codes(&mut conn, u.id).await?;
     Ok(no_store(
         Json(json!({ "recovery_codes": codes })).into_response(),

@@ -67,6 +67,9 @@ pub struct Config {
     pub sms_providers: Vec<crate::phone::SmsProvider>,
     /// Phone numbers must start with one of these (`SMS_ALLOWED_PREFIXES`, e.g. "+977,+1"); empty: any.
     pub sms_allowed_prefixes: Vec<String>,
+    /// Sign-up codes per realm and hour that nobody has used yet (`SMS_SIGNUP_PER_HOUR`); 0: no cap.
+    /// Anyone can ask for one, so this bounds what SMS pumping can cost.
+    pub sms_signup_per_hour: i64,
 }
 
 /// "10.0.0.0/8,192.168.1.5" -> [(ip, prefix)]; a bare IP is a /32 (/128).
@@ -219,6 +222,7 @@ impl Config {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect(),
+            sms_signup_per_hour: num("SMS_SIGNUP_PER_HOUR", 50),
         };
         if !cfg.webhook_urls.is_empty() && cfg.webhook_secret.len() < 32 {
             bail!("EVENT_WEBHOOK_SECRET (32+ chars) is required when EVENT_WEBHOOK_URLS is set");

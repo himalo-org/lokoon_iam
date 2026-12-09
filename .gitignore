@@ -44,6 +44,7 @@ coverage/
 .env
 .env.local
 .env.*.local
+sms.env
 !.env.example
 *.pem
 *.key

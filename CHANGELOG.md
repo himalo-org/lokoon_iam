@@ -19,6 +19,26 @@ Phone features are now per-realm switches, all off until the realm's developer t
 - **TS SDK:** `getSignInOptions()`, `signIn({ sendPhoneCode })`, `SignInError.smsAvailable` / `.phoneHint`.
 - **Tests:** conformance 76/76 (4 new), SDK 21, portal 8, admin console 12; both apps build.
 
+### Review fixes (2026-12-09)
+- Accounts without a password (phone sign-up, social sign-in) couldn't set a password, add an authenticator or
+  change their number (each asked for a password they don't have, and counted toward lockout). They now confirm
+  with a sign-in from the last 5 minutes. Their only phone number can't be removed (`409 phone_needed`).
+- Phone sign-up with phone sign-in off made accounts that could never sign in again: sign-up now implies sign-in.
+- Another account asking to verify the same number made your verification code unusable: codes are now looked up
+  per account.
+- "Forgot password" mails are limited to 3 a minute per account, not only per IP.
+- Phone sign-up texts are capped: `SMS_SIGNUP_PER_HOUR` (default 50) unused sign-up codes per realm and hour,
+  bounding SMS pumping.
+- Wrong texted sign-in codes no longer count toward the account lockout, so knowing someone's number isn't enough
+  to lock them out.
+- Production readiness: without SMS providers in production, phone features report off instead of offering codes
+  that never arrive; provider URLs must be https (plain http only on a private network); SMS counters on
+  `/metrics`; the sign-up cap check and the new code are atomic (parallel requests can't exceed it); SMS settings
+  in Compose (`sms.env`, git-ignored; `sms.env.example`), `.env.example`, the Kubernetes config and secret
+  templates, and DEPLOYMENT.md.
+- The texted second factor is sent in the background, so a slow SMS provider no longer holds a database
+  connection for the whole request.
+
 ### Phone numbers: verification and sign-in by SMS code (2026-12-09)
 Users add and verify a phone number in the account portal (Security page) or any app, and can then sign in with a
 texted code instead of a password ("Use phone number" on the portal's sign-in form). The account's MFA rules still
@@ -28,7 +48,8 @@ hands the message to the next one, so free tiers can go first. Setup: `docs/auth
 - **Security:** codes are 6 digits, live 10 minutes, allow 5 tries, and are stored hashed. Limits are one code per
   number a minute and 5 per number or account an hour. Sign-in codes go only to verified numbers, and the answer is
   the same, in the same time, for unknown numbers, so no account discovery and no texts to random numbers.
-  `SMS_ALLOWED_PREFIXES` limits countries. Wrong codes count toward the account lockout. A verified number belongs
+  `SMS_ALLOWED_PREFIXES` limits countries. Wrong sign-in codes don't lock the account (anyone who knows the
+  number could send them; each code allows 5 tries); a wrong texted second factor does. A verified number belongs
   to one account. Verifying it emits `iam.user.verified` (channel `phone`).
 - **TS SDK:** `requestPhoneCode()`, `signIn({ phone, phoneCode })`.
 - **Tests:** conformance 72/72 (5 new, against a fake provider that checks fallback and daily limits), unit 23,
