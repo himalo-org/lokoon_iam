@@ -55,6 +55,20 @@ docker compose up -d postgres redis rabbitmq auth-service nginx-gateway
 4. The built-in clients (portal, console, user-service, IAM API) and their origins (`AUTH_LOKOON_*`) are upserted by auth-service on every start; nothing to patch by hand.
 5. **Products (Places, Events, mobile, ...) are registered by an admin**, not configured in auth-service: admin console → Applications → web origin(s) its sign-in form runs on, scopes, token audiences (its API's name, added to `aud`) and roles. Every app signs in from its own form; there are no redirect URLs (ADR 0007). For passkeys in that app's form, add its origin to `WEBAUTHN_ORIGINS`; it must be on `WEBAUTHN_RP_ID`'s domain. Native apps also publish the domain-association files on that domain (`/.well-known/assetlinks.json` for Android, `/.well-known/apple-app-site-association` with `webcredentials` for iOS).
 
+### Production on a Compose server (lokoon1)
+
+Deploy with one command from the repo on the server: `scripts/deploy.sh`. It refuses to run unless `.env` sets
+`ENVIRONMENT=production` and has no dev placeholder left, then pulls, builds every service (including the `apps`
+profile, which a plain `docker compose up -d` skips), backs up the databases to `backups/`, runs each service's
+migrations, starts everything and waits until healthy (on failure it prints the failing containers' logs).
+
+- **Nightly backups** (`crontab -e` on the server), kept 14 days. Also copy `backups/` off the server
+  (another machine or object storage): a backup on the same disk doesn't survive losing the server.
+  `30 2 * * * cd ~/lokoon_iam && python3 scripts/backup_restore.py backup --out-dir backups >/dev/null && find backups -mtime +14 -delete`
+- **Uptime alert:** watch `https://<AUTH_HOST>/realms/lokoon/.well-known/openid-configuration` and
+  `https://<ADMIN_HOST>/api/auth/session` (both 200 when healthy) with an external checker
+  (Cloudflare Health Checks or UptimeRobot) that emails you.
+
 ---
 
 ## 4. Kubernetes production deployment (`infrastructure/kubernetes/base`)
