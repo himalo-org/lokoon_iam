@@ -231,7 +231,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Image reference
         id: ref
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.name }}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lokoon-iam-${{ matrix.name }}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
       # Portals inline NEXT_PUBLIC_* at build time: set repo variables ACCOUNT_PORTAL_PUBLIC_ENV /
       # ADMIN_CONSOLE_PUBLIC_ENV to newline-separated KEY=VALUE lines with production URLs.
       - name: Build
