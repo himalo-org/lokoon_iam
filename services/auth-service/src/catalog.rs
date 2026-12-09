@@ -1,7 +1,8 @@
 //! Realms, clients, scopes and roles. Code-defined clients (ported from the old realm template)
-//! are upserted on every start; redirect/origin/logout URLs come from
-//! AUTH_LOKOON_<CLIENT>_{REDIRECT_URIS,WEB_ORIGINS,POST_LOGOUT_URIS} (JSON, comma or '##' list),
-//! confidential-client secrets from AUTH_CLIENT_*_SECRET.
+//! are upserted on every start. The built-in apps sign in with their own forms only: they have no
+//! redirect or post-logout URLs, just the browser origins allowed to call the API
+//! (AUTH_LOKOON_<CLIENT>_ORIGINS, JSON, comma or '##' list). Confidential-client secrets come from
+//! AUTH_CLIENT_*_SECRET. Apps registered through the Admin API may still use redirects.
 
 use anyhow::{bail, Result};
 use sqlx::PgConnection;
@@ -103,34 +104,13 @@ const CLIENT_ROLES: &[(&str, &[&str])] = &[
     ),
 ];
 
-struct Dev {
-    redirect: Vec<String>,
-    origins: Vec<String>,
-    logout: Vec<String>,
-}
-
-fn dev(port: u16, host: &str, extra: &[&str]) -> Dev {
-    let local = format!("http://localhost:{port}");
-    let cb = "/auth/callback";
-    let mut redirect = vec![
-        format!("{local}{cb}"),
-        format!("http://localhost:8080/{host}{cb}"),
-        format!("https://{host}.lokoon.local{cb}"),
-    ];
-    redirect.extend(extra.iter().map(|s| s.to_string()));
-    Dev {
-        redirect,
-        origins: vec![
-            local.clone(),
-            "http://localhost:8080".into(),
-            format!("https://{host}.lokoon.local"),
-        ],
-        logout: vec![
-            format!("{local}/*"),
-            "http://localhost:8080/*".into(),
-            format!("https://{host}.lokoon.local/*"),
-        ],
-    }
+/// Dev browser origins: the app's localhost port, the Compose gateway, and its *.lokoon.local host.
+fn dev_origins(port: u16, host: &str) -> Vec<String> {
+    vec![
+        format!("http://localhost:{port}"),
+        "http://localhost:8080".into(),
+        format!("https://{host}.lokoon.local"),
+    ]
 }
 
 struct Spec {
@@ -141,7 +121,8 @@ struct Spec {
     secret_env: Option<&'static str>,
     scopes: Vec<&'static str>,
     optional: Vec<&'static str>,
-    dev: Option<Dev>,
+    /// Some: an app users sign in to (its own form); the dev browser origins. None: a service.
+    origins: Option<Vec<String>>,
 }
 
 fn with_base(extra: &[&'static str]) -> Vec<&'static str> {
@@ -155,7 +136,7 @@ fn specs() -> Vec<Spec> {
                    secret_env: Option<&'static str>,
                    scopes: Vec<&'static str>,
                    optional: Vec<&'static str>,
-                   d: Dev| Spec {
+                   origins: Vec<String>| Spec {
         id,
         env,
         public,
@@ -163,7 +144,7 @@ fn specs() -> Vec<Spec> {
         secret_env,
         scopes,
         optional: optional.into_iter().chain(["phone"]).collect(),
-        dev: Some(d),
+        origins: Some(origins),
     };
     let service = |id: &'static str, secret: &'static str, scopes: &[&'static str]| Spec {
         id,
@@ -177,7 +158,7 @@ fn specs() -> Vec<Spec> {
             .copied()
             .collect(),
         optional: vec![],
-        dev: None,
+        origins: None,
     };
     vec![
         browser(
@@ -187,11 +168,7 @@ fn specs() -> Vec<Spec> {
             None,
             with_base(&["aud-places", "aud-users", "places:read", "places:write"]),
             vec![],
-            dev(
-                3000,
-                "places",
-                &["http://localhost:3000/api/auth/callback/lokoon"],
-            ),
+            dev_origins(3000, "places"),
         ),
         browser(
             "lokoon-events-web",
@@ -200,7 +177,7 @@ fn specs() -> Vec<Spec> {
             None,
             with_base(&["aud-events", "aud-users", "events:read", "events:write"]),
             vec![],
-            dev(3103, "events", &[]),
+            dev_origins(3103, "events"),
         ),
         browser(
             "lokoon-mobile",
@@ -221,23 +198,11 @@ fn specs() -> Vec<Spec> {
                 "users:read",
                 "users:write",
             ],
-            Dev {
-                redirect: vec![
-                    "lokoon://auth/callback".into(),
-                    // Expo Go on a physical device: exp://<LAN-IP>:8081/--/auth/callback (dev only).
-                    "exp://*".into(),
-                    "http://localhost:8081/auth/callback".into(),
-                    "http://localhost:19006/auth/callback".into(),
-                ],
-                origins: vec![
-                    "http://localhost:8081".into(),
-                    "http://localhost:19006".into(),
-                ],
-                logout: vec![
-                    "lokoon://auth/logout".into(),
-                    "http://localhost:8081/*".into(),
-                ],
-            },
+            // Expo web in dev; the native app makes no CORS requests.
+            vec![
+                "http://localhost:8081".into(),
+                "http://localhost:19006".into(),
+            ],
         ),
         browser(
             "lokoon-admin-web",
@@ -257,7 +222,7 @@ fn specs() -> Vec<Spec> {
                 "events:read",
             ]),
             vec![],
-            dev(3102, "admin", &["http://localhost:3102/api/auth/callback"]),
+            dev_origins(3102, "admin"),
         ),
         browser(
             "lokoon-account-portal",
@@ -266,7 +231,7 @@ fn specs() -> Vec<Spec> {
             None,
             with_base(&["aud-users", "aud-iam", "users:read", "users:write"]),
             vec![],
-            dev(3101, "account", &[]),
+            dev_origins(3101, "account"),
         ),
         service(
             "lokoon-places-api",
@@ -332,11 +297,16 @@ pub fn parse_url_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn env_urls(env: &str, kind: &str, default: &[String]) -> Vec<String> {
-    match std::env::var(format!("AUTH_LOKOON_{env}_{kind}")) {
-        Ok(v) if !v.trim().is_empty() => parse_url_list(&v),
-        _ => default.to_vec(),
+/// AUTH_LOKOON_<env>_ORIGINS (or the older _WEB_ORIGINS name), else the dev defaults.
+fn env_origins(env: &str, default: &[String]) -> Vec<String> {
+    for name in ["ORIGINS", "WEB_ORIGINS"] {
+        if let Ok(v) = std::env::var(format!("AUTH_LOKOON_{env}_{name}")) {
+            if !v.trim().is_empty() {
+                return parse_url_list(&v);
+            }
+        }
     }
+    default.to_vec()
 }
 
 /// Production refuses dev-only client URLs (localhost / *.lokoon.local) — same rule as before.
@@ -346,7 +316,7 @@ fn check_prod_urls(cfg: &Config, client: &str, urls: &[String]) -> Result<()> {
             .iter()
             .find(|u| u.contains("localhost") || u.contains(".lokoon.local"))
         {
-            bail!("{client}: dev URL {bad} not allowed in production (set AUTH_LOKOON_*_URIS)");
+            bail!("{client}: dev URL {bad} not allowed in production (set AUTH_LOKOON_*_ORIGINS)");
         }
     }
     Ok(())
@@ -552,16 +522,18 @@ pub async fn seed(conn: &mut PgConnection, cfg: &Config) -> Result<()> {
                 Some(sha256_hex(&secret))
             }
         };
-        let (redirect, origins, logout) = match &s.dev {
-            Some(d) => (
-                env_urls(s.env, "REDIRECT_URIS", &d.redirect),
-                env_urls(s.env, "WEB_ORIGINS", &d.origins),
-                env_urls(s.env, "POST_LOGOUT_URIS", &d.logout),
-            ),
-            None => (vec![], vec![], vec![]),
+        let origins = match &s.origins {
+            Some(dev) => env_origins(s.env, dev),
+            None => vec![],
         };
-        for urls in [&redirect, &origins, &logout] {
-            check_prod_urls(cfg, s.id, urls)?;
+        check_prod_urls(cfg, s.id, &origins)?;
+        for gone in ["REDIRECT_URIS", "POST_LOGOUT_URIS"] {
+            let name = format!("AUTH_LOKOON_{}_{gone}", s.env);
+            if !s.env.is_empty() && std::env::var(&name).is_ok_and(|v| !v.trim().is_empty()) {
+                tracing::warn!(
+                    "{name} is ignored: built-in apps sign in with their own form, no redirects"
+                );
+            }
         }
         let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         upsert_managed_client(
@@ -571,11 +543,11 @@ pub async fn seed(conn: &mut PgConnection, cfg: &Config) -> Result<()> {
                 client_id: s.id,
                 secret_hash,
                 public: s.public,
-                standard_flow: s.dev.is_some(),
+                standard_flow: s.origins.is_some(),
                 service_accounts: s.sa,
-                redirect,
+                redirect: vec![],
                 origins,
-                logout,
+                logout: vec![],
                 scopes: strs(&s.scopes),
                 optional: strs(&s.optional),
             },

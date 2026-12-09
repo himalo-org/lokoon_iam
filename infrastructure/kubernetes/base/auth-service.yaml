@@ -78,37 +78,18 @@ spec:
               value: lokoon_auth
             - name: ACCOUNT_PORTAL_URL
               value: https://$(ACCOUNT_HOST)
-            # Production refuses localhost/example.com client URLs, so these must be real hostnames.
-            - name: AUTH_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS
-              value: '["https://$(ACCOUNT_HOST)/auth/callback"]'
-            - name: AUTH_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS
+            # Browser origins allowed to call the sign-in API. Built-in apps sign in with their own
+            # form: no redirect or logout URLs. Production refuses localhost/example.com here.
+            - name: AUTH_LOKOON_ACCOUNT_PORTAL_ORIGINS
               value: '["https://$(ACCOUNT_HOST)"]'
-            - name: AUTH_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS
-              value: https://$(ACCOUNT_HOST)/*
-            - name: AUTH_LOKOON_ADMIN_WEB_REDIRECT_URIS
-              value: '["https://$(ADMIN_HOST)/auth/callback", "https://$(ADMIN_HOST)/api/auth/callback"]'
-            - name: AUTH_LOKOON_ADMIN_WEB_WEB_ORIGINS
+            - name: AUTH_LOKOON_ADMIN_WEB_ORIGINS
               value: '["https://$(ADMIN_HOST)"]'
-            - name: AUTH_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS
-              value: https://$(ADMIN_HOST)/*
-            - name: AUTH_LOKOON_PLACES_WEB_REDIRECT_URIS
-              value: '["https://$(PLACES_HOST)/auth/callback", "https://$(PLACES_HOST)/api/auth/callback/lokoon"]'
-            - name: AUTH_LOKOON_PLACES_WEB_WEB_ORIGINS
+            - name: AUTH_LOKOON_PLACES_WEB_ORIGINS
               value: '["https://$(PLACES_HOST)"]'
-            - name: AUTH_LOKOON_PLACES_WEB_POST_LOGOUT_URIS
-              value: https://$(PLACES_HOST)/*
-            - name: AUTH_LOKOON_EVENTS_WEB_REDIRECT_URIS
-              value: '["https://$(EVENTS_HOST)/auth/callback"]'
-            - name: AUTH_LOKOON_EVENTS_WEB_WEB_ORIGINS
+            - name: AUTH_LOKOON_EVENTS_WEB_ORIGINS
               value: '["https://$(EVENTS_HOST)"]'
-            - name: AUTH_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS
-              value: https://$(EVENTS_HOST)/*
-            - name: AUTH_LOKOON_MOBILE_REDIRECT_URIS
-              value: '["lokoon://auth/callback"]'
-            - name: AUTH_LOKOON_MOBILE_WEB_ORIGINS
+            - name: AUTH_LOKOON_MOBILE_ORIGINS
               value: "[]"
-            - name: AUTH_LOKOON_MOBILE_POST_LOGOUT_URIS
-              value: lokoon://auth/logout
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

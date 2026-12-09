@@ -1508,29 +1508,58 @@ async fn registration_post(
             StatusCode::FORBIDDEN,
         ));
     }
-    let email = p(&f, "email").trim().to_lowercase();
-    let field = |a: &str, b: &str| {
-        let v = if f.contains_key(a) {
-            p(&f, a)
-        } else {
-            p(&f, b)
-        };
-        v.trim().chars().take(255).collect::<String>()
-    };
-    let (first, last) = (
-        field("firstName", "first_name"),
-        field("lastName", "last_name"),
-    );
-    let chosen = p(&f, "username").trim();
-    let form =
-        json!({ "email": email, "first_name": first, "last_name": last, "username": chosen });
-    let password = p(&f, "password");
-    let confirm_pw = if f.contains_key("password-confirm") {
+    let (first, last) = first_last(&f);
+    let form = json!({
+        "email": p(&f, "email").trim().to_lowercase(), "username": p(&f, "username").trim(),
+        "first_name": first, "last_name": last,
+    });
+    let confirm = if f.contains_key("password-confirm") {
         p(&f, "password-confirm")
     } else {
         p(&f, "password_confirm")
     };
-    let mut errors: Vec<&str> = Vec::new();
+    let errors = match register_user(&st, &mut conn, &realm_name, &f, Some(confirm)).await? {
+        Ok(id) => {
+            flow.uid = Some(id);
+            flow.amr = vec!["pwd".into()];
+            return advance(&st, &mut conn, jar, &headers, flow).await;
+        }
+        Err(errors) => errors,
+    };
+    Ok(register_page(
+        &st.cfg,
+        jar,
+        &flow,
+        &errors,
+        form,
+        StatusCode::BAD_REQUEST,
+    ))
+}
+
+fn first_last(f: &Params) -> (String, String) {
+    let field = |a: &str, b: &str| {
+        let v = if f.contains_key(a) { p(f, a) } else { p(f, b) };
+        v.trim().chars().take(255).collect::<String>()
+    };
+    (
+        field("firstName", "first_name"),
+        field("lastName", "last_name"),
+    )
+}
+
+/// Sign-up with email and password: the hosted page and apps' own forms (`register_api`) share
+/// these rules. Err: what the user must fix.
+async fn register_user(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &str,
+    f: &Params,
+    confirm: Option<&str>,
+) -> anyhow::Result<Result<Uuid, Vec<&'static str>>> {
+    let email = p(f, "email").trim().to_lowercase();
+    let (first, last) = first_last(f);
+    let password = p(f, "password");
+    let mut errors: Vec<&'static str> = Vec::new();
     if !email.contains('@') || email.len() > 320 || email.contains(char::is_whitespace) {
         errors.push("Enter a valid email address.");
     }
@@ -1543,52 +1572,101 @@ async fn registration_post(
     if errors.is_empty() && st.cfg.password_breach_check && crypto::breached(password).await {
         errors.push(crypto::BREACHED);
     }
-    if password != confirm_pw {
+    if confirm.is_some_and(|c| c != password) {
         errors.push("Passwords don't match.");
     }
-    let username = match chosen {
+    let username = match p(f, "username").trim() {
         "" => email.clone(),
         u => crate::usernames::validate(u).unwrap_or_else(|e| {
             errors.push(e);
             String::new()
         }),
     };
-    if errors.is_empty() {
-        let id: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO users (id, realm, username, email, first_name, last_name, password_hash, password_changed_at,
-                                attributes)
-             VALUES ($1, $2, $3, $8, $4, $5, $6, now(), $7) ON CONFLICT DO NOTHING RETURNING id",
-        )
-        .bind(Uuid::new_v4()).bind(&realm_name).bind(&username).bind(&first).bind(&last)
-        .bind(crypto::hash_password_async(password).await)
-        .bind(json!({ "global_user_id": [Uuid::new_v4().to_string()] }))
-        .bind(&email)
-        .fetch_optional(&mut *conn).await?;
-        if let Some(id) = id {
-            crate::usernames::remember(&realm_name, &username);
-            let roles: Vec<(Option<&str>, &str)> = crate::catalog::DEFAULT_USER_ROLES
-                .iter()
-                .map(|r| (None, *r))
-                .collect();
-            store::grant_roles(&mut conn, &realm_name, id, &roles).await?;
-            flow.uid = Some(id);
-            flow.amr = vec!["pwd".into()];
-            return advance(&st, &mut conn, jar, &headers, flow).await;
-        }
-        errors.push(if username == email {
+    if !errors.is_empty() {
+        return Ok(Err(errors));
+    }
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO users (id, realm, username, email, first_name, last_name, password_hash, password_changed_at,
+                            attributes)
+         VALUES ($1, $2, $3, $8, $4, $5, $6, now(), $7) ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(Uuid::new_v4()).bind(realm).bind(&username).bind(&first).bind(&last)
+    .bind(crypto::hash_password_async(password).await)
+    .bind(json!({ "global_user_id": [Uuid::new_v4().to_string()] }))
+    .bind(&email)
+    .fetch_optional(&mut *conn).await?;
+    let Some(id) = id else {
+        return Ok(Err(vec![if username == email {
             "An account with this email already exists."
         } else {
             "That email or username is already in use."
-        });
+        }]));
+    };
+    crate::usernames::remember(realm, &username);
+    let roles: Vec<(Option<&str>, &str)> = crate::catalog::DEFAULT_USER_ROLES
+        .iter()
+        .map(|r| (None, *r))
+        .collect();
+    store::grant_roles(conn, realm, id, &roles).await?;
+    Ok(Ok(id))
+}
+
+/// Sign-up from an app's own form (no redirect): `{email, password, username?, firstName?,
+/// lastName?}`. 201 `{verify_email}`: when true a verification link was mailed, and signing in
+/// answers `action_required` VERIFY_EMAIL until it's opened.
+async fn register_api(
+    State(st): St,
+    Path(realm_name): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> R {
+    use crate::oidc::oauth_error;
+    let mut conn = st.pool.acquire().await?;
+    let Some(realm) = store::get_realm(&mut conn, &realm_name).await? else {
+        return Ok(not_found());
+    };
+    if !realm.registration_allowed {
+        return Ok(oauth_error(
+            "registration_disabled",
+            "Sign-up is turned off here.",
+            StatusCode::FORBIDDEN,
+        ));
     }
-    Ok(register_page(
-        &st.cfg,
-        jar,
-        &flow,
-        &errors,
-        form,
-        StatusCode::BAD_REQUEST,
-    ))
+    let f: Params = ["email", "password", "username", "firstName", "lastName"]
+        .iter()
+        .filter_map(|k| {
+            Some((
+                k.to_string(),
+                body[*k].as_str()?.chars().take(1024).collect(),
+            ))
+        })
+        .collect();
+    let id = match register_user(&st, &mut conn, &realm_name, &f, None).await? {
+        Ok(id) => id,
+        Err(errors) => {
+            let taken = errors.iter().any(|e| e.contains("already"));
+            let (code, status) = if taken {
+                ("account_exists", StatusCode::CONFLICT)
+            } else {
+                ("invalid_registration", StatusCode::BAD_REQUEST)
+            };
+            return Ok(crate::oidc::no_store(
+                (status, axum::Json(json!({ "error": code, "error_description": errors.join(" "), "errors": errors })))
+                    .into_response(),
+            ));
+        }
+    };
+    let verify = realm.verify_email;
+    if verify {
+        if let Some(user) = store::get_user(&mut conn, &realm_name, id).await? {
+            drop(conn);
+            tokio::spawn(async move { send_verify_email(&st, &user, None).await });
+        }
+    }
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(json!({ "verify_email": verify })),
+    )
+        .into_response())
 }
 
 // ---------- email action tokens ----------
@@ -2171,6 +2249,7 @@ pub fn router() -> Router<Arc<AppState>> {
             axum::routing::post(phone_code_api),
         )
         .route(&format!("{la}/sign-in-options"), get(sign_in_options))
+        .route(&format!("{la}/register"), axum::routing::post(register_api))
         .route(
             &format!("{la}/action-token"),
             get(action_token_get).post(action_token_post),

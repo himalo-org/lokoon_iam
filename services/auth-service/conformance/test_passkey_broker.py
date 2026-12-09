@@ -166,9 +166,9 @@ async def test_brokered_login_through_upstream_oidc_provider(client):
         tokens = (await exchange(client, query(done.headers["location"])["code"], verifier)).json()
         claims = claims_of(tokens["access_token"])
         assert claims["amr"] == ["fed"] and claims["email"] == f"{up_user}@example.com"
-        linked = (await client.get(f"{BASE}/realms/lokoon/account/linked-accounts",
-                                   headers={"Authorization": f"Bearer {tokens['access_token']}"})).json()
-        assert any(a["providerAlias"] == alias and a["connected"] for a in linked)
+        linked = (await client.get(f"{BASE}/admin/realms/lokoon/users/{claims['sub']}/federated-identity",
+                                   headers=h)).json()
+        assert [a["identityProvider"] for a in linked] == [alias]
 
         # Second time: same linked account, no duplicate user.
         async with httpx.AsyncClient(base_url=BASE, timeout=30) as again:

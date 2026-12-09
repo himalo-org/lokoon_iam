@@ -61,6 +61,15 @@ export interface SignInOptions {
   acrValues?: string;
 }
 
+/** The app's sign-up form. `username` is optional (the email is used). */
+export interface SignUpDetails {
+  email: string;
+  password: string;
+  username?: string;
+  firstName?: string;
+  lastName?: string;
+}
+
 /** What a realm allows; from getSignInOptions(). */
 export interface SignInFormOptions {
   registrationAllowed: boolean;
@@ -355,6 +364,29 @@ export class LokoonAuthClient {
     const session = buildSessionFromTokens(body);
     this.saveSession(session);
     return session;
+  }
+
+  /**
+   * Sign-up from the app's own form (no redirect). Resolves `{ verifyEmail }`: when true, a link was
+   * mailed and signIn() throws `action_required` (VERIFY_EMAIL) until it's opened. Throws
+   * `account_exists` (409), `invalid_registration` (with `errors`), or `registration_disabled`.
+   */
+  async signUp(details: SignUpDetails): Promise<{ verifyEmail: boolean }> {
+    const res = await this.fetchFn(`${this.config.issuer.replace(/\/+$/, "")}/login-actions/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(details),
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new SignInError(
+        typeof body.error === "string" ? body.error : "sign_up_failed",
+        typeof body.error_description === "string" ? body.error_description : `Sign-up failed (${res.status})`,
+        res.status,
+        body
+      );
+    }
+    return { verifyEmail: body.verify_email === true };
   }
 
   /**

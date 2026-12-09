@@ -7,7 +7,7 @@ from lokoon_auth.models import AuthConfig
 from lokoon_auth.validator import JWTValidator
 
 from conftest import (
-    IAM_SECRET, ISSUER, MAX_FAILURES, OIDC, PASSWORD, PORTAL, PORTAL_CB, exchange, form_action,
+    APP, IAM_SECRET, ISSUER, MAX_FAILURES, OIDC, PASSWORD, PORTAL, PORTAL_CB, exchange, form_action,
     login, pkce, query, refresh, register, signed_in, start_auth, unique_email,
 )
 
@@ -40,12 +40,12 @@ async def test_register_login_tokens_validate_with_sdk(client):
     principal = await validator.validate_token(tokens["access_token"])
     assert principal.email == email and "user" in principal.realm_roles
     claims = claims_of(tokens["access_token"])
-    assert claims["azp"] == PORTAL and claims["acr"] == "1" and claims["amr"] == ["pwd"]
+    assert claims["azp"] == APP and claims["acr"] == "1" and claims["amr"] == ["pwd"]
     assert set(claims["aud"]) == {"lokoon-user-service", "lokoon-iam-management-api"}
     assert {"openid", "users:read", "profile"} <= set(claims["scope"].split())
     assert "lokoon-roles" not in claims["scope"]
     id_token = claims_of(tokens["id_token"])
-    assert id_token["nonce"] == "n-1" and id_token["aud"] == PORTAL
+    assert id_token["nonce"] == "n-1" and id_token["aud"] == APP
 
     info = await client.get(f"{OIDC}/userinfo",
                             headers={"Authorization": f"Bearer {tokens['access_token']}"})
@@ -187,7 +187,7 @@ async def test_logout_revokes_session(client):
     bad = await client.get(f"{OIDC}/logout", params={
         "id_token_hint": tokens["id_token"], "post_logout_redirect_uri": "https://evil.example/"})
     assert bad.status_code == 400
-    # The bare origin is what the account portal sends; it matches the client's "http://localhost:3101/*".
+    # A bare origin matches the registered "http://localhost:3101/*".
     out = await client.get(f"{OIDC}/logout", params={
         "id_token_hint": tokens["id_token"], "post_logout_redirect_uri": "http://localhost:3101",
         "state": "s"})
@@ -203,7 +203,7 @@ async def test_logout_revokes_session(client):
 async def test_revoke_endpoint(client):
     tokens, _ = await signed_in(client)
     assert (await client.post(f"{OIDC}/revoke", data={
-        "token": tokens["refresh_token"], "client_id": PORTAL})).status_code == 200
+        "token": tokens["refresh_token"], "client_id": APP})).status_code == 200
     assert (await refresh(client, tokens["refresh_token"]))["error"] == "invalid_grant"
 
 

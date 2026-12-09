@@ -25,13 +25,36 @@ import pytest
 BASE = os.environ.get("AUTH_BASE_URL", "http://localhost:8005").rstrip("/")
 ISSUER = f"{BASE}/realms/lokoon"
 OIDC = f"{ISSUER}/protocol/openid-connect"
-PORTAL = "lokoon-account-portal"
+PORTAL = "lokoon-account-portal"  # built-in: signs in with its own form, no redirects
+# Redirect sign-in is only for apps registered through the Admin API; the suite registers this one.
+APP = "conformance-redirect-app"
 PORTAL_CB = "http://localhost:3101/auth/callback"
+APP_SCHEME_CB = "lokoon-test://auth/callback"
 PASSWORD = "Correct-Horse-9-Battery"
 MAX_FAILURES = int(os.environ.get("LOGIN_MAX_FAILURES", "5"))
 MAILPIT = os.environ.get("MAILPIT_URL", "http://localhost:8026")
 PLATFORM_SECRET = os.environ.get("AUTH_PLATFORM_ADMIN_SECRET", "dev_platform_admin_secret_change_me")
 IAM_SECRET = os.environ.get("AUTH_CLIENT_IAM_MGMT_API_SECRET", "dev_iam_mgmt_api_secret_change_me")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def redirect_app() -> None:
+    """Registers APP (public, PKCE) with the redirect and logout URLs the browser-flow tests use."""
+    with httpx.Client() as c:
+        tok = c.post(f"{BASE}/realms/master/protocol/openid-connect/token", data={"grant_type": "client_credentials"},
+                     auth=("lokoon-platform-admin", PLATFORM_SECRET))
+        assert tok.status_code == 200, tok.text
+        headers = {"Authorization": f"Bearer {tok.json()['access_token']}"}
+        resp = c.post(f"{BASE}/admin/realms/lokoon/clients", headers=headers, json={
+            "clientId": APP, "publicClient": True, "standardFlowEnabled": True,
+            "redirectUris": [PORTAL_CB, APP_SCHEME_CB, "exp://192.168.1.20:8081/--/auth/callback"], "webOrigins": ["http://localhost:3101"],
+            "attributes": {"post.logout.redirect.uris": "http://localhost:3101/*"},
+            # The same scopes as the account portal.
+            "defaultClientScopes": ["basic", "profile", "email", "web-origins", "lokoon-roles", "lokoon-identity",
+                                    "aud-users", "aud-iam", "users:read", "users:write"],
+            "optionalClientScopes": ["offline_access", "phone"],
+        })
+        assert resp.status_code in (201, 409), resp.text
 
 
 @pytest.fixture
@@ -105,7 +128,7 @@ async def follow_mail_link(c: httpx.AsyncClient, url: str, data: dict | None = N
     return await c.post(url, data=data or {"confirm": "1"})
 
 
-async def start_auth(c: httpx.AsyncClient, *, client_id: str = PORTAL, redirect: str = PORTAL_CB,
+async def start_auth(c: httpx.AsyncClient, *, client_id: str = APP, redirect: str = PORTAL_CB,
                      scope: str = "openid", challenge: str | None = None, **extra) -> httpx.Response:
     params = {"client_id": client_id, "redirect_uri": redirect, "response_type": "code",
               "scope": scope, "state": "st-1", "nonce": "n-1", **extra}
@@ -136,7 +159,7 @@ async def login(c: httpx.AsyncClient, username: str, password: str, *,
 
 
 async def exchange(c: httpx.AsyncClient, code: str, verifier: str,
-                   redirect: str = PORTAL_CB, client_id: str = PORTAL) -> httpx.Response:
+                   redirect: str = PORTAL_CB, client_id: str = APP) -> httpx.Response:
     return await c.post(f"{OIDC}/token", data={
         "grant_type": "authorization_code", "code": code, "redirect_uri": redirect,
         "client_id": client_id, "code_verifier": verifier})
@@ -178,6 +201,6 @@ async def create_user(c: httpx.AsyncClient, headers: dict, *, realm: str = "loko
     return user_id, username
 
 
-async def refresh(c: httpx.AsyncClient, token: str, client_id: str = PORTAL) -> dict:
+async def refresh(c: httpx.AsyncClient, token: str, client_id: str = APP) -> dict:
     return (await c.post(f"{OIDC}/token", data={
         "grant_type": "refresh_token", "refresh_token": token, "client_id": client_id})).json()

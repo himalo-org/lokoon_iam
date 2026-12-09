@@ -19,7 +19,7 @@ client URLs).
 | `AUTH_PLATFORM_ADMIN_SECRET` | dev value; unset in production | Master-realm `lokoon-platform-admin` client (cross-realm admin) |
 | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` | – | First platform admin, created once |
 | `AUTH_CLIENT_<NAME>_SECRET` | dev values | Secrets of the seeded confidential clients |
-| `AUTH_LOKOON_<CLIENT>_{REDIRECT_URIS,WEB_ORIGINS,POST_LOGOUT_URIS}` | localhost dev URLs | Seeded client URLs (JSON list, comma or `##` separated) |
+| `AUTH_LOKOON_<CLIENT>_ORIGINS` | localhost dev origins | Browser origins allowed to call the sign-in API (JSON list, comma or `##` separated; the older `_WEB_ORIGINS` name still works). The built-in apps (`ACCOUNT_PORTAL`, `ADMIN_WEB`, `PLACES_WEB`, `EVENTS_WEB`, `MOBILE`) sign in with their own forms: they have no redirect or post-logout URLs, and `_REDIRECT_URIS` / `_POST_LOGOUT_URIS` are ignored (a warning is logged) |
 | `ACCOUNT_PORTAL_URL` | – | Link target in emails and pages |
 | `WEBAUTHN_EXTRA_ORIGINS` | – | Additional passkey origins (comma separated) |
 
@@ -212,11 +212,8 @@ high-value operations. Refresh tokens are only visible to the client they were i
   registered.
 - **Loopback** (desktop/CLI apps, RFC 8252 §7.3): register `http://127.0.0.1/callback` without a port, and
   any port matches. A registered port stays exact.
-- **Expo Go** (dev only): the `lokoon-mobile` dev defaults include `exp://*`, so a physical phone running
-  `exp://<LAN-IP>:8081/--/auth/callback` can return. In production, set
-  `AUTH_LOKOON_MOBILE_REDIRECT_URIS` to your real scheme or App Link.
-- **Phones on the tunnel** (`iam.lokoon.com`): web clients must have redirect URIs on a host the phone can
-  reach (`AUTH_LOKOON_<CLIENT>_REDIRECT_URIS`). The `localhost` dev defaults only work on this machine.
+- These apply to apps registered through the Admin API. The built-in Lokoon apps (portal, admin console,
+  Places, Events, mobile) have no redirect URLs: they sign in with their own forms (`grant_type=password`).
 
 ### Usernames
 

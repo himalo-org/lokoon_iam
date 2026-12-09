@@ -33,7 +33,7 @@ GOOD=(
   -e SMTP_HOST=smtp.prod-check.lokoon.com -e SMTP_FROM_ADDRESS=no-reply@lokoon.com
 )
 for c in ACCOUNT_PORTAL ADMIN_WEB EVENTS_WEB PLACES_WEB MOBILE; do
-  GOOD+=(-e "AUTH_LOKOON_${c}_REDIRECT_URIS=$APP/*" -e "AUTH_LOKOON_${c}_WEB_ORIGINS=$APP" -e "AUTH_LOKOON_${c}_POST_LOGOUT_URIS=$APP/*")
+  GOOD+=(-e "AUTH_LOKOON_${c}_ORIGINS=$APP")
 done
 for s in ADMIN_WEB EVENTS_API IAM_MGMT_API PLACES_API USER_SERVICE; do
   GOOD+=(-e "AUTH_CLIENT_${s}_SECRET=$(rnd)")
@@ -52,7 +52,7 @@ expect_refusal "must be https" -e AUTH_PUBLIC_URL=http://auth.prod-check.lokoon.
 expect_refusal "SMTP_HOST is required" -e SMTP_HOST=
 expect_refusal "dev placeholders" -e SMTP_HOST=mailpit
 expect_refusal "AUTH_PLATFORM_ADMIN_SECRET" -e AUTH_PLATFORM_ADMIN_SECRET=dev_platform_admin_secret_change_me
-expect_refusal "not allowed in production" -e "AUTH_LOKOON_ADMIN_WEB_REDIRECT_URIS=http://localhost:3102/*"
+expect_refusal "not allowed in production" -e "AUTH_LOKOON_ADMIN_WEB_ORIGINS=http://localhost:3102"
 expect_refusal "AUTH_CLIENT_USER_SERVICE_SECRET is required" -e AUTH_CLIENT_USER_SERVICE_SECRET=
 expect_refusal "AUTH_CLIENT_PLACES_API_SECRET is a dev placeholder" -e AUTH_CLIENT_PLACES_API_SECRET=dev_places_api_secret_change_me
 expect_refusal "SMS_GW_URL must be https" -e SMS_PROVIDERS=gw -e SMS_GW_TYPE=http -e SMS_GW_URL=http://sms.example.com/send
@@ -67,8 +67,10 @@ if [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME" 2>/dev/null)" = hea
   echo "ok   hardened production container healthy"
   issuer=$(docker run --rm --network "$NET" curlimages/curl:8.11.1 -fs "http://$NAME:8005/realms/lokoon/.well-known/openid-configuration" | grep -o '"issuer":"[^"]*"')
   [ "$issuer" = "\"issuer\":\"$PUB/realms/lokoon\"" ] && echo "ok   $issuer" || { echo "FAIL issuer: $issuer"; fail=1; }
-  dev=$(psql_su -d auth_prod_check -tAc "SELECT count(*) FROM clients WHERE redirect_uris::text LIKE '%localhost%'")
-  [ "$dev" = 0 ] && echo "ok   no localhost client URLs seeded" || { echo "FAIL $dev clients with localhost URLs"; fail=1; }
+  dev=$(psql_su -d auth_prod_check -tAc "SELECT count(*) FROM clients WHERE web_origins::text LIKE '%localhost%'")
+  [ "$dev" = 0 ] && echo "ok   no localhost client origins seeded" || { echo "FAIL $dev clients with localhost origins"; fail=1; }
+  redir=$(psql_su -d auth_prod_check -tAc "SELECT count(*) FROM clients WHERE managed AND client_id <> 'account-console' AND (cardinality(redirect_uris) > 0 OR cardinality(post_logout_uris) > 0)")
+  [ "$redir" = 0 ] && echo "ok   built-in apps have no redirect or logout URLs" || { echo "FAIL $redir built-in clients with redirects"; fail=1; }
   pa=$(psql_su -d auth_prod_check -tAc "SELECT enabled FROM clients WHERE realm='master' AND client_id='lokoon-platform-admin'")
   [ "$pa" != t ] && echo "ok   platform-admin client disabled (got '${pa:-absent}')" || { echo "FAIL platform-admin enabled"; fail=1; }
   psql_su -d auth_prod_check -c "UPDATE realms SET phone_login = TRUE, phone_registration = TRUE, sms_mfa = TRUE" >/dev/null

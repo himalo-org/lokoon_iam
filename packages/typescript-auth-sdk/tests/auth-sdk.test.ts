@@ -334,6 +334,20 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
     expect(forms[1].get("send_phone_code")).toBeNull();
   });
 
+  it("signs up from the app's own form", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      return body.email === "taken@example.com"
+        ? new Response(JSON.stringify({ error: "account_exists", error_description: "An account with this email already exists." }), { status: 409 })
+        : new Response(JSON.stringify({ verify_email: true }), { status: 201 });
+    });
+    const { client } = createMockClient(fetchMock);
+    expect(await client.signUp({ email: "ada@example.com", password: "pw", firstName: "Ada" })).toEqual({ verifyEmail: true });
+    expect(String(fetchMock.mock.calls[0]![0])).toMatch(/\/login-actions\/register$/);
+    const err = await client.signUp({ email: "taken@example.com", password: "pw" }).catch((e: unknown) => e);
+    expect((err as SignInError).code).toBe("account_exists");
+  });
+
   it("revokes token and clears session on logout", async () => {
     const { client, fetchMock } = createMockClient();
     const events: string[] = [];

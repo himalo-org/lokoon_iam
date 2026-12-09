@@ -22,7 +22,9 @@ import pytest
 
 IDP = os.getenv("AUTH_TEST_URL", "http://localhost:8005")
 REALM = "lokoon"
-CLIENT_ID = "lokoon-account-portal"
+# The built-in apps have no redirect URLs (they sign in with their own forms), so the hosted browser
+# flow is driven through an app registered with the Admin API, as a third-party app would be.
+CLIENT_ID = "mfa-test-redirect-app"
 REDIRECT_URI = "http://localhost:3101/auth/callback"
 PLATFORM_SECRET = os.getenv("AUTH_PLATFORM_ADMIN_SECRET", "dev_platform_admin_secret_change_me")
 PASSWORD = "Mfa-Test-Pw!" + secrets.token_hex(6)
@@ -38,6 +40,18 @@ def _form_action(page: str, form_id: str) -> str | None:
             action = re.search(r'action="([^"]+)"', tag)
             return urljoin(IDP, html.unescape(action.group(1))) if action else None
     return None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def redirect_app() -> None:
+    with httpx.Client(timeout=15) as c:
+        tok = c.post(f"{IDP}/realms/master/protocol/openid-connect/token",
+                     data={"grant_type": "client_credentials"}, auth=("lokoon-platform-admin", PLATFORM_SECRET))
+        assert tok.status_code == 200, tok.text
+        resp = c.post(f"{IDP}/admin/realms/{REALM}/clients",
+                      headers={"Authorization": f"Bearer {tok.json()['access_token']}"},
+                      json={"clientId": CLIENT_ID, "publicClient": True, "redirectUris": [REDIRECT_URI]})
+        assert resp.status_code in (201, 409), resp.text
 
 
 class Browser:

@@ -4,6 +4,14 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Built-in apps have no redirect URLs (2026-12-09)
+The portal, admin console, Places, Events and mobile clients sign in with their own forms only. auth-service no
+longer registers redirect or post-logout URLs for them, so the redirect sign-in and logout redirect can't be used
+with these clients. `AUTH_LOKOON_<APP>_REDIRECT_URIS` and `_POST_LOGOUT_URIS` are removed (ignored with a warning
+if still set). Browser origins stay, as `AUTH_LOKOON_<APP>_ORIGINS` (the older `_WEB_ORIGINS` name still works).
+Apps registered through the Admin API can still use redirects. The IAM API's catalog clears the old callback URLs
+(migration `0005_no_app_redirects`).
+
 ### Phone options each realm chooses; monthly SMS limits (2026-12-09)
 Phone features are now per-realm switches, all off until the realm's developer turns them on (Admin API
 `phoneLoginAllowed`, `phoneRegistrationAllowed`, `smsSecondFactorAllowed`; apps read

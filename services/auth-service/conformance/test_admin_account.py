@@ -8,8 +8,9 @@ import httpx
 import jwt
 
 from conftest import (
-    BASE, IAM_SECRET, OIDC, PASSWORD, PORTAL_CB, admin_token, create_user, exchange, login, pkce, query,
+    APP, BASE, IAM_SECRET, OIDC, PASSWORD, PORTAL, PORTAL_CB, admin_token, create_user, exchange, login, pkce, query,
 )
+from test_app_sign_in import password_grant
 
 ADMIN = f"{BASE}/admin/realms"
 
@@ -59,9 +60,9 @@ async def test_user_admin_lifecycle(client):
     resp = await login(client, username, PASSWORD, challenge=challenge)
     tokens = (await exchange(client, query(resp.headers["location"])["code"], verifier)).json()
     sessions = (await client.get(f"{ADMIN}/lokoon/users/{user_id}/sessions", headers=h)).json()
-    assert len(sessions) == 1 and "lokoon-account-portal" in sessions[0]["clients"].values()
+    assert len(sessions) == 1 and APP in sessions[0]["clients"].values()
     assert (await client.post(f"{ADMIN}/lokoon/users/{user_id}/logout", headers=h)).status_code == 204
-    gone = await client.post(f"{OIDC}/token", data={"grant_type": "refresh_token", "client_id": "lokoon-account-portal",
+    gone = await client.post(f"{OIDC}/token", data={"grant_type": "refresh_token", "client_id": APP,
                                                     "refresh_token": tokens["refresh_token"]})
     assert gone.json()["error"] == "invalid_grant"
 
@@ -146,9 +147,8 @@ async def test_isolated_realms(client):
 async def test_account_rest_api(client):
     h = await admin_token(client)
     _, username = await create_user(client, h)
-    verifier, challenge = pkce()
-    resp = await login(client, username, PASSWORD, challenge=challenge)
-    tokens = (await exchange(client, query(resp.headers["location"])["code"], verifier)).json()
+    # Only Lokoon's own apps may use the account API: sign in on the portal's form.
+    tokens = (await password_grant(client, username)).json()
     bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
     acct = f"{BASE}/realms/lokoon/account"
 
@@ -156,24 +156,28 @@ async def test_account_rest_api(client):
     assert me["username"] == username
     sessions = (await client.get(f"{acct}/sessions", headers=bearer)).json()
     assert len(sessions) == 1 and sessions[0]["current"] is True
-    assert sessions[0]["clients"][0]["clientId"] == "lokoon-account-portal"
+    assert sessions[0]["clients"][0]["clientId"] == PORTAL
     devices = (await client.get(f"{acct}/sessions/devices", headers=bearer)).json()
     assert devices[0]["sessions"][0]["id"] == sessions[0]["id"]
     creds = (await client.get(f"{acct}/credentials", headers=bearer)).json()
     assert {c["type"] for c in creds} >= {"password", "otp", "webauthn-passwordless"}
     apps = (await client.get(f"{acct}/applications", headers=bearer)).json()
-    assert [a["clientId"] for a in apps] == ["lokoon-account-portal"] and apps[0]["inUse"]
+    assert [a["clientId"] for a in apps] == [PORTAL] and apps[0]["inUse"]
     assert (await client.get(f"{acct}/linked-accounts", headers=bearer)).status_code == 200
 
     # A second device: ending "all other sessions" keeps the current one.
     async with httpx.AsyncClient(base_url=BASE, timeout=30) as phone:
-        assert (await login(phone, username, PASSWORD, challenge=pkce()[1])).status_code == 303
+        assert (await password_grant(phone, username)).status_code == 200
     assert len((await client.get(f"{acct}/sessions", headers=bearer)).json()) == 2
     assert (await client.delete(f"{acct}/sessions", headers=bearer, params={"current": "false"})).status_code == 204
     left = (await client.get(f"{acct}/sessions", headers=bearer)).json()
     assert len(left) == 1 and left[0]["current"]
 
-    # Tokens of other clients can't drive the account API.
+    # Tokens of other clients can't drive the account API: a registered third-party app, a service account.
+    verifier, challenge = pkce()
+    resp = await login(client, username, PASSWORD, challenge=challenge)
+    third = (await exchange(client, query(resp.headers["location"])["code"], verifier)).json()
+    assert (await client.get(acct, headers={"Authorization": f"Bearer {third['access_token']}"})).status_code == 401
     sa = await admin_token(client, realm="lokoon", client_id="lokoon-iam-management-api", secret=IAM_SECRET)
     assert (await client.get(f"{acct}/sessions", headers=sa)).status_code == 401
     assert (await client.get(f"{acct}/sessions")).status_code == 401

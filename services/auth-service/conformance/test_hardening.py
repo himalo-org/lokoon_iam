@@ -12,7 +12,7 @@ import secrets
 import httpx
 import pytest
 
-from conftest import BASE, IAM_SECRET, OIDC, PASSWORD, admin_token, create_user, exchange, form_action, login, pkce, query, start_auth
+from conftest import APP, APP_SCHEME_CB, BASE, IAM_SECRET, OIDC, PASSWORD, admin_token, create_user, exchange, form_action, login, pkce, query, start_auth
 
 ADMIN = f"{BASE}/admin/realms"
 INTERACTIVE_LIMIT = int(os.environ.get("RATE_LIMIT_INTERACTIVE_PER_MINUTE", "30"))
@@ -132,7 +132,7 @@ async def test_client_claim_mappers_and_ttl(client):
     assert (await client.delete(f"{ADMIN}/lokoon/clients/{uuid}", headers=h)).status_code == 204
 
 
-@pytest.mark.parametrize("redirect", ["lokoon://auth/callback", "exp://192.168.1.20:8081/--/auth/callback"])
+@pytest.mark.parametrize("redirect", [APP_SCHEME_CB, "exp://192.168.1.20:8081/--/auth/callback"])
 async def test_native_app_redirect_handoff(client, redirect):
     """App-scheme callbacks get a page that navigates by Refresh header + button (Custom Tabs/WebViews
     drop bare 30x redirects to external schemes), and the code in it still redeems."""
@@ -140,7 +140,7 @@ async def test_native_app_redirect_handoff(client, redirect):
     _, user = await create_user(client, h)
     verifier, challenge = pkce()
     page = await client.get(f"{OIDC}/auth", params={
-        "client_id": "lokoon-mobile", "redirect_uri": redirect, "response_type": "code",
+        "client_id": APP, "redirect_uri": redirect, "response_type": "code",
         "scope": "openid", "code_challenge": challenge, "code_challenge_method": "S256", "state": "s1"})
     assert page.status_code == 200
     r = await client.post(form_action(page.text, "auth-form-login"), data={"username": user, "password": PASSWORD})
@@ -151,13 +151,13 @@ async def test_native_app_redirect_handoff(client, redirect):
     assert params["state"] == "s1"
     t = await client.post(f"{OIDC}/token", data={
         "grant_type": "authorization_code", "code": params["code"], "redirect_uri": redirect,
-        "client_id": "lokoon-mobile", "code_verifier": verifier})
+        "client_id": APP, "code_verifier": verifier})
     assert t.status_code == 200 and "id_token" in t.json()
 
 
 async def test_script_scheme_redirect_refused(client):
     page = await client.get(f"{OIDC}/auth", params={
-        "client_id": "lokoon-mobile", "redirect_uri": "javascript:alert(1)", "response_type": "code",
+        "client_id": APP, "redirect_uri": "javascript:alert(1)", "response_type": "code",
         "scope": "openid", "code_challenge": "x" * 43, "code_challenge_method": "S256"})
     assert page.status_code == 400
 

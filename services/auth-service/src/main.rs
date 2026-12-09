@@ -46,6 +46,7 @@ const CORS_SUFFIXES: &[&str] = &[
     "/login-actions/forgot-password",
     "/login-actions/phone-code",
     "/login-actions/sign-in-options",
+    "/login-actions/register",
 ];
 
 /// Records the caller's address in `oidc::CLIENT_IP` (overwriting anything the client sent): the TCP
