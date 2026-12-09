@@ -4,6 +4,10 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### SDKs 0.4.2 (2026-12-09)
+- TypeScript: `totpKey(uri)` and `SignInError.totp.key` give the authenticator key to type during setup
+  (grouped base32), instead of the raw secret. No other API changes; Python, Go and Rust are version bumps only.
+
 ### Admin console: the rest of the issues from testing the live site (2026-12-09)
 - Users: Create User (email, name; optionally emails a set-password link); search works (it sent `q`, the API takes `search`);
   names show; sessions show browser, IP, sign-in and last-active time, sign-in methods and apps.

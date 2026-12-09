@@ -4,7 +4,7 @@ Validate Lokoon IAM access tokens and fetch service-to-service tokens. Standard 
 Same rules as the Python, TypeScript and Rust SDKs.
 
 ```sh
-go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v0.4.1
+go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v0.4.2
 ```
 
 ```go

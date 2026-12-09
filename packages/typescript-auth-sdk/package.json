@@ -1,6 +1,6 @@
 {
   "name": "@himalo-org/auth-sdk",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "OIDC Authorization Code + PKCE, RBAC/permissions UI helpers, route guards, and authenticated fetch SDK for Lokoon.",
   "license": "MIT",
   "repository": {
