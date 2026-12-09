@@ -78,6 +78,11 @@ server {
         client_max_body_size 64k;
 
         include /etc/nginx/snippets/proxy-headers.conf;
+        # auth-service answers CORS itself (per-client web origins); keep its headers.
+        proxy_pass_header Access-Control-Allow-Origin;
+        proxy_pass_header Access-Control-Allow-Methods;
+        proxy_pass_header Access-Control-Allow-Headers;
+        proxy_pass_header Vary;
         set $auth_upstream "http://auth-service${GW_SVC_SUFFIX}:8005";
         proxy_pass $auth_upstream;
     }
