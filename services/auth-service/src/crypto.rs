@@ -38,19 +38,11 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-/// 256-bit random URL-safe token (codes, refresh tokens, session cookies).
+/// 256-bit random URL-safe token (refresh tokens, session ids, secrets).
 pub fn new_token() -> String {
     let mut buf = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut buf);
     b64url(&buf)
-}
-
-pub fn pkce_matches(verifier: &str, challenge: &str) -> bool {
-    ct_eq(&b64url(&Sha256::digest(verifier.as_bytes())), challenge)
-}
-
-pub fn pkce_challenge(verifier: &str) -> String {
-    b64url(&Sha256::digest(verifier.as_bytes()))
 }
 
 pub fn at_hash(access_token: &str) -> String {
@@ -427,18 +419,6 @@ impl KeyRing {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pkce_s256_rfc7636_vector() {
-        assert!(pkce_matches(
-            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        ));
-        assert!(!pkce_matches(
-            "wrong",
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        ));
-    }
 
     #[test]
     fn passwords_and_policy() {

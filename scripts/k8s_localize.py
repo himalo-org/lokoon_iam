@@ -29,7 +29,7 @@ def PG(u: str, p: str, db: str) -> str:  # noqa: N802
     return f"postgresql+asyncpg://{u}:{p}@postgres.lokoon-data.svc.cluster.local:5432/{db}"
 
 
-C = {k: pw() for k in "admin_web places events user_svc iam_mgmt".split()}
+C = {k: pw() for k in "admin_web user_svc iam_mgmt".split()}
 values = {
     "POSTGRES_USER": "postgres",
     "POSTGRES_PASSWORD": P["pg"],
@@ -45,8 +45,6 @@ values = {
     "AUTH_SECRET_KEY": secrets.token_hex(32),
     "AUTH_DB_USER": "lokoon_auth_user",
     "AUTH_CLIENT_ADMIN_WEB_SECRET": C["admin_web"],
-    "AUTH_CLIENT_PLACES_API_SECRET": C["places"],
-    "AUTH_CLIENT_EVENTS_API_SECRET": C["events"],
     "AUTH_CLIENT_USER_SERVICE_SECRET": C["user_svc"],
     "AUTH_CLIENT_IAM_MGMT_API_SECRET": C["iam_mgmt"],
     "SMTP_USERNAME": "smoke",

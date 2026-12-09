@@ -43,7 +43,10 @@ export default function ApplicationsPage() {
   const [clientType, setClientType] = useState<"public" | "confidential">("confidential");
   const [authMode, setAuthMode] = useState<AuthMode>("shared_sso");
   const [idpRealm, setIdpRealm] = useState("");
-  const [redirectUri, setRedirectUri] = useState("");
+  // Apps sign in with their own forms: no redirect URLs, just where the form runs and which APIs
+  // its tokens are for.
+  const [origin, setOrigin] = useState("");
+  const [audiences, setAudiences] = useState("");
 
   const [saAppId, setSaAppId] = useState("");
   const [saClientId, setSaClientId] = useState("");
@@ -77,14 +80,19 @@ export default function ApplicationsPage() {
           ...(authMode === "isolated_realm" && idpRealm.trim()
             ? { idp_realm: idpRealm.trim() }
             : {}),
-          allowed_redirect_uris: redirectUri ? [redirectUri] : [],
+          allowed_origins: origin.trim() ? [origin.trim().replace(/\/+$/, "")] : [],
+          audiences: audiences
+            .split(/[\s,]+/)
+            .map((a) => a.trim())
+            .filter(Boolean),
         }),
       }),
     onSuccess: (res) => {
       setClientId("");
       setAppName("");
       setIdpRealm("");
-      setRedirectUri("");
+      setOrigin("");
+      setAudiences("");
       setError(null);
       if (res.client_secret) {
         setRotatedSecret(res.client_secret);
@@ -169,7 +177,7 @@ export default function ApplicationsPage() {
             e.preventDefault();
             createAppMutation.mutate();
           }}
-          className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-6"
+          className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-7"
         >
           <input
             required
@@ -212,12 +220,20 @@ export default function ApplicationsPage() {
             />
           ) : (
             <input
-              placeholder="Redirect URI (optional)"
-              value={redirectUri}
-              onChange={(e) => setRedirectUri(e.target.value)}
+              aria-label="Web origin"
+              placeholder="Web origin, e.g. https://places.lokoon.com (optional)"
+              value={origin}
+              onChange={(e) => setOrigin(e.target.value)}
               className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
             />
           )}
+          <input
+            aria-label="Token audiences"
+            placeholder="Token audiences, e.g. places-api (optional)"
+            value={audiences}
+            onChange={(e) => setAudiences(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono"
+          />
           <button
             type="submit"
             disabled={createAppMutation.isPending}

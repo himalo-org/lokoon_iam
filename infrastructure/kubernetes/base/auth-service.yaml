@@ -55,9 +55,9 @@ spec:
           envFrom:
             - configMapRef:
                 name: lokoon-iam-config
-            # AUTH_SECRET_KEY, AUTH_DB_USER/PASSWORD, the five AUTH_CLIENT_*_SECRET values,
-            # SMTP_USERNAME/PASSWORD, optional AUTH_PLATFORM_ADMIN_SECRET, IDP_*_CLIENT_SECRET and
-            # SMS_<NAME>_* provider credentials.
+            # AUTH_SECRET_KEY, AUTH_DB_USER/PASSWORD, the three AUTH_CLIENT_*_SECRET values,
+            # SMTP_USERNAME/PASSWORD, optional AUTH_PLATFORM_ADMIN_SECRET and SMS_<NAME>_* provider
+            # credentials.
             - secretRef:
                 name: auth-service-secrets
           env:
@@ -78,37 +78,17 @@ spec:
               value: lokoon_auth
             - name: ACCOUNT_PORTAL_URL
               value: https://$(ACCOUNT_HOST)
-            # Production refuses localhost/example.com client URLs, so these must be real hostnames.
-            - name: AUTH_LOKOON_ACCOUNT_PORTAL_REDIRECT_URIS
-              value: '["https://$(ACCOUNT_HOST)/auth/callback"]'
-            - name: AUTH_LOKOON_ACCOUNT_PORTAL_WEB_ORIGINS
+            # Browser origins allowed to call the sign-in API. Built-in apps sign in with their own
+            # form: no redirect or logout URLs. Production refuses localhost/example.com here.
+            - name: AUTH_LOKOON_ACCOUNT_PORTAL_ORIGINS
               value: '["https://$(ACCOUNT_HOST)"]'
-            - name: AUTH_LOKOON_ACCOUNT_PORTAL_POST_LOGOUT_URIS
-              value: https://$(ACCOUNT_HOST)/*
-            - name: AUTH_LOKOON_ADMIN_WEB_REDIRECT_URIS
-              value: '["https://$(ADMIN_HOST)/auth/callback", "https://$(ADMIN_HOST)/api/auth/callback"]'
-            - name: AUTH_LOKOON_ADMIN_WEB_WEB_ORIGINS
+            - name: AUTH_LOKOON_ADMIN_WEB_ORIGINS
               value: '["https://$(ADMIN_HOST)"]'
-            - name: AUTH_LOKOON_ADMIN_WEB_POST_LOGOUT_URIS
-              value: https://$(ADMIN_HOST)/*
-            - name: AUTH_LOKOON_PLACES_WEB_REDIRECT_URIS
-              value: '["https://$(PLACES_HOST)/auth/callback", "https://$(PLACES_HOST)/api/auth/callback/lokoon"]'
-            - name: AUTH_LOKOON_PLACES_WEB_WEB_ORIGINS
-              value: '["https://$(PLACES_HOST)"]'
-            - name: AUTH_LOKOON_PLACES_WEB_POST_LOGOUT_URIS
-              value: https://$(PLACES_HOST)/*
-            - name: AUTH_LOKOON_EVENTS_WEB_REDIRECT_URIS
-              value: '["https://$(EVENTS_HOST)/auth/callback"]'
-            - name: AUTH_LOKOON_EVENTS_WEB_WEB_ORIGINS
-              value: '["https://$(EVENTS_HOST)"]'
-            - name: AUTH_LOKOON_EVENTS_WEB_POST_LOGOUT_URIS
-              value: https://$(EVENTS_HOST)/*
-            - name: AUTH_LOKOON_MOBILE_REDIRECT_URIS
-              value: '["lokoon://auth/callback"]'
-            - name: AUTH_LOKOON_MOBILE_WEB_ORIGINS
-              value: "[]"
-            - name: AUTH_LOKOON_MOBILE_POST_LOGOUT_URIS
-              value: lokoon://auth/logout
+            # Other apps are registered in the admin console with their own origins. App origins whose
+            # forms create and use passkeys (WEBAUTHN_RP_ID, in config.env, is their parent domain):
+            # add registered apps' origins here, comma separated.
+            - name: WEBAUTHN_ORIGINS
+              value: https://$(ACCOUNT_HOST)
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

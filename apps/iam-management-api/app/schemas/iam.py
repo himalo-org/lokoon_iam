@@ -16,6 +16,18 @@ class ORMBase(BaseModel):
 
 # --- Applications & Credentials ---
 
+def _no_redirects(data: Any) -> Any:
+    """Redirect sign-in is gone: refuse redirect URLs instead of silently dropping them."""
+    if isinstance(data, dict) and any(data.get(k) for k in _REDIRECT_FIELDS):
+        raise ValueError("Redirect URLs are not supported: apps sign in with their own forms")
+    if isinstance(data, dict):
+        data = {k: v for k, v in data.items() if k not in _REDIRECT_FIELDS}
+    return data
+
+
+_REDIRECT_FIELDS = ("allowed_redirect_uris", "logout_redirect_uris")
+
+
 class ApplicationCreate(BaseModel):
     client_id: str = Field(min_length=2, max_length=128)
     name: str = Field(min_length=2, max_length=255)
@@ -26,9 +38,9 @@ class ApplicationCreate(BaseModel):
         default=None, min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9-_]*$"
     )
     provision_in_idp: bool = True
-    allowed_redirect_uris: list[str] = Field(default_factory=list)
+    # Browser origins of the app's own sign-in form (CORS on the token endpoint). No redirect URLs:
+    # apps sign in with their own forms.
     allowed_origins: list[str] = Field(default_factory=list)
-    logout_redirect_uris: list[str] = Field(default_factory=list)
     scopes: list[str] = Field(default_factory=list)
     optional_scopes: list[str] = Field(default_factory=list)
     audiences: list[str] = Field(default_factory=list)
@@ -36,6 +48,11 @@ class ApplicationCreate(BaseModel):
     session_policy: dict[str, Any] = Field(default_factory=dict)
     auth_policy: dict[str, Any] = Field(default_factory=dict)
     credential_expires_at: datetime | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_redirects(cls, data: Any) -> Any:
+        return _no_redirects(data)
 
     @model_validator(mode="after")
     def _validate_auth_isolation(self) -> ApplicationCreate:
@@ -60,6 +77,11 @@ class ApplicationCreate(BaseModel):
 
 
 class ApplicationUpdate(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_redirects(cls, data: Any) -> Any:
+        return _no_redirects(data)
+
     version: int | None = None
     name: str | None = Field(default=None, min_length=2, max_length=255)
     description: str | None = None
@@ -68,9 +90,7 @@ class ApplicationUpdate(BaseModel):
     idp_realm: str | None = Field(
         default=None, min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9-_]*$"
     )
-    allowed_redirect_uris: list[str] | None = None
     allowed_origins: list[str] | None = None
-    logout_redirect_uris: list[str] | None = None
     scopes: list[str] | None = None
     optional_scopes: list[str] | None = None
     audiences: list[str] | None = None
@@ -89,9 +109,7 @@ class ApplicationResponse(ORMBase):
     auth_mode: str
     idp_realm: str | None
     status: str
-    allowed_redirect_uris: list[str]
     allowed_origins: list[str]
-    logout_redirect_uris: list[str]
     scopes: list[str]
     optional_scopes: list[str]
     audiences: list[str]
@@ -115,7 +133,6 @@ class ApplicationOidcConfigResponse(BaseModel):
     issuer_url: str | None
     discovery_url: str | None
     jwks_url: str | None
-    authorization_endpoint: str | None
     token_endpoint: str | None
     audiences: list[str]
     notes: str

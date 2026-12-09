@@ -11,7 +11,7 @@ Because **Lokoon Places** (`D:\lokoon_places`) and **Lokoon Events** (`D:\lokoon
 - Reserved / existing ports avoided:
   - `3000` (`lokoon_places` `web/admin`), `8443` (`lokoon_places` `gateway`), `8025` (`lokoon_places` `mailpit`), `27017` (MongoDB)
   - `8000` (`lokoon_events` `api-gateway`), `50051`–`50054` (`lokoon_events` gRPC services when running)
-  - `3000`, `3001`, `3002`, `7998`, `7999`: reserved by the owner. IAM never binds them. `3000` appears only as Places' web origin that IAM trusts for login. Lokoon Events web dev runs on `3103`.
+  - `3000`, `3001`, `3002`, `7998`, `7999`: reserved by the owner. IAM never binds them. `3000` appears only as Places' web origin in its app registration (IAM API seed data). Lokoon Events web dev runs on `3103`.
 - Allocated host ports in [`.env.example`](file:///D:/lokoon_iam/.env.example):
   - PostgreSQL: `5433` (`POSTGRES_HOST_PORT`)
   - Redis 7: `6380` (`REDIS_HOST_PORT`)
@@ -52,7 +52,8 @@ docker compose up -d postgres redis rabbitmq auth-service nginx-gateway
 1. Apply Alembic migrations for each service database (`user-service`, `iam-management-api`, `audit-service`, `notification-service`).
 2. Start backend services and workers (`user-service` REST + gRPC, `iam-management-api`, `audit-service`, `notification-service`).
 3. Start `apps/admin-console` and `apps/account-portal` via Next.js or Compose profiles.
-4. Clients, roles, scopes and client URLs (`AUTH_LOKOON_*`) are upserted by auth-service on every start; nothing to patch by hand.
+4. The built-in clients (portal, console, user-service, IAM API) and their origins (`AUTH_LOKOON_*`) are upserted by auth-service on every start; nothing to patch by hand.
+5. **Products (Places, Events, mobile, ...) are registered by an admin**, not configured in auth-service: admin console → Applications → web origin(s) its sign-in form runs on, scopes, token audiences (its API's name, added to `aud`) and roles. Every app signs in from its own form; there are no redirect URLs (ADR 0007). For passkeys in that app's form, add its origin to `WEBAUTHN_ORIGINS`; it must be on `WEBAUTHN_RP_ID`'s domain. Native apps also publish the domain-association files on that domain (`/.well-known/assetlinks.json` for Android, `/.well-known/apple-app-site-association` with `webcredentials` for iOS).
 
 ---
 
@@ -63,7 +64,7 @@ Render: `kubectl kustomize infrastructure/kubernetes/overlays/<env>` (CI renders
 ### What you must provide (blocking)
 1. **Cluster add-ons:** External Secrets Operator with a `ClusterSecretStore` named `vault-backend`, cert-manager, an ingress controller (Traefik by default) and a CNI that enforces NetworkPolicy.
 2. **Secrets:** fill each Vault path listed in `secrets-templates.yaml` with the keys in its `lokoon.io/required-keys` annotation. Generate every value fresh. Startup fails fast on dev placeholders: Postgres init (`REQUIRE_DB_SECRETS`), auth-service and every Python service when `ENVIRONMENT=production`.
-3. **Domains:** copy `overlays/example` to `overlays/<env>` and set the hosts, SMTP and `GW_CORS_ORIGIN_REGEX` (dots escaped) in its `config.env`, and the ACME email in its `patches`. Keep `components: [../../components/hosts]` in the overlay: it copies the hosts into the Ingress and TLS Certificate (without it they keep the base placeholders; CI checks the example overlay for this). auth-service refuses to start while any client URL is localhost or `example.com`, `AUTH_PUBLIC_URL` isn't https, or SMTP is unset.
+3. **Domains:** copy `overlays/example` to `overlays/<env>` and set the hosts, SMTP and `GW_CORS_ORIGIN_REGEX` (dots escaped) in its `config.env`, and the ACME email in its `patches`. Keep `components: [../../components/hosts]` in the overlay: it copies the hosts into the Ingress and TLS Certificate (without it they keep the base placeholders; CI checks the example overlay for this). Set `WEBAUTHN_RP_ID` to the parent domain of your app hosts (passkeys belong to it). auth-service refuses to start while any client URL is localhost or `example.com`, `AUTH_PUBLIC_URL` isn't https, or SMTP is unset.
 4. **Images:** CI pushes `ghcr.io/<owner>/<service>:<git-sha>` on main. Pin them in the overlay:
    `kustomize edit set image ghcr.io/lokoon/iam-management-api=ghcr.io/<owner>/iam-management-api:<sha>` (repeat for all 7, including `auth-service`).
    Set the repo variables `ACCOUNT_PORTAL_PUBLIC_ENV` and `ADMIN_CONSOLE_PUBLIC_ENV` (newline-separated `NEXT_PUBLIC_*=...` lines). The portals inline them at build time.

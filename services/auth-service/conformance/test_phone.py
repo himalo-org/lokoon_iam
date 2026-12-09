@@ -15,7 +15,8 @@ import secrets
 import httpx
 import pytest
 from conftest import BASE, PASSWORD, admin_token, create_user, totp
-from test_app_sign_in import account, password_grant
+from conftest import password_grant
+from test_app_sign_in import account
 from test_mfa_email import claims_of
 
 SINK = os.environ.get("SMS_SINK_URL", "")

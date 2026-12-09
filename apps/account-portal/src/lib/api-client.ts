@@ -1,4 +1,4 @@
-import { ApiError, LokoonApiClient, LokoonAuthClient } from "@himalo-org/auth-sdk";
+import { ApiError, LokoonApiClient, LokoonAuthClient, type PasskeyOptions } from "@himalo-org/auth-sdk";
 import { getPortalAuthConfig } from "./auth-config";
 import type {
   ConsentRecord,
@@ -7,7 +7,6 @@ import type {
   IdpApplication,
   IdpCredentialContainer,
   IdpDevice,
-  IdpLinkedAccount,
   IdpSession,
   OrganizationInvitation,
   PaginatedInAppNotifications,
@@ -179,14 +178,13 @@ export class AccountPortalApi {
     return this.api.delete<void>(`/account-api/credentials/${encodeURIComponent(credentialId)}`);
   }
 
-  getLinkedAccounts(): Promise<IdpLinkedAccount[]> {
-    return this.api.get<IdpLinkedAccount[]>("/account-api/linked-accounts");
+  /** Passkey options for navigator.credentials.create() (via the SDK's createPasskey). */
+  startPasskeySetup(currentPassword: string): Promise<{ options: PasskeyOptions; passkey_state: string }> {
+    return this.api.post("/account-api/passkey", { current_password: currentPassword });
   }
 
-  unlinkSocialAccount(providerAlias: string): Promise<void> {
-    return this.api.delete<void>(
-      `/account-api/linked-accounts/${encodeURIComponent(providerAlias)}`
-    );
+  finishPasskeySetup(state: string, credential: unknown, label: string): Promise<void> {
+    return this.api.post<void>("/account-api/passkey", { passkey_state: state, credential, label });
   }
 
   // Sign-in methods: each change needs the current password (a stolen token alone can't).

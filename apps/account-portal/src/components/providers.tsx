@@ -14,6 +14,7 @@ interface AccountAuthContextValue {
   ready: boolean;
   authenticated: boolean;
   signIn: (options: SignInOptions) => Promise<void>;
+  signInWithPasskey: () => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<AuthSession | null>;
 }
@@ -68,6 +69,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
     [authClient]
   );
 
+  const signInWithPasskey = useCallback(async () => {
+    setSession(await authClient.signInWithPasskey());
+  }, [authClient]);
+
   const logout = useCallback(async () => {
     await authClient.logout();
     queryClient.clear();
@@ -92,10 +97,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
       ready,
       authenticated: Boolean(session && authClient.isAuthenticated()),
       signIn,
+      signInWithPasskey,
       logout,
       refreshSession,
     }),
-    [authClient, api, session, ready, signIn, logout, refreshSession]
+    [authClient, api, session, ready, signIn, signInWithPasskey, logout, refreshSession]
   );
 
   return (

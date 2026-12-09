@@ -1,5 +1,4 @@
 export interface OidcEndpoints {
-  authorizationEndpoint: string;
   tokenEndpoint: string;
   endSessionEndpoint?: string;
   revocationEndpoint?: string;
@@ -11,11 +10,7 @@ export interface OidcEndpoints {
 export interface OidcConfig {
   issuer: string;
   clientId: string;
-  /** Only for the redirect flow (buildLoginUrl); apps with their own sign-in form use signIn(). */
-  redirectUri?: string;
-  postLogoutRedirectUri?: string;
   scopes?: string[];
-  audience?: string;
   /** Optional explicit endpoints to bypass OIDC discovery fetch. */
   endpoints?: Partial<OidcEndpoints>;
   /** Proactive refresh skew in seconds before access token expiry (default: 30s). */
@@ -77,15 +72,6 @@ export interface AuthSession {
   permissions: string[];
   organizationId?: string;
   organizationRoles: string[];
-}
-
-export interface PkceState {
-  state: string;
-  nonce: string;
-  codeVerifier: string;
-  redirectUri: string;
-  returnTo?: string;
-  createdAt: number;
 }
 
 export interface AuthStorage {

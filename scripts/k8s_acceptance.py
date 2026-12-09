@@ -1,11 +1,11 @@
 """Acceptance journey for a deployed cluster, through the public ingress (DEPLOYMENT.md §4).
 
-Sign-up -> email verification -> PKCE code exchange -> SDK validation -> user-service profile from events
+Sign-up from the app's own form -> email verification -> sign-in (no redirect) -> SDK validation -> user-service profile from events
 -> push device -> refresh rotation and reuse detection (session ends, every pod rejects the access token)
 -> fresh sign-in -> per-IP credential rate limit.
 
 Needs `lokoon-auth-sdk` installed and the hosts resolving to the ingress. Hosts default to overlays/example:
-    AUTH_URL=https://auth.<domain> API_URL=https://api.<domain> ACCOUNT_URL=https://account.<domain>     python scripts/k8s_acceptance.py http://<smtp-sink>:8025
+    AUTH_URL=https://auth.<domain> API_URL=https://api.<domain>     python scripts/k8s_acceptance.py http://<smtp-sink>:8025
 Creates one test user per run. TLS is not verified (local clusters use self-signed certificates).
 """
 import asyncio, base64, hashlib, html, os, re, secrets, sys, time
@@ -19,7 +19,6 @@ API = os.environ.get("API_URL", "https://api.iam.example-corp.net")
 REALM = f"{AUTH}/realms/lokoon"
 OIDC = f"{REALM}/protocol/openid-connect"
 CID = "lokoon-account-portal"
-CB = os.environ.get("ACCOUNT_URL", "https://account.iam.example-corp.net") + "/auth/callback"
 MAIL = sys.argv[1]  # smtp-sink web API (in-cluster)
 PASSWORD = "Correct-Horse-9-Battery"
 results: list[tuple[str, bool, str]] = []
@@ -62,6 +61,11 @@ async def mail_link(to):
     raise AssertionError("no verification email")
 
 
+async def sign_in(c, username):
+    return await c.post(f"{OIDC}/token", data={"grant_type": "password", "client_id": CID, "username": username,
+                                               "password": PASSWORD, "scope": "openid"})
+
+
 async def main():
     c = httpx.AsyncClient(base_url=AUTH, verify=False, timeout=20)
     # 1. Discovery and keys over the public URL
@@ -71,36 +75,23 @@ async def main():
     check("JWKS served", len((await c.get(d["jwks_uri"])).json()["keys"]) >= 1)
     check("Admin API not public", (await c.get(f"{AUTH}/admin/realms/lokoon/users")).status_code == 404)
 
-    # 2. Sign-up through the browser flow (account portal, PKCE), email verification
-    verifier, challenge = pkce()
-    page = await c.get(f"{OIDC}/auth", params={"client_id": CID, "redirect_uri": CB, "response_type": "code",
-                                              "scope": "openid", "state": "s1", "nonce": "n1",
-                                              "code_challenge": challenge, "code_challenge_method": "S256"})
-    hdr = page.headers
-    check("login page security headers",
-          all(k in hdr for k in ("content-security-policy", "x-content-type-options"))
-          and ("frame-ancestors" in hdr.get("content-security-policy", "") or "x-frame-options" in hdr),
-          {k: hdr.get(k, "-")[:40] for k in ("content-security-policy", "x-frame-options", "strict-transport-security", "referrer-policy")})
-    check("session cookies Secure + HttpOnly",
-          all("secure" in v.lower() and "httponly" in v.lower() for v in page.headers.get_list("set-cookie")),
-          [v.split(";")[0].split("=")[0] for v in page.headers.get_list("set-cookie")])
-    reg = await c.get(link(page.text, "login-actions/registration"))
+    # 2. Sign-up from the account portal's own form (the built-in apps have no redirects)
     email = f"prod-e2e-{secrets.token_hex(4)}@example-corp.net"
     username = f"e2e{secrets.token_hex(3)}"
-    r = await c.post(form_action(reg.text, "auth-register-form"), data={
-        "email": email, "firstName": "Ada", "lastName": "Lovelace", "username": username,
-        "password": PASSWORD, "password-confirm": PASSWORD})
-    check("registration accepted, email verification required", r.status_code == 302 and "VERIFY_EMAIL" in r.headers.get("location", ""), r.status_code)
+    r = await c.post(f"{REALM}/login-actions/register", json={
+        "email": email, "firstName": "Ada", "lastName": "Lovelace", "username": username, "password": PASSWORD})
+    check("sign-up accepted, email verification required", r.status_code == 201 and r.json().get("verify_email"), r.text[:80])
+    check("nosniff on API answers", r.headers.get("x-content-type-options") == "nosniff")
+    check("HSTS over https", "strict-transport-security" in r.headers)
+    pending = (await sign_in(c, username)).json()
+    check("sign-in waits for the email link", pending.get("error") == "action_required", pending.get("error"))
     url = await mail_link(email)
     check("verification email delivered via SMTP", url.startswith(AUTH), url[:60])
     await c.get(url)
-    r = await c.post(url, data={"confirm": "1"})
-    loc = r.headers.get("location", "")
-    check("verified -> redirected to the portal with a code", loc.startswith(CB) and "code=" in loc, loc[:70])
-    t = await c.post(f"{OIDC}/token", data={"grant_type": "authorization_code", "code": query(loc)["code"],
-                                           "redirect_uri": CB, "client_id": CID, "code_verifier": verifier})
+    await c.post(url, data={"confirm": "1"})
+    t = await sign_in(c, username)
     tok = t.json()
-    check("code exchanged for tokens", t.status_code == 200 and "refresh_token" in tok, t.status_code)
+    check("signed in after verifying", t.status_code == 200 and "refresh_token" in tok, t.status_code)
     at = tok["access_token"]
 
     # 3. Tokens validate with the SDK against the public JWKS
@@ -145,21 +136,13 @@ async def main():
     check("reuse ends the session: its access token rejected on all notification pods",
           rejected, f"{time.monotonic() - t0:.2f}s")
 
-    # 7. Fresh sign-in (new browser) still works; brute force is rate-limited
-    c = httpx.AsyncClient(base_url=AUTH, verify=False, timeout=20)
-    verifier, challenge = pkce()
-    page = await c.get(f"{OIDC}/auth", params={"client_id": CID, "redirect_uri": CB, "response_type": "code",
-                                              "scope": "openid", "code_challenge": challenge, "code_challenge_method": "S256"})
-    print("   login page:", page.status_code, flush=True)
-    r = await c.post(form_action(page.text, "auth-form-login"), data={"username": username, "password": PASSWORD})
-    check("fresh sign-in after revocation", r.status_code in (302, 303) and "code=" in r.headers.get("location", ""), r.status_code)
-    # Credential POSTs are limited per client IP, per pod (30/min each): 2 pods -> ~60/min.
-    c = httpx.AsyncClient(base_url=AUTH, verify=False, timeout=20)  # signed-out browser
-    page = await c.get(f"{OIDC}/auth", params={"client_id": CID, "redirect_uri": CB, "response_type": "code",
-                                              "code_challenge": challenge, "code_challenge_method": "S256"})
-    action = form_action(page.text, "auth-form-login")
-    statuses = [(await c.post(action, data={"username": f"nobody-{i}@x.net", "password": "x"})).status_code for i in range(200)]
-    check("credential guessing rate-limited per IP", 429 in statuses,
+    # 7. Fresh sign-in still works; form guessing is rate-limited
+    r = await sign_in(c, username)
+    check("fresh sign-in after revocation", r.status_code == 200 and "access_token" in r.json(), r.status_code)
+    # Sign-in-form POSTs (login-actions) are limited per client IP, per pod (30/min each): 2 pods -> ~60/min.
+    statuses = [(await c.post(f"{REALM}/login-actions/register", json={"email": f"nobody-{i}@x.net", "password": "x"})).status_code
+                for i in range(200)]
+    check("form guessing rate-limited per IP", 429 in statuses,
           f"first 429 at attempt {statuses.index(429) + 1 if 429 in statuses else '-'}, {statuses.count(429)} of 200 refused (limit is 30/min per replica)")
 
     print(f"\n{sum(ok for _, ok, _ in results)}/{len(results)} passed")

@@ -33,7 +33,6 @@ pub struct Config {
     pub sso_idle_ttl: i64,
     pub sso_max_ttl: i64,
     pub offline_idle_ttl: i64,
-    pub auth_code_ttl: i64,
     pub action_token_ttl: i64,
     pub login_max_failures: i32,
     pub login_lockout_seconds: i64,
@@ -183,7 +182,6 @@ impl Config {
             sso_idle_ttl: num("SSO_IDLE_TTL", 1800),
             sso_max_ttl: num("SSO_MAX_TTL", 28800),
             offline_idle_ttl: num("OFFLINE_IDLE_TTL", 2_592_000),
-            auth_code_ttl: num("AUTH_CODE_TTL", 60),
             action_token_ttl: num("ACTION_TOKEN_TTL", 43_200),
             login_max_failures: num("LOGIN_MAX_FAILURES", 5),
             login_lockout_seconds: num("LOGIN_LOCKOUT_SECONDS", 900),
@@ -264,16 +262,14 @@ impl Config {
         format!("{}/realms/{}", self.public_url, realm)
     }
 
-    pub fn secure_cookies(&self) -> bool {
-        self.public_url.starts_with("https://")
-    }
-
-    pub fn cookie_path(&self, realm: &str) -> String {
-        format!("/realms/{realm}/")
-    }
-
-    /// WebAuthn relying-party id: the public host.
+    /// Passkeys' relying-party id: WEBAUTHN_RP_ID (e.g. lokoon.com, so apps on its subdomains can
+    /// use them), else the public URL's host.
     pub fn rp_id(&self) -> String {
+        if let Ok(id) = std::env::var("WEBAUTHN_RP_ID") {
+            if !id.trim().is_empty() {
+                return id.trim().to_ascii_lowercase();
+            }
+        }
         url::Url::parse(&self.public_url)
             .ok()
             .and_then(|u| u.host_str().map(String::from))

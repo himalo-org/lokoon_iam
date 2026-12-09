@@ -2,7 +2,13 @@
 
 import React, { useEffect, useState } from "react";
 import { LogIn } from "lucide-react";
-import { SignInError, type SignInFormOptions, type SignInOptions } from "@himalo-org/auth-sdk";
+import {
+  AuthSdkError,
+  createPasskey,
+  SignInError,
+  type SignInFormOptions,
+  type SignInOptions,
+} from "@himalo-org/auth-sdk";
 import { useAccountAuth } from "@/components/providers";
 
 type Step =
@@ -17,7 +23,7 @@ const input =
 
 /** The portal's own sign-in: password, then whatever the account still needs. No redirect. */
 export function SignInForm() {
-  const { signIn, client } = useAccountAuth();
+  const { signIn, signInWithPasskey, client } = useAccountAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -37,6 +43,24 @@ export function SignInForm() {
   // Second factor: the realm offers a texted code (phoneHint), and the user picked it (smsMode).
   const [phoneHint, setPhoneHint] = useState<string | null>(null);
   const [smsMode, setSmsMode] = useState(false);
+  // The account has a passkey: offer it instead of a code.
+  const [passkeyOffered, setPasskeyOffered] = useState(false);
+  const [canUsePasskeys, setCanUsePasskeys] = useState(false);
+  useEffect(() => setCanUsePasskeys(typeof window !== "undefined" && "PublicKeyCredential" in window), []);
+
+  async function usePasskey() {
+    setBusy(true);
+    setError(null);
+    try {
+      await signInWithPasskey();
+    } catch (err) {
+      if (err instanceof AuthSdkError && err.code === "passkey_cancelled") setError(null);
+      else if (err instanceof SignInError) setError("That passkey wasn't accepted. Try another way to sign in.");
+      else setError("Passkey sign-in didn't work here. Use your password instead.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     client.getSignInOptions().then(setOptions, () => setOptions(null));
@@ -96,8 +120,17 @@ export function SignInForm() {
     } catch (err) {
       if (!(err instanceof SignInError)) {
         setError("Sign-in is unavailable right now. Try again in a moment.");
+      } else if (err.code === "action_required" && err.passkey) {
+        // An admin requires a passkey: create it now, then finish signing in with it.
+        try {
+          const credential = await createPasskey(err.passkey.options);
+          await signIn({ ...opts, passkeyState: err.passkey.state, passkeyCredential: credential });
+        } catch (inner) {
+          setError(inner instanceof SignInError ? inner.message : "Your account needs a passkey, and none was created. Try again.");
+        }
       } else if (err.code === "mfa_required") {
         if (err.smsAvailable) setPhoneHint(err.phoneHint ?? "");
+        setPasskeyOffered(err.passkeyAvailable);
         setStep({ kind: "code" });
       } else if (err.code === "action_required" && err.totp) {
         if (err.smsAvailable) setPhoneHint(err.phoneHint ?? "");
@@ -208,6 +241,12 @@ export function SignInForm() {
           Text a code to my phone {phoneHint}
         </button>
       )}
+      {step.kind === "code" && passkeyOffered && canUsePasskeys && (
+        <button type="button" disabled={busy} onClick={() => void usePasskey()}
+          className="block text-sm font-medium text-indigo-600 hover:text-indigo-700">
+          Use my passkey instead
+        </button>
+      )}
       {step.kind === "code" && !smsMode && (
         <button type="button" onClick={() => setUseRecovery(!useRecovery)}
           className="text-sm font-medium text-indigo-600 hover:text-indigo-700">
@@ -220,6 +259,12 @@ export function SignInForm() {
           <input className={input} type="password" autoComplete="new-password" required autoFocus
             value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
         </label>
+      )}
+      {step.kind === "credentials" && canUsePasskeys && (
+        <button type="button" onClick={() => void usePasskey()} disabled={busy}
+          className="block text-sm font-medium text-indigo-600 hover:text-indigo-700">
+          Sign in with a passkey
+        </button>
       )}
       {step.kind === "credentials" && !byPhone && (
         <button type="button" onClick={() => void forgot()} disabled={busy}

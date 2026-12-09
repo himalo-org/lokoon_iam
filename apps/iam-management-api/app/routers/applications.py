@@ -45,18 +45,29 @@ from app.services.outbox_service import enqueue_outbox_event
 router = APIRouter(prefix="/api/v1/applications", tags=["applications"])
 
 
-_IDP_SYNC_FIELDS = {"auth_mode", "idp_realm", "status", "allowed_redirect_uris", "allowed_origins", "logout_redirect_uris"}
+_IDP_SYNC_FIELDS = {"auth_mode", "idp_realm", "status", "allowed_origins", "scopes", "optional_scopes", "audiences"}
 # Apps owned by a product service ("lokoon-<svc>-web|api"); IAM's own apps stay IAM-admin only.
 _SERVICE_APP = re.compile(r"lokoon-([a-z]+)-(?:web|api)")
 _IAM_OWNED_SERVICES = {"admin", "account", "iam", "user"}
 _SERVICE_DELEGATED_FIELDS = {"auth_mode", "idp_realm"}
 
 
+def _idp_sync_payload(app: ApplicationCreate | Application) -> dict[str, object]:
+    """What auth-service keeps in step with the registry: origins, scopes and token audiences."""
+    payload: dict[str, object] = {
+        "webOrigins": app.allowed_origins,
+        "attributes": {"audiences": app.audiences},
+    }
+    if app.scopes:
+        payload["defaultClientScopes"] = app.scopes
+    if app.optional_scopes:
+        payload["optionalClientScopes"] = app.optional_scopes
+    return payload
+
+
 def _idp_client_payload(app: ApplicationCreate | Application) -> dict[str, object]:
+    """Users sign in from the app's own form (password or passkey grant): no redirect URLs."""
     is_public = app.client_type == "public"
-    attributes: dict[str, str] = {"pkce.code.challenge.method": "S256"} if is_public else {}
-    if app.logout_redirect_uris:
-        attributes["post.logout.redirect.uris"] = "##".join(app.logout_redirect_uris)
     return {
         "clientId": app.client_id,
         "name": app.name,
@@ -65,12 +76,8 @@ def _idp_client_payload(app: ApplicationCreate | Application) -> dict[str, objec
         "protocol": "openid-connect",
         "publicClient": is_public,
         "standardFlowEnabled": True,
-        "implicitFlowEnabled": False,
-        "directAccessGrantsEnabled": False,
         "serviceAccountsEnabled": not is_public,
-        "redirectUris": app.allowed_redirect_uris,
-        "webOrigins": app.allowed_origins or ["+"],
-        "attributes": attributes,
+        **_idp_sync_payload(app),
     }
 
 
@@ -97,13 +104,7 @@ async def _sync_idp_client(idp: IdpAdminProtocol, app: Application, old_realm: s
     if idp_uuid is None:
         idp_uuid = await idp.create_client(_idp_client_payload(app), realm=realm) or None
     if idp_uuid:
-        payload = {
-            "enabled": app.status == "active",
-            "redirectUris": app.allowed_redirect_uris,
-            "webOrigins": app.allowed_origins or ["+"],
-        }
-        if app.logout_redirect_uris:
-            payload["attributes"] = {"post.logout.redirect.uris": "##".join(app.logout_redirect_uris)}
+        payload = {"enabled": app.status == "active", **_idp_sync_payload(app)}
         await idp.update_client(idp_uuid, payload, realm=realm)
     app.idp_client_uuid = idp_uuid
 
@@ -186,9 +187,7 @@ async def create_application(
         auth_mode=body.auth_mode,
         idp_realm=body.idp_realm,
         status="active",
-        allowed_redirect_uris=body.allowed_redirect_uris,
         allowed_origins=body.allowed_origins,
-        logout_redirect_uris=body.logout_redirect_uris,
         scopes=body.scopes,
         optional_scopes=body.optional_scopes,
         audiences=body.audiences,
@@ -242,7 +241,6 @@ async def get_application_oidc_config(
             issuer_url=None,
             discovery_url=None,
             jwks_url=None,
-            authorization_endpoint=None,
             token_endpoint=None,
             audiences=app.audiences,
             notes="External independent mode: this application manages its own authentication outside Lokoon auth-service.",
@@ -254,7 +252,7 @@ async def get_application_oidc_config(
     oidc_base = f"{issuer_url}/protocol/openid-connect"
     sso_enabled = app.auth_mode == "shared_sso"
     notes = (
-        "Shares centralized Lokoon SSO login & sessions across the 'lokoon' realm."
+        "Users sign in with their shared Lokoon account ('lokoon' realm) from the app's own form."
         if sso_enabled
         else f"Isolated auth realm '{realm}': separate user accounts, credentials, and SSO cookie boundary from 'lokoon'."
     )
@@ -268,7 +266,6 @@ async def get_application_oidc_config(
         issuer_url=issuer_url,
         discovery_url=f"{issuer_url}/.well-known/openid-configuration",
         jwks_url=f"{oidc_base}/certs",
-        authorization_endpoint=f"{oidc_base}/auth",
         token_endpoint=f"{oidc_base}/token",
         audiences=app.audiences or [app.client_id],
         notes=notes,

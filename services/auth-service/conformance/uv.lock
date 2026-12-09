@@ -463,7 +463,7 @@ requires-dist = [
 
 [[package]]
 name = "lokoon-auth-sdk"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "../../../packages/python-auth-sdk" }
 dependencies = [
     { name = "fastapi" },
@@ -492,7 +492,7 @@ dev = [
 
 [[package]]
 name = "lokoon-iam-proto"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "../../../packages/proto" }
 dependencies = [
     { name = "grpcio" },

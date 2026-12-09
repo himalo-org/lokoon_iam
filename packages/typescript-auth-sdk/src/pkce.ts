@@ -25,25 +25,6 @@ export function base64UrlDecode(input: string): Uint8Array {
   return bytes;
 }
 
-/** Generate an RFC 7636 PKCE code_verifier (43-128 URL-safe chars). */
-export function generateCodeVerifier(byteLength = 64): string {
-  if (byteLength < 32 || byteLength > 96) {
-    throw new AuthSdkError("invalid_pkce_length", "PKCE byteLength must be between 32 and 96");
-  }
-  const cryptoApi = getCrypto();
-  const bytes = new Uint8Array(byteLength);
-  cryptoApi.getRandomValues(bytes);
-  return base64UrlEncode(bytes);
-}
-
-/** Compute the S256 PKCE code_challenge from a code_verifier. */
-export async function generateCodeChallenge(codeVerifier: string): Promise<string> {
-  const cryptoApi = getCrypto();
-  const encoder = new TextEncoder();
-  const digest = await cryptoApi.subtle.digest("SHA-256", encoder.encode(codeVerifier));
-  return base64UrlEncode(new Uint8Array(digest));
-}
-
 export function generateRandomToken(byteLength = 32): string {
   const cryptoApi = getCrypto();
   const bytes = new Uint8Array(byteLength);

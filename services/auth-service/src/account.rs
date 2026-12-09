@@ -1,14 +1,14 @@
-//! Self-service: the server-rendered security console (/realms/{r}/account, SSO-cookie auth) and the
-//! OIDC Account REST API used by the account portal (bearer auth).
+//! The Account REST API: what a signed-in user manages about their own account (sessions,
+//! password, authenticator app, passkeys, phone number, recovery codes). Called with a bearer
+//! token from the account portal; there are no server-rendered account pages.
 
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
-use axum::{Form, Json, Router};
-use axum_extra::extract::cookie::CookieJar;
+use axum::{Json, Router};
 use chrono::Utc;
 use serde_json::{json, Value};
 use sqlx::PgConnection;
@@ -16,23 +16,12 @@ use uuid::Uuid;
 
 use crate::claims::is_mfa;
 use crate::crypto::{self, sha256_hex};
-use crate::flow::{
-    change_password, enroll_totp, login_for, login_providers, password_page, totp_setup_page,
-};
-use crate::oidc::{
-    bearer_user, invalid_token, no_store, not_found, p, redirect, AppState, Params, St, R,
-    SESSION_COOKIE,
-};
-use crate::pages::{message, render};
-use crate::passkey;
-use crate::store::{self, Realm, Session, User, OTP, PASSKEY, RECOVERY};
+use crate::flow::{change_password, enroll_totp};
+use crate::oidc::{bearer_user, invalid_token, no_store, p, AppState, Params, St, R};
+use crate::store::{self, Session, User, OTP, PASSKEY, RECOVERY};
 
 /// Clients whose user tokens may call the Account REST API.
-const ACCOUNT_API_CLIENTS: &[&str] = &["account-console", "lokoon-account-portal"];
-
-fn csrf_for(st: &AppState, sid: Uuid) -> String {
-    sha256_hex(&format!("{}:account-csrf:{sid}", st.cfg.secret_key))[..32].to_string()
-}
+const ACCOUNT_API_CLIENTS: &[&str] = &["lokoon-account-portal"];
 
 pub fn browser_label(ua: &str) -> String {
     let browser = ["Edg/", "OPR/", "Firefox/", "Chrome/", "Safari/"]
@@ -95,367 +84,6 @@ async fn can_remove_factor(
     Ok(!privileged)
 }
 
-/// Keeps at least one way to sign in.
-async fn can_unlink(conn: &mut PgConnection, user: &User, alias: &str) -> anyhow::Result<bool> {
-    let other_links: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM federated_identities WHERE user_id = $1 AND provider <> $2",
-    )
-    .bind(user.id)
-    .bind(alias)
-    .fetch_one(&mut *conn)
-    .await?;
-    let has_passkey = store::credentials(conn, user.id)
-        .await?
-        .iter()
-        .any(|c| c.kind == PASSKEY);
-    Ok(user.password_hash.is_some() || other_links > 0 || has_passkey)
-}
-
-// ---------- HTML console ----------
-
-struct Ctx {
-    realm: Realm,
-    sess: Session,
-    user: User,
-    csrf: String,
-    base: String,
-}
-
-/// Signed-in console context, or the response that signs the user in first.
-async fn console_ctx(
-    st: &AppState,
-    realm: &str,
-    jar: &CookieJar,
-    ret: &str,
-    recent: bool,
-) -> anyhow::Result<Result<Ctx, Response>> {
-    let mut conn = st.pool.acquire().await?;
-    let Some(realm) = store::get_realm(&mut conn, realm).await? else {
-        return Ok(Err(not_found()));
-    };
-    let sess = match jar.get(SESSION_COOKIE) {
-        Some(c) => store::session_by_cookie(&mut conn, &realm.name, c.value()).await?,
-        None => None,
-    };
-    let active = store::active_session(&mut conn, &st.cfg, sess).await?;
-    let fresh = active.as_ref().is_some_and(|(s, _)| {
-        (Utc::now() - s.auth_time).num_seconds() <= st.cfg.recent_auth_seconds
-    });
-    match active {
-        Some((sess, user)) if !recent || fresh => {
-            let csrf = csrf_for(st, sess.id);
-            let base = format!("/realms/{}/account/console", realm.name);
-            Ok(Ok(Ctx {
-                realm,
-                sess,
-                user,
-                csrf,
-                base,
-            }))
-        }
-        found => {
-            let resp = login_for(st, &mut conn, &realm, jar.clone(), ret, found.is_some()).await;
-            Ok(Err(resp.unwrap_or_else(|e| e.into_response())))
-        }
-    }
-}
-
-fn check_csrf(ctx: &Ctx, f: &Params) -> Option<Response> {
-    (!crypto::ct_eq(p(f, "csrf"), &ctx.csrf)).then(|| {
-        message(
-            "We are sorry...",
-            "Your session expired. Reload the page and try again.",
-            StatusCode::BAD_REQUEST,
-        )
-    })
-}
-
-async fn console(st: &AppState, realm: &str, jar: CookieJar, q: &Params) -> R {
-    let ret = format!("/realms/{realm}/account");
-    let ctx = match console_ctx(st, realm, &jar, &ret, false).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let creds = store::credentials(&mut conn, ctx.user.id).await?;
-    let list = |kind: &str| -> Vec<Value> {
-        creds.iter().filter(|c| c.kind == kind).map(|c| json!({
-            "id": c.id, "label": c.user_label, "created": c.created_at.format("%Y-%m-%d").to_string(),
-        })).collect()
-    };
-    let recovery_left = creds
-        .iter()
-        .find(|c| c.kind == RECOVERY)
-        .map(|c| c.credential_data["hashes"].as_array().map_or(0, Vec::len));
-    let linked: Vec<(String, String)> = sqlx::query_as(
-        "SELECT provider, provider_username FROM federated_identities WHERE user_id = $1",
-    )
-    .bind(ctx.user.id)
-    .fetch_all(&mut *conn)
-    .await?;
-    let providers: Vec<Value> = login_providers(&mut conn, realm).await?.into_iter().map(|(alias, name)| {
-        let l = linked.iter().find(|(a, _)| *a == alias);
-        json!({ "alias": alias, "name": name, "linked": l.is_some(), "linked_as": l.map(|x| &x.1),
-                "link_url": format!("{}/linked/{alias}/link", ctx.base) })
-    }).collect();
-    let sessions: Vec<Value> = live_sessions(&mut conn, st, ctx.user.id).await?.iter().map(|s| json!({
-        "id": s.id, "browser": browser_label(&s.user_agent), "ip": s.ip, "current": s.id == ctx.sess.id,
-        "last": s.last_seen.format("%Y-%m-%d %H:%M UTC").to_string(),
-    })).collect();
-    let info = match p(q, "done") {
-        "password" => "Your password has been updated.",
-        "totp" => "Authenticator app added.",
-        "passkey" => "Passkey added.",
-        "removed" => "Removed.",
-        "session" => "Session signed out.",
-        "unlinked" => "Account unlinked.",
-        "linked" => "Account linked.",
-        _ => "",
-    };
-    let error = match p(q, "error") {
-        "last-factor" => {
-            "Your role requires two-step verification, so you can't remove your last method."
-        }
-        "last-login" => "You can't unlink your only way to sign in. Set a password first.",
-        "link-taken" => "That account is already linked to a different Lokoon user.",
-        _ => "",
-    };
-    let back_url = std::env::var("ACCOUNT_PORTAL_URL").ok();
-    Ok(render(
-        "account.html",
-        StatusCode::OK,
-        minijinja::context! {
-            title => "Signing in & security", wide => true, user => json!({
-                "email": ctx.user.email, "username": ctx.user.username }),
-            base => &ctx.base, csrf => &ctx.csrf, info, error, back_url,
-            logout_url => format!("/realms/{realm}/protocol/openid-connect/logout"),
-            has_password => ctx.user.password_hash.is_some(),
-            password_changed => ctx.user.password_changed_at.map(|t| t.format("%Y-%m-%d").to_string()),
-            otps => list(OTP), passkeys => list(PASSKEY), recovery_left, providers, sessions,
-        },
-    ))
-}
-
-async fn console_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    jar: CookieJar,
-    Query(q): Query<Params>,
-    headers: HeaderMap,
-) -> R {
-    if crate::oidc::bearer(&headers).is_some() {
-        return profile(&st, &realm, &headers).await;
-    }
-    console(&st, &realm, jar, &q).await
-}
-
-async fn console_any(
-    State(st): St,
-    Path((realm, _rest)): Path<(String, String)>,
-    jar: CookieJar,
-    Query(q): Query<Params>,
-) -> R {
-    console(&st, &realm, jar, &q).await
-}
-
-fn done(realm: &str, what: &str) -> Response {
-    redirect(
-        StatusCode::SEE_OTHER,
-        &format!("/realms/{realm}/account?{what}"),
-    )
-}
-
-async fn password_get(State(st): St, Path(realm): Path<String>, jar: CookieJar) -> R {
-    let ret = format!("/realms/{realm}/account/console/password");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    Ok(password_page(
-        &ret,
-        &[],
-        "",
-        false,
-        Some(&ctx.csrf),
-        "Change password",
-    ))
-}
-
-async fn password_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    jar: CookieJar,
-    Form(f): Form<Params>,
-) -> R {
-    let ret = format!("/realms/{realm}/account/console/password");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    if let Some(r) = check_csrf(&ctx, &f) {
-        return Ok(r);
-    }
-    let mut conn = st.pool.acquire().await?;
-    let errors = change_password(
-        &mut conn,
-        &st.cfg,
-        &ctx.user,
-        p(&f, "password-new"),
-        p(&f, "password-confirm"),
-    )
-    .await?;
-    if !errors.is_empty() {
-        return Ok(password_page(
-            &ret,
-            &errors,
-            "",
-            false,
-            Some(&ctx.csrf),
-            "Change password",
-        ));
-    }
-    // Other devices must sign in again with the new password.
-    sqlx::query("UPDATE sessions SET revoked = TRUE WHERE user_id = $1 AND id <> $2")
-        .bind(ctx.user.id)
-        .bind(ctx.sess.id)
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1 AND session_id <> $2")
-        .bind(ctx.user.id)
-        .bind(ctx.sess.id)
-        .execute(&mut *conn)
-        .await?;
-    Ok(done(&realm, "done=password"))
-}
-
-async fn totp_get(State(st): St, Path(realm): Path<String>, jar: CookieJar) -> R {
-    let ret = format!("/realms/{realm}/account/console/totp");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    let account = ctx.user.email.clone().unwrap_or(ctx.user.username.clone());
-    Ok(totp_setup_page(
-        &ret,
-        &crypto::new_totp_secret(),
-        "",
-        "",
-        Some(&ctx.csrf),
-        &account,
-    ))
-}
-
-async fn totp_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    jar: CookieJar,
-    Form(f): Form<Params>,
-) -> R {
-    let ret = format!("/realms/{realm}/account/console/totp");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    if let Some(r) = check_csrf(&ctx, &f) {
-        return Ok(r);
-    }
-    let mut conn = st.pool.acquire().await?;
-    let secret = p(&f, "totpSecret");
-    if let Some(err) = enroll_totp(
-        &mut conn,
-        &st.cfg,
-        ctx.user.id,
-        secret,
-        p(&f, "totp"),
-        p(&f, "userLabel"),
-    )
-    .await?
-    {
-        let account = ctx.user.email.clone().unwrap_or(ctx.user.username.clone());
-        return Ok(totp_setup_page(
-            &ret,
-            secret,
-            "",
-            err,
-            Some(&ctx.csrf),
-            &account,
-        ));
-    }
-    // First second factor: hand out recovery codes right away.
-    let has_codes = store::credentials(&mut conn, ctx.user.id)
-        .await?
-        .iter()
-        .any(|c| c.kind == RECOVERY);
-    if !has_codes {
-        return recovery_page(&st, &mut conn, &ctx).await;
-    }
-    Ok(done(&realm, "done=totp"))
-}
-
-async fn passkey_get(State(st): St, Path(realm): Path<String>, jar: CookieJar) -> R {
-    let ret = format!("/realms/{realm}/account/console/passkey");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let (opts, state) = passkey::reg_start(&st, &mut conn, &ctx.user).await?;
-    let action = format!("{ret}?w={state}");
-    Ok(passkey::page(
-        "register",
-        "Add a passkey",
-        "Use your device's screen lock, fingerprint or a security key.",
-        &opts,
-        &action,
-        Some(&ctx.csrf),
-        Some(&format!("/realms/{realm}/account")),
-        "",
-    ))
-}
-
-async fn passkey_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    jar: CookieJar,
-    Query(q): Query<Params>,
-    Form(f): Form<Params>,
-) -> R {
-    let ret = format!("/realms/{realm}/account/console/passkey");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    if let Some(r) = check_csrf(&ctx, &f) {
-        return Ok(r);
-    }
-    let mut conn = st.pool.acquire().await?;
-    match passkey::reg_finish(
-        &st,
-        &mut conn,
-        &ctx.user,
-        p(&q, "w"),
-        p(&f, "credential"),
-        p(&f, "userLabel"),
-    )
-    .await?
-    {
-        Ok(()) => Ok(done(&realm, "done=passkey")),
-        Err(msg) => {
-            let (opts, state) = passkey::reg_start(&st, &mut conn, &ctx.user).await?;
-            Ok(passkey::page(
-                "register",
-                "Add a passkey",
-                "",
-                &opts,
-                &format!("{ret}?w={state}"),
-                Some(&ctx.csrf),
-                Some(&format!("/realms/{realm}/account")),
-                msg,
-            ))
-        }
-    }
-}
-
 /// Replaces the user's recovery codes; returns the new ones (shown once).
 async fn new_recovery_codes(conn: &mut PgConnection, user_id: Uuid) -> anyhow::Result<Vec<String>> {
     let codes = crypto::new_recovery_codes();
@@ -472,130 +100,6 @@ async fn new_recovery_codes(conn: &mut PgConnection, user_id: Uuid) -> anyhow::R
         .bind(Uuid::new_v4()).bind(user_id).bind(RECOVERY).bind(json!({ "hashes": hashes }))
         .execute(&mut *conn).await?;
     Ok(codes)
-}
-
-async fn recovery_page(st: &AppState, conn: &mut PgConnection, ctx: &Ctx) -> R {
-    let codes = new_recovery_codes(conn, ctx.user.id).await?;
-    let _ = st;
-    Ok(render(
-        "recovery.html",
-        StatusCode::OK,
-        minijinja::context! {
-            title => "Recovery codes", codes, csrf => &ctx.csrf,
-            action => format!("/realms/{}/account/console/recovery-codes/saved", ctx.realm.name),
-        },
-    ))
-}
-
-async fn recovery_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    jar: CookieJar,
-    Form(f): Form<Params>,
-) -> R {
-    let ret = format!("/realms/{realm}/account");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    if let Some(r) = check_csrf(&ctx, &f) {
-        return Ok(r);
-    }
-    let mut conn = st.pool.acquire().await?;
-    recovery_page(&st, &mut conn, &ctx).await
-}
-
-async fn recovery_saved(Path(realm): Path<String>) -> Response {
-    done(&realm, "done=totp")
-}
-
-async fn credential_delete(
-    State(st): St,
-    Path((realm, id)): Path<(String, Uuid)>,
-    jar: CookieJar,
-    Form(f): Form<Params>,
-) -> R {
-    let ret = format!("/realms/{realm}/account");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    if let Some(r) = check_csrf(&ctx, &f) {
-        return Ok(r);
-    }
-    let mut conn = st.pool.acquire().await?;
-    if !can_remove_factor(&mut conn, &st, &ctx.user, id).await? {
-        return Ok(done(&realm, "error=last-factor"));
-    }
-    sqlx::query("DELETE FROM credentials WHERE id = $1 AND user_id = $2")
-        .bind(id)
-        .bind(ctx.user.id)
-        .execute(&mut *conn)
-        .await?;
-    Ok(done(&realm, "done=removed"))
-}
-
-async fn session_delete(
-    State(st): St,
-    Path((realm, id)): Path<(String, Uuid)>,
-    jar: CookieJar,
-    Form(f): Form<Params>,
-) -> R {
-    let ret = format!("/realms/{realm}/account");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, false).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    if let Some(r) = check_csrf(&ctx, &f) {
-        return Ok(r);
-    }
-    let mut conn = st.pool.acquire().await?;
-    if store::get_session(&mut conn, id)
-        .await?
-        .is_some_and(|s| s.user_id == ctx.user.id)
-    {
-        store::revoke_session(&mut conn, id).await?;
-    }
-    Ok(done(&realm, "done=session"))
-}
-
-async fn unlink(
-    State(st): St,
-    Path((realm, alias)): Path<(String, String)>,
-    jar: CookieJar,
-    Form(f): Form<Params>,
-) -> R {
-    let ret = format!("/realms/{realm}/account");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    if let Some(r) = check_csrf(&ctx, &f) {
-        return Ok(r);
-    }
-    let mut conn = st.pool.acquire().await?;
-    if !can_unlink(&mut conn, &ctx.user, &alias).await? {
-        return Ok(done(&realm, "error=last-login"));
-    }
-    sqlx::query("DELETE FROM federated_identities WHERE user_id = $1 AND provider = $2")
-        .bind(ctx.user.id)
-        .bind(&alias)
-        .execute(&mut *conn)
-        .await?;
-    Ok(done(&realm, "done=unlinked"))
-}
-
-async fn link_start(
-    State(st): St,
-    Path((realm, alias)): Path<(String, String)>,
-    jar: CookieJar,
-) -> R {
-    let ret = format!("/realms/{realm}/account");
-    let ctx = match console_ctx(&st, &realm, &jar, &ret, true).await? {
-        Ok(c) => c,
-        Err(r) => return Ok(r),
-    };
-    crate::broker::start_link(&st, &realm, &alias, ctx.user.id, jar).await
 }
 
 // ---------- Account REST API (auth-service shapes) ----------
@@ -624,9 +128,9 @@ macro_rules! api_auth {
     };
 }
 
-async fn profile(st: &AppState, realm: &str, headers: &HeaderMap) -> R {
+async fn profile(State(st): St, Path(realm): Path<String>, headers: HeaderMap) -> R {
     let mut conn = st.pool.acquire().await?;
-    let (_, u) = api_auth!(st, &mut conn, realm, headers);
+    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
     Ok(no_store(
         Json(json!({
             "id": u.id, "username": u.username, "email": u.email, "firstName": u.first_name,
@@ -734,11 +238,10 @@ async fn api_credentials(State(st): St, Path(realm): Path<String>, headers: Head
             "id": c.id, "type": c.kind, "userLabel": c.user_label, "createdDate": c.created_at.timestamp_millis(),
         }})).collect()
     };
-    let console = format!("{}/account", st.cfg.issuer(&realm));
     let mut out = vec![
         json!({ "type": "password", "category": "basic-authentication", "displayName": "Password",
                 "helptext": "Sign in by entering your password.", "removeable": false,
-                "updateAction": "UPDATE_PASSWORD", "createAction": format!("{console}/console/password"),
+                "updateAction": "UPDATE_PASSWORD", "createAction": "UPDATE_PASSWORD",
                 "userCredentialMetadatas": if u.password_hash.is_some() { vec![json!({ "credential": {
                     "id": "password", "type": "password", "userLabel": "My password",
                     "createdDate": u.password_changed_at.map(|t| t.timestamp_millis()) }})] } else { vec![] } }),
@@ -796,55 +299,16 @@ async fn api_delete_credential(
     .into_response())
 }
 
-async fn api_linked(State(st): St, Path(realm): Path<String>, headers: HeaderMap) -> R {
-    let mut conn = st.pool.acquire().await?;
-    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
-    let linked: Vec<(String, String)> = sqlx::query_as(
-        "SELECT provider, provider_username FROM federated_identities WHERE user_id = $1",
-    )
-    .bind(u.id)
-    .fetch_all(&mut *conn)
-    .await?;
-    let out: Vec<Value> = login_providers(&mut conn, &realm).await?.into_iter().map(|(alias, name)| {
-        let l = linked.iter().find(|(a, _)| *a == alias);
-        json!({ "providerAlias": alias, "providerName": alias, "displayName": name, "social": true,
-                "connected": l.is_some(), "linkedUsername": l.map(|x| &x.1) })
-    }).collect();
-    Ok(no_store(Json(out).into_response()))
-}
-
-async fn api_unlink(
-    State(st): St,
-    Path((realm, alias)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> R {
-    let mut conn = st.pool.acquire().await?;
-    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
-    if !can_unlink(&mut conn, &u, &alias).await? {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "You can't unlink your only way to sign in" })),
-        )
-            .into_response());
-    }
-    sqlx::query("DELETE FROM federated_identities WHERE user_id = $1 AND provider = $2")
-        .bind(u.id)
-        .bind(&alias)
-        .execute(&mut *conn)
-        .await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
 async fn api_applications(State(st): St, Path(realm): Path<String>, headers: HeaderMap) -> R {
     let mut conn = st.pool.acquire().await?;
     let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
     let rows: Vec<(String, String, String, Vec<String>, bool, bool)> = sqlx::query_as(
-        "SELECT c.client_id, c.name, c.description, c.redirect_uris,
+        "SELECT c.client_id, c.name, c.description, c.web_origins,
                 EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = $1 AND NOT s.revoked AND s.expires_at > now()
                         AND c.client_id = ANY(s.clients)),
                 EXISTS (SELECT 1 FROM refresh_tokens r WHERE r.user_id = $1 AND r.client_id = c.client_id
                         AND r.offline AND NOT r.revoked AND r.expires_at > now())
-         FROM clients c WHERE c.realm = $2 AND c.standard_flow AND c.enabled AND c.client_id <> 'account-console'
+         FROM clients c WHERE c.realm = $2 AND c.standard_flow AND c.enabled
            AND EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = $1 AND c.client_id = ANY(s.clients))
          ORDER BY c.client_id")
         .bind(u.id).bind(&realm).fetch_all(&mut *conn).await?;
@@ -1135,28 +599,41 @@ async fn api_recovery_codes(
     ))
 }
 
+/// Adds a passkey from the app (its origin must be in WEBAUTHN_ORIGINS). Without `credential`:
+/// the options for navigator.credentials.create() and a `passkey_state` (current password
+/// needed). With `passkey_state` + `credential` (+ `label`): saves the passkey.
+async fn api_passkey(
+    State(st): St,
+    Path(realm): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (claims, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    let credential = body["credential"].to_string();
+    if body["credential"].is_null() {
+        reauth!(&st, &mut conn, &claims, &u, &body);
+        let (options, state) = crate::passkey::reg_start(&st, &mut conn, &u).await?;
+        return Ok(no_store(
+            Json(json!({ "options": options, "passkey_state": state })).into_response(),
+        ));
+    }
+    let state = body["passkey_state"].as_str().unwrap_or("");
+    let label = body["label"].as_str().unwrap_or("Passkey");
+    let credential = match &body["credential"] {
+        Value::String(s) => s.clone(),
+        _ => credential,
+    };
+    match crate::passkey::reg_finish(&st, &mut conn, &u, state, &credential, label).await? {
+        Ok(()) => Ok(StatusCode::CREATED.into_response()),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, "invalid_passkey", msg),
+    }
+}
+
 pub fn router() -> Router<Arc<AppState>> {
     let a = "/realms/{realm}/account";
-    let c = "/realms/{realm}/account/console";
     Router::new()
-        .route(a, get(console_get))
-        .route(&format!("{a}/"), get(console_get))
-        .route(&format!("{a}/account-security/{{*rest}}"), get(console_any))
-        .route(
-            &format!("{c}/password"),
-            get(password_get).post(password_post),
-        )
-        .route(&format!("{c}/totp"), get(totp_get).post(totp_post))
-        .route(&format!("{c}/passkey"), get(passkey_get).post(passkey_post))
-        .route(&format!("{c}/recovery-codes"), post(recovery_post))
-        .route(&format!("{c}/recovery-codes/saved"), post(recovery_saved))
-        .route(
-            &format!("{c}/credentials/{{id}}/delete"),
-            post(credential_delete),
-        )
-        .route(&format!("{c}/sessions/{{id}}/delete"), post(session_delete))
-        .route(&format!("{c}/linked/{{alias}}/unlink"), post(unlink))
-        .route(&format!("{c}/linked/{{alias}}/link"), get(link_start))
+        .route(a, get(profile))
         .route(
             &format!("{a}/sessions"),
             get(api_sessions).delete(api_delete_sessions),
@@ -1168,13 +645,9 @@ pub fn router() -> Router<Arc<AppState>> {
             &format!("{a}/credentials/{{id}}"),
             delete(api_delete_credential),
         )
-        .route(&format!("{a}/linked-accounts"), get(api_linked))
-        .route(
-            &format!("{a}/linked-accounts/{{alias}}"),
-            delete(api_unlink),
-        )
         .route(&format!("{a}/password"), post(api_password))
         .route(&format!("{a}/totp"), post(api_totp))
+        .route(&format!("{a}/passkey"), post(api_passkey))
         .route(&format!("{a}/recovery-codes"), post(api_recovery_codes))
         .route(
             &format!("{a}/phone"),

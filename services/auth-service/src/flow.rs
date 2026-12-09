@@ -1,20 +1,16 @@
-//! Interactive browser login: authorization endpoint, password / OTP / recovery-code steps,
-//! required actions (UPDATE_PASSWORD, CONFIGURE_TOTP, VERIFY_EMAIL, webauthn-register-passwordless),
-//! registration, password reset, magic links and email action tokens.
-//!
-//! Flow state travels in a sealed (HMAC) blob `s` in the URL, bound to the LOKOON_AUTH cookie so a
-//! blob can't be replayed from another browser (login CSRF). Nothing is stored until a session exists.
+//! Signing in from an app's own form: the password grant's checks (lockout, second factors,
+//! required actions), sign-up, "forgot password", texted codes, and the email links (verify
+//! address, reset password, actions an admin asked for). There are no hosted sign-in pages and no
+//! redirects: apps call these endpoints and show their own screens.
 
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Form, Router};
-use axum_extra::extract::cookie::CookieJar;
 use chrono::{Duration, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -23,20 +19,10 @@ use crate::claims::is_mfa;
 use crate::config::Config;
 use crate::crypto::{self, new_token, sha256_hex};
 use crate::mail;
-use crate::oidc::{
-    cookie, issue_code, not_found, open_session, p, redirect, removal, touch_session, uri_allowed,
-    with_params, AppState, CodeRequest, Params, St, R, SESSION_COOKIE,
-};
-use crate::pages::{confirm, message, message_link, render};
+use crate::oidc::{not_found, p, AppState, Params, St, R};
+use crate::pages::{confirm, message, render};
 use crate::store::{self, Realm, User, OTP, PASSKEY, RECOVERY};
 
-pub const AUTH_COOKIE: &str = "LOKOON_AUTH";
-const FLOW_TTL: i64 = 1800;
-const GENERIC_LOGIN_ERROR: &str = "Invalid username or password.";
-const TIMED_OUT: (&str, &str) = (
-    "Your login attempt timed out",
-    "Go back to the application and try again.",
-);
 pub const MFA_ACR: &[&str] = &["2", "mfa", "aal2", "mfa", "silver", "gold"];
 pub const UPDATE_PASSWORD: &str = "UPDATE_PASSWORD";
 pub const CONFIGURE_TOTP: &str = "CONFIGURE_TOTP";
@@ -49,81 +35,6 @@ pub const ACTIONS: &[&str] = &[
     REGISTER_PASSKEY,
 ];
 
-#[derive(Serialize, Deserialize, Clone, Default)]
-pub struct Flow {
-    pub realm: String,
-    /// sha256 of the LOKOON_AUTH cookie this flow belongs to.
-    pub ck: String,
-    // OAuth request answered at the end (None: account console or an email action link).
-    pub client_id: Option<String>,
-    pub redirect_uri: Option<String>,
-    pub state: Option<String>,
-    pub nonce: Option<String>,
-    pub code_challenge: Option<String>,
-    pub scope: String,
-    /// acr_values asked for MFA (step-up).
-    pub mfa: bool,
-    /// Where to go afterwards when there's no client (account console, action-link redirect).
-    pub ret: Option<String>,
-    /// false: email action link — perform the actions, don't sign in.
-    pub session: bool,
-    pub uid: Option<Uuid>,
-    pub amr: Vec<String>,
-    pub remember: bool,
-    /// Actions forced by an email link, in addition to the user's own required actions.
-    pub actions: Vec<String>,
-    /// Actions finished (or emails sent) in this flow.
-    pub done: Vec<String>,
-}
-
-// ---------- flow plumbing ----------
-
-pub fn seal_flow(cfg: &Config, f: &Flow) -> String {
-    crypto::seal(
-        serde_json::to_value(f).expect("serializable"),
-        &cfg.secret_key,
-        "flow",
-        FLOW_TTL,
-    )
-}
-
-/// Ensures the browser has an auth cookie; returns (jar, cookie hash).
-pub fn auth_cookie(cfg: &Config, realm: &str, jar: CookieJar) -> (CookieJar, String) {
-    if let Some(c) = jar.get(AUTH_COOKIE).filter(|c| c.value().len() >= 32) {
-        let ck = sha256_hex(c.value());
-        return (jar, ck);
-    }
-    let v = new_token();
-    let ck = sha256_hex(&v);
-    (jar.add(cookie(cfg, realm, AUTH_COOKIE, v, None)), ck)
-}
-
-pub fn open_flow(cfg: &Config, realm: &str, jar: &CookieJar, s: &str) -> Result<Flow, Response> {
-    let timed_out = || message(TIMED_OUT.0, TIMED_OUT.1, StatusCode::BAD_REQUEST);
-    let flow: Flow = crypto::open(s, &cfg.secret_key, "flow")
-        .and_then(|v| serde_json::from_value(v).ok())
-        .ok_or_else(timed_out)?;
-    let bound = jar
-        .get(AUTH_COOKIE)
-        .is_some_and(|c| crypto::ct_eq(&sha256_hex(c.value()), &flow.ck));
-    if flow.realm != realm || !bound {
-        return Err(message("We are sorry...",
-            "Cookie not found or this sign-in was started in another browser. Go back to the application and try again.",
-            StatusCode::BAD_REQUEST));
-    }
-    Ok(flow)
-}
-
-pub fn flow_url(cfg: &Config, f: &Flow, action: &str, extra: &[(&str, Option<&str>)]) -> String {
-    let s = seal_flow(cfg, f);
-    let mut params = extra.to_vec();
-    params.push(("s", Some(&s)));
-    with_params(
-        &format!("/realms/{}/login-actions/{action}", f.realm),
-        &params,
-    )
-}
-
 async fn has_mfa_role(conn: &mut PgConnection, cfg: &Config, user: &User) -> anyhow::Result<bool> {
     Ok(store::user_roles(conn, user.id)
         .await?
@@ -133,437 +44,6 @@ async fn has_mfa_role(conn: &mut PgConnection, cfg: &Config, user: &User) -> any
 
 fn verify_required(realm: &Realm, user: &User) -> bool {
     realm.verify_email && !user.email_verified && user.email.is_some()
-}
-
-#[derive(Serialize)]
-struct ProviderLink {
-    alias: String,
-    name: String,
-    url: String,
-}
-
-pub async fn login_providers(
-    conn: &mut PgConnection,
-    realm: &str,
-) -> anyhow::Result<Vec<(String, String)>> {
-    Ok(sqlx::query_as(
-        "SELECT alias, CASE WHEN display_name = '' THEN alias ELSE display_name END
-         FROM identity_providers WHERE realm = $1 AND enabled ORDER BY alias",
-    )
-    .bind(realm)
-    .fetch_all(conn)
-    .await?)
-}
-
-#[allow(clippy::too_many_arguments)]
-/// Borrows the caller's connection: acquiring a second one while the caller holds one deadlocks
-/// the pool under load (every connection held by a task waiting for another).
-async fn login_page(
-    st: &AppState,
-    conn: &mut PgConnection,
-    realm: &Realm,
-    jar: CookieJar,
-    f: &Flow,
-    error: &str,
-    info: &str,
-    username: &str,
-    status: StatusCode,
-) -> R {
-    let s = seal_flow(&st.cfg, f);
-    let base = format!("/realms/{}", realm.name);
-    let providers: Vec<ProviderLink> = login_providers(conn, &realm.name)
-        .await?
-        .into_iter()
-        .map(|(alias, name)| ProviderLink {
-            url: format!("{base}/broker/{alias}/login?s={s}"),
-            alias,
-            name,
-        })
-        .collect();
-    let la = |a: &str| format!("{base}/login-actions/{a}?s={s}");
-    let page = render(
-        "login.html",
-        status,
-        minijinja::context! {
-            title => "Sign in", error, info, username, providers,
-            action => la("authenticate"),
-            passkey_url => la("passkey"),
-            magic_url => la("magic-link"),
-            reset_url => realm.reset_password_allowed.then(|| la("reset-credentials")),
-            register_url => (realm.registration_allowed && f.client_id.is_some()).then(|| la("registration")),
-        },
-    );
-    Ok((jar, page).into_response())
-}
-
-// ---------- authorization endpoint ----------
-
-async fn authorize_impl(
-    st: &AppState,
-    realm_name: &str,
-    q: &Params,
-    jar: CookieJar,
-    headers: &HeaderMap,
-    register: bool,
-) -> R {
-    let mut conn = st.pool.acquire().await?;
-    let Some(realm) = store::get_realm(&mut conn, realm_name).await? else {
-        return Ok(not_found());
-    };
-    let Some(client) = store::get_client(&mut conn, realm_name, p(q, "client_id"))
-        .await?
-        .filter(|c| c.enabled && c.standard_flow)
-    else {
-        return Ok(message(
-            "We are sorry...",
-            "Client not found.",
-            StatusCode::BAD_REQUEST,
-        ));
-    };
-    let redirect_uri = p(q, "redirect_uri");
-    if !uri_allowed(redirect_uri, &client.redirect_uris) {
-        return Ok(message(
-            "We are sorry...",
-            "Invalid parameter: redirect_uri",
-            StatusCode::BAD_REQUEST,
-        ));
-    }
-    let state = q.get("state").map(String::as_str);
-    let fail = |error: &str, desc: Option<&str>| {
-        Ok(redirect(
-            StatusCode::FOUND,
-            &with_params(
-                redirect_uri,
-                &[
-                    ("error", Some(error)),
-                    ("error_description", desc),
-                    ("state", state),
-                ],
-            ),
-        ))
-    };
-    if p(q, "response_type") != "code" {
-        return fail("unsupported_response_type", None);
-    }
-    let challenge = q.get("code_challenge").filter(|c| !c.is_empty());
-    // Public clients always need PKCE; confidential ones opt in with the
-    // `pkce.code.challenge.method = S256` client attribute.
-    let pkce_required = client.public || client.attributes["pkce.code.challenge.method"] == "S256";
-    if (challenge.is_some() || pkce_required)
-        && (challenge.is_none() || p(q, "code_challenge_method") != "S256")
-    {
-        return fail(
-            "invalid_request",
-            Some("PKCE with code_challenge_method=S256 is required"),
-        );
-    }
-    let mfa = p(q, "acr_values")
-        .split_whitespace()
-        .any(|a| MFA_ACR.contains(&a));
-    let (jar, ck) = auth_cookie(&st.cfg, realm_name, jar);
-    let mut flow = Flow {
-        realm: realm_name.into(),
-        ck,
-        client_id: Some(client.client_id.clone()),
-        redirect_uri: Some(redirect_uri.into()),
-        state: state.map(String::from),
-        nonce: q.get("nonce").cloned(),
-        code_challenge: challenge.cloned(),
-        scope: p(q, "scope").into(),
-        mfa,
-        session: true,
-        ..Default::default()
-    };
-    let prompt = p(q, "prompt");
-    if prompt != "login" && !register {
-        if let Some(c) = jar.get(SESSION_COOKIE) {
-            let sess = store::session_by_cookie(&mut conn, realm_name, c.value()).await?;
-            if let Some((sess, user)) = store::active_session(&mut conn, &st.cfg, sess).await? {
-                let too_old = q
-                    .get("max_age")
-                    .and_then(|m| m.parse::<i64>().ok())
-                    .is_some_and(|m| (Utc::now() - sess.auth_time).num_seconds() > m);
-                if !too_old {
-                    if mfa && !is_mfa(&sess.amr) {
-                        // Step-up: only the missing second factor is asked for.
-                        flow.uid = Some(user.id);
-                        flow.amr = sess.amr.clone();
-                        return advance(st, &mut conn, jar, headers, flow).await;
-                    }
-                    touch_session(&mut conn, sess.id).await?;
-                    let location =
-                        issue_code(&mut conn, &st.cfg, &sess, &code_request(&flow)).await?;
-                    return Ok(redirect(StatusCode::FOUND, &location));
-                }
-            }
-        }
-    }
-    if prompt == "none" {
-        return fail("login_required", None);
-    }
-    if register && realm.registration_allowed {
-        return Ok(register_page(
-            &st.cfg,
-            jar,
-            &flow,
-            &[],
-            json!({}),
-            StatusCode::OK,
-        ));
-    }
-    login_page(
-        st,
-        &mut conn,
-        &realm,
-        jar,
-        &flow,
-        "",
-        "",
-        "",
-        StatusCode::OK,
-    )
-    .await
-}
-
-fn code_request(f: &Flow) -> CodeRequest<'_> {
-    CodeRequest {
-        client_id: f.client_id.as_deref().unwrap_or(""),
-        redirect_uri: f.redirect_uri.as_deref().unwrap_or(""),
-        state: f.state.as_deref(),
-        nonce: f.nonce.as_deref(),
-        code_challenge: f.code_challenge.as_deref(),
-        scope: &f.scope,
-    }
-}
-
-async fn authorize(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-) -> R {
-    authorize_impl(&st, &realm, &q, jar, &headers, false).await
-}
-
-/// the IdP's registrations endpoint: same parameters as /auth, opens the registration form.
-async fn registrations(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-) -> R {
-    authorize_impl(&st, &realm, &q, jar, &headers, true).await
-}
-
-/// Account console (and other first-party pages): sign in, then return to `ret`.
-pub async fn login_for(
-    st: &AppState,
-    conn: &mut PgConnection,
-    realm: &Realm,
-    jar: CookieJar,
-    ret: &str,
-    force: bool,
-) -> R {
-    let (jar, ck) = auth_cookie(&st.cfg, &realm.name, jar);
-    let flow = Flow {
-        realm: realm.name.clone(),
-        ck,
-        ret: Some(ret.into()),
-        session: true,
-        ..Default::default()
-    };
-    let heading = if force {
-        "Please sign in again to continue"
-    } else {
-        ""
-    };
-    login_page(st, conn, realm, jar, &flow, "", heading, "", StatusCode::OK).await
-}
-
-// ---------- the state machine ----------
-
-/// Decides the next step for an identified user, or finishes the login.
-pub async fn advance(
-    st: &AppState,
-    conn: &mut PgConnection,
-    jar: CookieJar,
-    headers: &HeaderMap,
-    mut flow: Flow,
-) -> R {
-    let Some(realm) = store::get_realm(conn, &flow.realm).await? else {
-        return Ok(not_found());
-    };
-    let user = match flow.uid {
-        Some(id) => store::get_user(conn, &flow.realm, id).await?,
-        None => None,
-    };
-    let Some(user) = user.filter(|u| u.enabled) else {
-        return Ok(message(
-            "We are sorry...",
-            "Account is disabled, contact your administrator.",
-            StatusCode::FORBIDDEN,
-        ));
-    };
-    let creds = store::credentials(conn, user.id).await?;
-    if flow.session && !is_mfa(&flow.amr) {
-        let needs = flow.mfa
-            || store::has_second_factor(&creds)
-            || has_mfa_role(conn, &st.cfg, &user).await?;
-        if needs {
-            if store::has_second_factor(&creds) {
-                return Ok(
-                    (jar, otp_page(&st.cfg, &flow, &creds, "", StatusCode::OK)).into_response()
-                );
-            }
-            return Ok((
-                jar,
-                redirect(
-                    StatusCode::FOUND,
-                    &flow_url(
-                        &st.cfg,
-                        &flow,
-                        "required-action",
-                        &[("execution", Some(CONFIGURE_TOTP))],
-                    ),
-                ),
-            )
-                .into_response());
-        }
-    }
-    // An action link proves control of the mailbox.
-    if !flow.session
-        && flow.actions.iter().any(|a| a == VERIFY_EMAIL)
-        && !flow.done.iter().any(|a| a == VERIFY_EMAIL)
-    {
-        sqlx::query("UPDATE users SET email_verified = TRUE, required_actions = array_remove(required_actions, $2) WHERE id = $1")
-            .bind(user.id).bind(VERIFY_EMAIL).execute(&mut *conn).await?;
-        flow.done.push(VERIFY_EMAIL.into());
-    }
-    for action in ACTIONS {
-        let wanted = user
-            .required_actions
-            .iter()
-            .chain(flow.actions.iter())
-            .any(|a| a == action)
-            || (*action == VERIFY_EMAIL && flow.session && verify_required(&realm, &user));
-        let finished = flow.done.iter().any(|a| a == action)
-            || (*action == VERIFY_EMAIL && (user.email_verified || user.email.is_none()));
-        if wanted && !finished {
-            if *action == VERIFY_EMAIL && !flow.done.iter().any(|a| a == "VERIFY_EMAIL_SENT") {
-                send_verify_email(st, &user, Some(&flow)).await;
-                flow.done.push("VERIFY_EMAIL_SENT".into());
-            }
-            let url = flow_url(
-                &st.cfg,
-                &flow,
-                "required-action",
-                &[("execution", Some(action))],
-            );
-            return Ok((jar, redirect(StatusCode::FOUND, &url)).into_response());
-        }
-    }
-    finish(st, conn, jar, headers, &flow, &user).await
-}
-
-async fn finish(
-    st: &AppState,
-    conn: &mut PgConnection,
-    jar: CookieJar,
-    headers: &HeaderMap,
-    flow: &Flow,
-    user: &User,
-) -> R {
-    crate::oidc::count(&crate::oidc::LOGIN_SUCCESS);
-    if flow.session {
-        crate::events::record(
-            conn,
-            &flow.realm,
-            crate::events::LOGIN,
-            Some(user.id),
-            flow.client_id.as_deref(),
-            &crate::oidc::client_ip(headers),
-            serde_json::json!({ "amr": flow.amr }),
-        )
-        .await?;
-    }
-    let jar = jar.remove(removal(&st.cfg, &flow.realm, AUTH_COOKIE));
-    if !flow.session {
-        let resp = match &flow.ret {
-            Some(r) => message_link(
-                "Your account has been updated",
-                "You can continue to the application.",
-                r,
-                "Back to application",
-            ),
-            None => message(
-                "Your account has been updated",
-                "You can close this window.",
-                StatusCode::OK,
-            ),
-        };
-        return Ok((jar, resp).into_response());
-    }
-    let (jar, sess) = open_session(st, conn, jar, headers, user, &flow.amr, flow.remember).await?;
-    let location = match &flow.client_id {
-        Some(_) => issue_code(conn, &st.cfg, &sess, &code_request(flow)).await?,
-        None => flow
-            .ret
-            .clone()
-            .unwrap_or_else(|| format!("/realms/{}/account", flow.realm)),
-    };
-    Ok((jar, redirect(StatusCode::SEE_OTHER, &location)).into_response())
-}
-
-fn otp_page(
-    cfg: &Config,
-    flow: &Flow,
-    creds: &[store::Credential],
-    error: &str,
-    status: StatusCode,
-) -> Response {
-    render(
-        "otp.html",
-        status,
-        minijinja::context! {
-            title => "Two-step verification", error,
-            action => flow_url(cfg, flow, "otp", &[]),
-            has_otp => creds.iter().any(|c| c.kind == OTP),
-            has_recovery => creds.iter().any(|c| c.kind == RECOVERY),
-            passkey_url => creds.iter().any(|c| c.kind == PASSKEY).then(|| flow_url(cfg, flow, "passkey", &[])),
-        },
-    )
-}
-
-// ---------- password step ----------
-
-async fn login_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-) -> R {
-    let flow = match open_flow(&st.cfg, &realm, &jar, p(&q, "s")) {
-        Ok(f) => f,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let Some(realm) = store::get_realm(&mut conn, &realm).await? else {
-        return Ok(not_found());
-    };
-    login_page(
-        &st,
-        &mut conn,
-        &realm,
-        jar,
-        &flow,
-        "",
-        "",
-        "",
-        StatusCode::OK,
-    )
-    .await
 }
 
 /// Counts a failed factor; the lockout itself is never disclosed.
@@ -588,102 +68,6 @@ pub async fn record_failure(
 
 pub fn locked(user: &User) -> bool {
     user.locked_until.is_some_and(|t| t > Utc::now())
-}
-
-async fn login_post(
-    State(st): St,
-    Path(realm_name): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-    Form(f): Form<Params>,
-) -> R {
-    let mut flow = match open_flow(&st.cfg, &realm_name, &jar, p(&q, "s")) {
-        Ok(fl) => fl,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let Some(realm) = store::get_realm(&mut conn, &realm_name).await? else {
-        return Ok(not_found());
-    };
-    let username = p(&f, "username");
-    let user = store::find_login_user(&mut conn, &realm_name, username).await?;
-    let password = p(&f, "password");
-    // Don't hold a pooled connection while waiting for (and running) argon2.
-    drop(conn);
-    let ok = crypto::verify_password_async(
-        user.as_ref().and_then(|u| u.password_hash.as_deref()),
-        password,
-    )
-    .await;
-    let mut conn = st.pool.acquire().await?;
-    let Some(user) = user.filter(|u| ok && !locked(u)) else {
-        crate::oidc::count(&crate::oidc::LOGIN_FAILURE);
-        let known = store::find_login_user(&mut conn, &realm_name, username)
-            .await?
-            .map(|u| u.id);
-        crate::events::record(
-            &mut conn,
-            &realm_name,
-            crate::events::LOGIN_FAILED,
-            known,
-            flow.client_id.as_deref(),
-            &crate::oidc::client_ip(&headers),
-            serde_json::json!({ "reason": "invalid_credentials" }),
-        )
-        .await?;
-        if let Some(u) = store::find_login_user(&mut conn, &realm_name, username)
-            .await?
-            .filter(|u| !locked(u))
-        {
-            record_failure(&mut conn, &st.cfg, u.id).await?;
-        }
-        return login_page(
-            &st,
-            &mut conn,
-            &realm,
-            jar,
-            &flow,
-            GENERIC_LOGIN_ERROR,
-            "",
-            username,
-            StatusCode::UNAUTHORIZED,
-        )
-        .await;
-    };
-    if !user.enabled {
-        return login_page(
-            &st,
-            &mut conn,
-            &realm,
-            jar,
-            &flow,
-            "Account is disabled, contact your administrator.",
-            "",
-            username,
-            StatusCode::FORBIDDEN,
-        )
-        .await;
-    }
-    let stored = user.password_hash.as_deref().unwrap_or("");
-    if crypto::needs_rehash(stored) {
-        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
-            .bind(user.id)
-            .bind(crypto::hash_password_async(password).await)
-            .execute(&mut *conn)
-            .await?;
-    }
-    sqlx::query("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1")
-        .bind(user.id)
-        .execute(&mut *conn)
-        .await?;
-    if flow.uid.is_some_and(|u| u != user.id) {
-        flow.amr.clear();
-    }
-    flow.uid = Some(user.id);
-    flow.amr.push("pwd".into());
-    flow.remember = p(&f, "rememberMe") == "on" || p(&f, "remember") == "on";
-    advance(&st, &mut conn, jar, &headers, flow).await
 }
 
 /// `action_required` answer to the password grant; CONFIGURE_TOTP carries a fresh enrollment.
@@ -717,8 +101,12 @@ fn offer_sms(body: &mut Value, phone: &str) {
     body["phone_hint"] = json!(format!("•••• {tail}"));
 }
 
-fn mfa_required(desc: &str, sms: bool, phone: &str) -> Response {
+/// `passkey`: the account has one, so the app can offer "Use a passkey" (the passkey grant).
+fn mfa_required(desc: &str, sms: bool, phone: &str, passkey: bool) -> Response {
     let mut body = json!({ "error": "mfa_required", "error_description": desc });
+    if passkey {
+        body["passkey_available"] = json!(true);
+    }
     if sms {
         offer_sms(&mut body, phone);
     }
@@ -918,7 +306,7 @@ pub async fn password_login(
         }
     }
     if verify_required(realm, u) {
-        send_verify_email(st, u, None).await;
+        send_verify_email(st, u).await;
         return Ok(Err(action_required(&[VERIFY_EMAIL], None)));
     }
 
@@ -970,18 +358,21 @@ pub async fn password_login(
                 }
                 None => "A code was texted recently. Wait a minute before asking for another.",
             };
-            return Ok(Err(mfa_required(desc, true, &phone)));
+            let passkey = creds.iter().any(|c| c.kind == PASSKEY);
+            return Ok(Err(mfa_required(desc, true, &phone, passkey)));
         }
     }
     if has_factor && !is_mfa(&amr) {
         let (otp, recovery) = (p(f, "otp"), p(f, "recovery_code"));
         if otp.is_empty() && recovery.is_empty() {
             let phone = u.phone_number.as_deref().unwrap_or("");
-            return Ok(Err(mfa_required(
-                "Enter the code from your authenticator app or a recovery code.",
-                sms_factor,
-                phone,
-            )));
+            let has = |kind: &str| creds.iter().any(|c| c.kind == kind);
+            let desc = if has(OTP) {
+                "Enter the code from your authenticator app or a recovery code."
+            } else {
+                "Sign in with your passkey, or enter a recovery code."
+            };
+            return Ok(Err(mfa_required(desc, sms_factor, phone, has(PASSKEY))));
         }
         let good = if recovery.is_empty() {
             verify_otp(conn, &st.cfg, u.id, otp).await?
@@ -999,7 +390,7 @@ pub async fn password_login(
     let sms_second = amr.iter().any(|m| m == "sms") && !by_phone;
     if (!is_mfa(&amr) && needs_mfa) || (configure && sms_second) {
         // Enrollment from the app: it shows the QR code, then sends the secret back with the
-        // first code (the hosted setup page trusts its hidden secret field the same way).
+        // first code.
         let secret = p(f, "totp_secret");
         if secret.is_empty() {
             let secret = crypto::new_totp_secret();
@@ -1016,6 +407,27 @@ pub async fn password_login(
         }
         amr.push("otp".into());
     }
+    // An admin required a passkey: the app creates it (its origin must be in WEBAUTHN_ORIGINS),
+    // then sends the answer back like the authenticator-app setup above.
+    if u.required_actions.iter().any(|a| a == REGISTER_PASSKEY) {
+        let credential = p(f, "passkey_credential");
+        if credential.is_empty() {
+            let (options, state) = crate::passkey::reg_start(st, conn, u).await?;
+            let mut body = action_required_body(&[REGISTER_PASSKEY], None);
+            body["passkey_options"] = options;
+            body["passkey_state"] = json!(state);
+            return Ok(Err(bad_request(body)));
+        }
+        let label = match p(f, "passkey_label") {
+            "" => "Passkey",
+            l => l,
+        };
+        let state = p(f, "passkey_state");
+        if let Err(msg) = crate::passkey::reg_finish(st, conn, u, state, credential, label).await? {
+            return refused("invalid_grant", msg);
+        }
+        amr.push("hwk".into());
+    }
     if must_change {
         let errors = change_password(conn, &st.cfg, u, new_password, new_password).await?;
         if !errors.is_empty() {
@@ -1028,10 +440,18 @@ pub async fn password_login(
             return refused("invalid_grant", "Invalid user credentials");
         }
     }
-    // Left: actions an app can't do (passkey registration needs the auth-service's origin).
-    if u.required_actions.iter().any(|a| a == REGISTER_PASSKEY) {
-        return Ok(Err(action_required(&[REGISTER_PASSKEY], None)));
-    }
+    signed_in(conn, &realm.name, client_id, headers, u, amr).await
+}
+
+/// Every check passed: reset the failure counter, count and record the sign-in.
+async fn signed_in(
+    conn: &mut PgConnection,
+    realm: &str,
+    client_id: &str,
+    headers: &HeaderMap,
+    u: &User,
+    amr: Vec<String>,
+) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
     sqlx::query("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1")
         .bind(u.id)
         .execute(&mut *conn)
@@ -1039,7 +459,7 @@ pub async fn password_login(
     crate::oidc::count(&crate::oidc::LOGIN_SUCCESS);
     crate::events::record(
         conn,
-        &realm.name,
+        realm,
         crate::events::LOGIN,
         Some(u.id),
         Some(client_id),
@@ -1048,6 +468,57 @@ pub async fn password_login(
     )
     .await?;
     Ok(Ok((u.clone(), amr)))
+}
+
+/// The passkey grant (`grant_type=urn:lokoon:params:oauth:grant-type:passkey`): `passkey_state`
+/// from `POST login-actions/passkey` and the authenticator's answer as `passkey_credential` (JSON).
+/// A passkey with user verification is two factors in one (amr `hwk`), so admins need nothing else.
+pub async fn passkey_login(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &Realm,
+    client_id: &str,
+    headers: &HeaderMap,
+    f: &Params,
+) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
+    let found = crate::passkey::verify_sign_in(
+        st,
+        conn,
+        &realm.name,
+        p(f, "passkey_state"),
+        p(f, "passkey_credential"),
+    )
+    .await?;
+    let Some(u) = found.filter(|u| u.enabled && !locked(u)) else {
+        let ctx = (st, realm.name.as_str(), client_id, headers);
+        // The passkey itself failed, so whose account it was isn't known: no lockout.
+        return grant_failure(
+            conn,
+            ctx,
+            None,
+            "invalid_passkey",
+            "Passkey not accepted",
+            false,
+        )
+        .await;
+    };
+    if verify_required(realm, &u) {
+        send_verify_email(st, &u).await;
+        return Ok(Err(action_required(&[VERIFY_EMAIL], None)));
+    }
+    if u.required_actions.iter().any(|a| a == UPDATE_PASSWORD) {
+        // Choosing the new password needs the old one: sign in with the password once.
+        return Ok(Err(action_required(&[UPDATE_PASSWORD], None)));
+    }
+    signed_in(
+        conn,
+        &realm.name,
+        client_id,
+        headers,
+        &u,
+        vec!["hwk".into()],
+    )
+    .await
 }
 
 // ---------- second factor ----------
@@ -1097,91 +568,6 @@ async fn verify_recovery(
     Ok(used.rows_affected() == 1)
 }
 
-async fn otp_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-) -> R {
-    let flow = match open_flow(&st.cfg, &realm, &jar, p(&q, "s")) {
-        Ok(f) => f,
-        Err(r) => return Ok(r),
-    };
-    let Some(uid) = flow.uid else {
-        return Ok(message(TIMED_OUT.0, TIMED_OUT.1, StatusCode::BAD_REQUEST));
-    };
-    let mut conn = st.pool.acquire().await?;
-    let creds = store::credentials(&mut conn, uid).await?;
-    Ok(otp_page(&st.cfg, &flow, &creds, "", StatusCode::OK))
-}
-
-async fn otp_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-    Form(f): Form<Params>,
-) -> R {
-    let mut flow = match open_flow(&st.cfg, &realm, &jar, p(&q, "s")) {
-        Ok(fl) => fl,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let user = match flow.uid {
-        Some(id) => store::get_user(&mut conn, &realm, id).await?,
-        None => None,
-    };
-    let Some(user) = user else {
-        return Ok(message(TIMED_OUT.0, TIMED_OUT.1, StatusCode::BAD_REQUEST));
-    };
-    let recovery = p(&f, "recoveryCode");
-    let ok = !locked(&user)
-        && if !recovery.is_empty() {
-            verify_recovery(&mut conn, user.id, recovery).await?
-        } else {
-            verify_otp(&mut conn, &st.cfg, user.id, p(&f, "otp")).await?
-        };
-    if !ok {
-        crate::oidc::count(&crate::oidc::LOGIN_FAILURE);
-        crate::events::record(
-            &mut conn,
-            &realm,
-            crate::events::LOGIN_FAILED,
-            Some(user.id),
-            flow.client_id.as_deref(),
-            &crate::oidc::client_ip(&headers),
-            serde_json::json!({ "reason": "invalid_second_factor" }),
-        )
-        .await?;
-        if !locked(&user) {
-            record_failure(&mut conn, &st.cfg, user.id).await?;
-        }
-        let creds = store::credentials(&mut conn, user.id).await?;
-        let err = if recovery.is_empty() {
-            "Invalid authenticator code."
-        } else {
-            "Invalid recovery code."
-        };
-        return Ok(otp_page(
-            &st.cfg,
-            &flow,
-            &creds,
-            err,
-            StatusCode::UNAUTHORIZED,
-        ));
-    }
-    sqlx::query("UPDATE users SET failed_logins = 0 WHERE id = $1")
-        .bind(user.id)
-        .execute(&mut *conn)
-        .await?;
-    flow.amr
-        .push(if recovery.is_empty() { "otp" } else { "mfa" }.into());
-    advance(&st, &mut conn, jar, &headers, flow).await
-}
-
-// ---------- required actions ----------
-
 /// otpauth URI and its QR code (SVG) for an authenticator-app enrollment.
 pub fn totp_enrollment(secret: &str, account: &str) -> (String, String) {
     let uri = format!(
@@ -1197,31 +583,6 @@ pub fn totp_enrollment(secret: &str, account: &str) -> (String, String) {
         })
         .unwrap_or_default();
     (uri, qr)
-}
-
-pub fn totp_setup_page(
-    action: &str,
-    secret: &str,
-    reason: &str,
-    error: &str,
-    csrf: Option<&str>,
-    account: &str,
-) -> Response {
-    let display = crypto::totp_display_key(secret);
-    let (_, qr) = totp_enrollment(secret, account);
-    let status = if error.is_empty() {
-        StatusCode::OK
-    } else {
-        StatusCode::BAD_REQUEST
-    };
-    render(
-        "totp_setup.html",
-        status,
-        minijinja::context! {
-            title => "Set up an authenticator app", action, secret, display_key => display, qr_svg => qr, reason,
-            error, csrf,
-        },
-    )
 }
 
 /// Validates a TOTP enrollment and stores the credential. Returns an error message on failure.
@@ -1254,14 +615,7 @@ pub async fn enroll_totp(
     Ok(None)
 }
 
-pub fn password_page(
-    action: &str,
-    errors: &[&str],
-    reason: &str,
-    ask_current: bool,
-    csrf: Option<&str>,
-    heading: &str,
-) -> Response {
+fn password_page(action: &str, errors: &[&str], reason: &str, heading: &str) -> Response {
     let status = if errors.is_empty() {
         StatusCode::OK
     } else {
@@ -1271,7 +625,7 @@ pub fn password_page(
         "update_password.html",
         status,
         minijinja::context! {
-            title => "Update password", action, errors, reason, ask_current, csrf, heading,
+            title => "Update password", action, errors, reason, heading,
         },
     )
 }
@@ -1304,233 +658,31 @@ pub async fn change_password(
     Ok(errors)
 }
 
-async fn required_action(
-    st: &AppState,
-    realm: &str,
-    q: &Params,
-    jar: CookieJar,
-    headers: &HeaderMap,
-    form: Option<Params>,
-) -> R {
-    let mut flow = match open_flow(&st.cfg, realm, &jar, p(q, "s")) {
-        Ok(f) => f,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let user = match flow.uid {
-        Some(id) => store::get_user(&mut conn, realm, id).await?,
-        None => None,
-    };
-    let Some(user) = user.filter(|u| u.enabled) else {
-        return Ok(message(TIMED_OUT.0, TIMED_OUT.1, StatusCode::BAD_REQUEST));
-    };
-    let execution = p(q, "execution");
-    let action = flow_url(
-        &st.cfg,
-        &flow,
-        "required-action",
-        &[("execution", Some(execution))],
-    );
-    match (execution, form) {
-        (UPDATE_PASSWORD, None) => Ok(password_page(
-            &action,
-            &[],
-            "You need to change your password.",
-            false,
-            None,
-            "",
-        )),
-        (UPDATE_PASSWORD, Some(f)) => {
-            let errors = change_password(
-                &mut conn,
-                &st.cfg,
-                &user,
-                p(&f, "password-new"),
-                p(&f, "password-confirm"),
-            )
-            .await?;
-            if !errors.is_empty() {
-                return Ok(password_page(&action, &errors, "", false, None, ""));
-            }
-            flow.done.push(UPDATE_PASSWORD.into());
-            advance(st, &mut conn, jar, headers, flow).await
-        }
-        (CONFIGURE_TOTP, None) => {
-            let reason = "Your account requires two-step verification. Set up an authenticator app to continue.";
-            let account = user.email.as_deref().unwrap_or(&user.username);
-            Ok(totp_setup_page(
-                &action,
-                &crypto::new_totp_secret(),
-                reason,
-                "",
-                None,
-                account,
-            ))
-        }
-        (CONFIGURE_TOTP, Some(f)) => {
-            let secret = p(&f, "totpSecret");
-            if let Some(err) = enroll_totp(
-                &mut conn,
-                &st.cfg,
-                user.id,
-                secret,
-                p(&f, "totp"),
-                p(&f, "userLabel"),
-            )
-            .await?
-            {
-                let account = user.email.as_deref().unwrap_or(&user.username);
-                return Ok(totp_setup_page(&action, secret, "", err, None, account));
-            }
-            flow.amr.push("otp".into());
-            flow.done.push(CONFIGURE_TOTP.into());
-            advance(st, &mut conn, jar, headers, flow).await
-        }
-        (VERIFY_EMAIL, f) => {
-            let mut info = "";
-            if let Some(f) = f {
-                if p(&f, "resend") == "yes" {
-                    send_verify_email(st, &user, Some(&flow)).await;
-                    info = "We sent you a new email.";
-                } else if user.email_verified {
-                    return advance(st, &mut conn, jar, headers, flow).await;
-                } else {
-                    info = "Your email isn't verified yet. Open the link in the email we sent.";
-                }
-            }
-            Ok(render(
-                "verify_email.html",
-                StatusCode::OK,
-                minijinja::context! {
-                    title => "Verify your email", action, info, email => user.email,
-                },
-            ))
-        }
-        (REGISTER_PASSKEY, f) => {
-            // The sealed ceremony state rides in the action URL.
-            let f = f.map(|mut f| {
-                f.insert("w".into(), p(q, "w").to_string());
-                f
-            });
-            crate::passkey::register_in_flow(st, &mut conn, jar, headers, flow, &user, f).await
-        }
-        _ => Ok(message(
-            "We are sorry...",
-            "Unknown action.",
-            StatusCode::BAD_REQUEST,
-        )),
-    }
-}
+// ---------- sign-up ----------
 
-async fn required_action_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-) -> R {
-    required_action(&st, &realm, &q, jar, &headers, None).await
-}
-
-async fn required_action_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-    Form(f): Form<Params>,
-) -> R {
-    required_action(&st, &realm, &q, jar, &headers, Some(f)).await
-}
-
-// ---------- registration ----------
-
-fn register_page(
-    cfg: &Config,
-    jar: CookieJar,
-    flow: &Flow,
-    errors: &[&str],
-    form: Value,
-    status: StatusCode,
-) -> Response {
-    let page = render(
-        "register.html",
-        status,
-        minijinja::context! {
-            title => "Register", errors, form,
-            action => flow_url(cfg, flow, "registration", &[]),
-            login_url => flow_url(cfg, flow, "authenticate", &[]),
-        },
-    );
-    (jar, page).into_response()
-}
-
-async fn registration_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-) -> R {
-    let flow = match open_flow(&st.cfg, &realm, &jar, p(&q, "s")) {
-        Ok(f) => f,
-        Err(r) => return Ok(r),
-    };
-    Ok(register_page(
-        &st.cfg,
-        jar,
-        &flow,
-        &[],
-        json!({}),
-        StatusCode::OK,
-    ))
-}
-
-async fn registration_post(
-    State(st): St,
-    Path(realm_name): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-    Form(f): Form<Params>,
-) -> R {
-    let mut flow = match open_flow(&st.cfg, &realm_name, &jar, p(&q, "s")) {
-        Ok(fl) => fl,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let Some(realm) = store::get_realm(&mut conn, &realm_name).await? else {
-        return Ok(not_found());
-    };
-    if !realm.registration_allowed {
-        return Ok(message(
-            "We are sorry...",
-            "Registration not allowed.",
-            StatusCode::FORBIDDEN,
-        ));
-    }
-    let email = p(&f, "email").trim().to_lowercase();
+fn first_last(f: &Params) -> (String, String) {
     let field = |a: &str, b: &str| {
-        let v = if f.contains_key(a) {
-            p(&f, a)
-        } else {
-            p(&f, b)
-        };
+        let v = if f.contains_key(a) { p(f, a) } else { p(f, b) };
         v.trim().chars().take(255).collect::<String>()
     };
-    let (first, last) = (
+    (
         field("firstName", "first_name"),
         field("lastName", "last_name"),
-    );
-    let chosen = p(&f, "username").trim();
-    let form =
-        json!({ "email": email, "first_name": first, "last_name": last, "username": chosen });
-    let password = p(&f, "password");
-    let confirm_pw = if f.contains_key("password-confirm") {
-        p(&f, "password-confirm")
-    } else {
-        p(&f, "password_confirm")
-    };
-    let mut errors: Vec<&str> = Vec::new();
+    )
+}
+
+/// Sign-up with email and password: the hosted page and apps' own forms (`register_api`) share
+/// these rules. Err: what the user must fix.
+async fn register_user(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &str,
+    f: &Params,
+) -> anyhow::Result<Result<Uuid, Vec<&'static str>>> {
+    let email = p(f, "email").trim().to_lowercase();
+    let (first, last) = first_last(f);
+    let password = p(f, "password");
+    let mut errors: Vec<&'static str> = Vec::new();
     if !email.contains('@') || email.len() > 320 || email.contains(char::is_whitespace) {
         errors.push("Enter a valid email address.");
     }
@@ -1543,52 +695,98 @@ async fn registration_post(
     if errors.is_empty() && st.cfg.password_breach_check && crypto::breached(password).await {
         errors.push(crypto::BREACHED);
     }
-    if password != confirm_pw {
-        errors.push("Passwords don't match.");
-    }
-    let username = match chosen {
+    let username = match p(f, "username").trim() {
         "" => email.clone(),
         u => crate::usernames::validate(u).unwrap_or_else(|e| {
             errors.push(e);
             String::new()
         }),
     };
-    if errors.is_empty() {
-        let id: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO users (id, realm, username, email, first_name, last_name, password_hash, password_changed_at,
-                                attributes)
-             VALUES ($1, $2, $3, $8, $4, $5, $6, now(), $7) ON CONFLICT DO NOTHING RETURNING id",
-        )
-        .bind(Uuid::new_v4()).bind(&realm_name).bind(&username).bind(&first).bind(&last)
-        .bind(crypto::hash_password_async(password).await)
-        .bind(json!({ "global_user_id": [Uuid::new_v4().to_string()] }))
-        .bind(&email)
-        .fetch_optional(&mut *conn).await?;
-        if let Some(id) = id {
-            crate::usernames::remember(&realm_name, &username);
-            let roles: Vec<(Option<&str>, &str)> = crate::catalog::DEFAULT_USER_ROLES
-                .iter()
-                .map(|r| (None, *r))
-                .collect();
-            store::grant_roles(&mut conn, &realm_name, id, &roles).await?;
-            flow.uid = Some(id);
-            flow.amr = vec!["pwd".into()];
-            return advance(&st, &mut conn, jar, &headers, flow).await;
-        }
-        errors.push(if username == email {
+    if !errors.is_empty() {
+        return Ok(Err(errors));
+    }
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO users (id, realm, username, email, first_name, last_name, password_hash, password_changed_at,
+                            attributes)
+         VALUES ($1, $2, $3, $8, $4, $5, $6, now(), $7) ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(Uuid::new_v4()).bind(realm).bind(&username).bind(&first).bind(&last)
+    .bind(crypto::hash_password_async(password).await)
+    .bind(json!({ "global_user_id": [Uuid::new_v4().to_string()] }))
+    .bind(&email)
+    .fetch_optional(&mut *conn).await?;
+    let Some(id) = id else {
+        return Ok(Err(vec![if username == email {
             "An account with this email already exists."
         } else {
             "That email or username is already in use."
-        });
+        }]));
+    };
+    crate::usernames::remember(realm, &username);
+    let roles: Vec<(Option<&str>, &str)> = crate::catalog::DEFAULT_USER_ROLES
+        .iter()
+        .map(|r| (None, *r))
+        .collect();
+    store::grant_roles(conn, realm, id, &roles).await?;
+    Ok(Ok(id))
+}
+
+/// Sign-up from an app's own form (no redirect): `{email, password, username?, firstName?,
+/// lastName?}`. 201 `{verify_email}`: when true a verification link was mailed, and signing in
+/// answers `action_required` VERIFY_EMAIL until it's opened.
+async fn register_api(
+    State(st): St,
+    Path(realm_name): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> R {
+    use crate::oidc::oauth_error;
+    let mut conn = st.pool.acquire().await?;
+    let Some(realm) = store::get_realm(&mut conn, &realm_name).await? else {
+        return Ok(not_found());
+    };
+    if !realm.registration_allowed {
+        return Ok(oauth_error(
+            "registration_disabled",
+            "Sign-up is turned off here.",
+            StatusCode::FORBIDDEN,
+        ));
     }
-    Ok(register_page(
-        &st.cfg,
-        jar,
-        &flow,
-        &errors,
-        form,
-        StatusCode::BAD_REQUEST,
-    ))
+    let f: Params = ["email", "password", "username", "firstName", "lastName"]
+        .iter()
+        .filter_map(|k| {
+            Some((
+                k.to_string(),
+                body[*k].as_str()?.chars().take(1024).collect(),
+            ))
+        })
+        .collect();
+    let id = match register_user(&st, &mut conn, &realm_name, &f).await? {
+        Ok(id) => id,
+        Err(errors) => {
+            let taken = errors.iter().any(|e| e.contains("already"));
+            let (code, status) = if taken {
+                ("account_exists", StatusCode::CONFLICT)
+            } else {
+                ("invalid_registration", StatusCode::BAD_REQUEST)
+            };
+            return Ok(crate::oidc::no_store(
+                (status, axum::Json(json!({ "error": code, "error_description": errors.join(" "), "errors": errors })))
+                    .into_response(),
+            ));
+        }
+    };
+    let verify = realm.verify_email;
+    if verify {
+        if let Some(user) = store::get_user(&mut conn, &realm_name, id).await? {
+            drop(conn);
+            tokio::spawn(async move { send_verify_email(&st, &user).await });
+        }
+    }
+    Ok((
+        StatusCode::CREATED,
+        axum::Json(json!({ "verify_email": verify })),
+    )
+        .into_response())
 }
 
 // ---------- email action tokens ----------
@@ -1617,13 +815,13 @@ async fn consume(conn: &mut PgConnection, claims: &Value) -> anyhow::Result<bool
     Ok(r.rows_affected() == 1)
 }
 
-pub async fn send_verify_email(st: &AppState, user: &User, flow: Option<&Flow>) {
+pub async fn send_verify_email(st: &AppState, user: &User) {
     let Some(email) = &user.email else { return };
     let link = action_link(
         &st.cfg,
         &user.realm,
         json!({
-            "typ": "verify-email", "uid": user.id, "email": email, "s": flow.map(|f| seal_flow(&st.cfg, f)),
+            "typ": "verify-email", "uid": user.id, "email": email,
         }),
         st.cfg.action_token_ttl,
     );
@@ -1637,7 +835,6 @@ pub async fn send_actions_email(
     st: &AppState,
     user: &User,
     actions: &[String],
-    ret: Option<&str>,
     ttl: i64,
 ) -> anyhow::Result<()> {
     let email = user
@@ -1648,7 +845,7 @@ pub async fn send_actions_email(
         &st.cfg,
         &user.realm,
         json!({
-            "typ": "execute-actions", "uid": user.id, "actions": actions, "ret": ret,
+            "typ": "execute-actions", "uid": user.id, "actions": actions,
         }),
         ttl,
     );
@@ -1659,14 +856,10 @@ pub async fn send_actions_email(
     mail::send(&st.cfg, email, "Update your account", &body).await
 }
 
-async fn action_token(
-    st: &AppState,
-    realm: &str,
-    q: &Params,
-    jar: CookieJar,
-    headers: &HeaderMap,
-    form: Option<Params>,
-) -> R {
+/// The page an email link opens. It finishes what it can there (verify the address, set a new
+/// password) and leaves the rest, such as setting up an authenticator app or a passkey, to the
+/// user's next sign-in in an app. Nothing redirects back to an app.
+async fn action_token(st: &AppState, realm: &str, q: &Params, form: Option<Params>) -> R {
     let invalid = || {
         message(
             "We are sorry...",
@@ -1701,16 +894,25 @@ async fn action_token(
     }
     let here = format!("/realms/{realm}/login-actions/action-token?key={key}");
     let typ = claims["typ"].as_str().unwrap_or("");
+    let actions: Vec<String> = claims["actions"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .filter(|a| ACTIONS.contains(&a.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let new_password = typ == "reset-password"
+        || (typ == "execute-actions" && actions.iter().any(|a| a == UPDATE_PASSWORD));
     let Some(f) = form else {
+        let reason = if typ == "reset-password" {
+            "Choose a new password."
+        } else {
+            "Your administrator asked you to choose a new password."
+        };
         return Ok(match typ {
-            "reset-password" => password_page(
-                &here,
-                &[],
-                "Choose a new password.",
-                false,
-                None,
-                "Reset password",
-            ),
+            _ if new_password => password_page(&here, &[], reason, "Reset password"),
             "verify-email" => confirm(
                 "Verify email",
                 &format!(
@@ -1719,12 +921,6 @@ async fn action_token(
                 ),
                 &here,
                 "Confirm",
-            ),
-            "magic-link" => confirm(
-                "Sign in to Lokoon",
-                "Continue to sign in with this link.",
-                &here,
-                "Sign in",
             ),
             "execute-actions" => confirm(
                 "Update your account",
@@ -1736,47 +932,55 @@ async fn action_token(
         });
     };
     match typ {
-        "reset-password" => {
-            // Bound to the password it was issued for: one reset, and void after any change.
-            if claims["ph"] != json!(sha256_hex(user.password_hash.as_deref().unwrap_or(""))) {
+        "reset-password" | "execute-actions" => {
+            // A reset link is bound to the password it was issued for: one reset, void after any change.
+            if typ == "reset-password"
+                && claims["ph"] != json!(sha256_hex(user.password_hash.as_deref().unwrap_or("")))
+            {
                 return Ok(invalid());
             }
-            let errors = change_password(
-                &mut conn,
-                &st.cfg,
-                &user,
-                p(&f, "password-new"),
-                p(&f, "password-confirm"),
-            )
-            .await?;
-            if !errors.is_empty() {
-                return Ok(password_page(
-                    &here,
-                    &errors,
-                    "",
-                    false,
-                    None,
-                    "Reset password",
-                ));
+            if new_password {
+                let (new, again) = (p(&f, "password-new"), p(&f, "password-confirm"));
+                let errors = change_password(&mut conn, &st.cfg, &user, new, again).await?;
+                if !errors.is_empty() {
+                    return Ok(password_page(&here, &errors, "", "Reset password"));
+                }
             }
-            consume(&mut conn, &claims).await?;
-            store::revoke_user(&mut conn, user.id).await?;
-            let back = claims["s"]
-                .as_str()
-                .map(|s| format!("/realms/{realm}/login-actions/authenticate?s={s}"));
-            Ok(match back {
-                Some(b) => message_link(
-                    "Your password has been updated",
-                    "Sign in with your new password.",
-                    &b,
-                    "Sign in",
-                ),
-                None => message(
-                    "Your password has been updated",
-                    "You can now sign in with your new password.",
-                    StatusCode::OK,
-                ),
-            })
+            if !consume(&mut conn, &claims).await? {
+                return Ok(invalid());
+            }
+            if new_password {
+                store::revoke_user(&mut conn, user.id).await?;
+            }
+            if actions.iter().any(|a| a == VERIFY_EMAIL) {
+                mark_verified(&mut conn, &user).await?;
+            }
+            // Set up in an app at the next sign-in (the password grant asks for them).
+            let later: Vec<&String> = actions
+                .iter()
+                .filter(|a| *a == CONFIGURE_TOTP || *a == REGISTER_PASSKEY)
+                .collect();
+            for a in &later {
+                sqlx::query(
+                    "UPDATE users SET required_actions = array_append(required_actions, $2)
+                     WHERE id = $1 AND NOT ($2 = ANY(required_actions))",
+                )
+                .bind(user.id)
+                .bind(a.as_str())
+                .execute(&mut *conn)
+                .await?;
+            }
+            let text = if later.is_empty() {
+                "You can now sign in."
+            } else {
+                "Sign in to the app to finish setting up your account."
+            };
+            let heading = if new_password {
+                "Your password has been updated"
+            } else {
+                "Your account has been updated"
+            };
+            Ok(message(heading, text, StatusCode::OK))
         }
         "verify-email" => {
             if !consume(&mut conn, &claims).await?
@@ -1784,128 +988,51 @@ async fn action_token(
             {
                 return Ok(invalid());
             }
-            sqlx::query("UPDATE users SET email_verified = TRUE, required_actions = array_remove(required_actions, $2) WHERE id = $1")
-                .bind(user.id).bind(VERIFY_EMAIL).execute(&mut *conn).await?;
-            // Same browser as the sign-in: carry on with it.
-            if let Some(flow) = claims["s"]
-                .as_str()
-                .and_then(|s| open_flow(&st.cfg, realm, &jar, s).ok())
-            {
-                return advance(st, &mut conn, jar, headers, flow).await;
-            }
+            mark_verified(&mut conn, &user).await?;
             Ok(message(
                 "Your email address has been verified",
-                "You can return to the sign-in page and continue.",
+                "Return to the app and sign in.",
                 StatusCode::OK,
             ))
-        }
-        "magic-link" => {
-            if !consume(&mut conn, &claims).await? {
-                return Ok(invalid());
-            }
-            let (jar, ck) = auth_cookie(&st.cfg, realm, jar);
-            let mut flow: Flow = claims["flow"]
-                .as_str()
-                .and_then(|s| crypto::open(s, &st.cfg.secret_key, "flow"))
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_else(|| Flow {
-                    realm: realm.into(),
-                    session: true,
-                    ..Default::default()
-                });
-            flow.ck = ck;
-            flow.uid = Some(user.id);
-            flow.amr = vec!["email".into()];
-            advance(st, &mut conn, jar, headers, flow).await
-        }
-        "execute-actions" => {
-            if !consume(&mut conn, &claims).await? {
-                return Ok(invalid());
-            }
-            let (jar, ck) = auth_cookie(&st.cfg, realm, jar);
-            let actions = claims["actions"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let flow = Flow {
-                realm: realm.into(),
-                ck,
-                session: false,
-                uid: Some(user.id),
-                actions,
-                ret: claims["ret"].as_str().map(String::from),
-                ..Default::default()
-            };
-            advance(st, &mut conn, jar, headers, flow).await
         }
         _ => Ok(invalid()),
     }
 }
 
-async fn action_token_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-) -> R {
-    action_token(&st, &realm, &q, jar, &headers, None).await
+async fn mark_verified(conn: &mut PgConnection, user: &User) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE users SET email_verified = TRUE, required_actions = array_remove(required_actions, $2)
+         WHERE id = $1",
+    )
+    .bind(user.id)
+    .bind(VERIFY_EMAIL)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn action_token_get(State(st): St, Path(realm): Path<String>, Query(q): Query<Params>) -> R {
+    action_token(&st, &realm, &q, None).await
 }
 
 async fn action_token_post(
     State(st): St,
     Path(realm): Path<String>,
     Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
     Form(f): Form<Params>,
 ) -> R {
-    action_token(&st, &realm, &q, jar, &headers, Some(f)).await
+    action_token(&st, &realm, &q, Some(f)).await
 }
 
-// ---------- forgot password & magic link ----------
-
-fn email_form(flow_s: &str, realm: &str, kind: &str, info: &str) -> Response {
-    let (heading, text, button, form_id) = if kind == "reset-credentials" {
-        ("Forgot your password?", "Enter your email or username and we'll send you instructions to create a new password.",
-         "Send reset link", "auth-reset-password-form")
-    } else {
-        (
-            "Sign in with an email link",
-            "Enter your email or username and we'll send you a one-time sign-in link.",
-            "Send sign-in link",
-            "auth-magic-link-form",
-        )
-    };
-    render(
-        "email_form.html",
-        StatusCode::OK,
-        minijinja::context! {
-            title => heading, heading, text, button, form_id, info,
-            action => format!("/realms/{realm}/login-actions/{kind}?s={flow_s}"),
-            login_url => format!("/realms/{realm}/login-actions/authenticate?s={flow_s}"),
-        },
-    )
-}
-
-async fn email_form_get(st: &AppState, realm: &str, q: &Params, jar: &CookieJar, kind: &str) -> R {
-    if let Err(r) = open_flow(&st.cfg, realm, jar, p(q, "s")) {
-        return Ok(r);
-    }
-    Ok(email_form(p(q, "s"), realm, kind, ""))
-}
+// ---------- forgot password, texted codes, sign-in options ----------
 
 /// Mails a 30-minute, single-use reset link (void after any password change).
-async fn send_reset_email(st: &AppState, realm: &str, user: &User, email: &str, s: Option<&str>) {
+async fn send_reset_email(st: &AppState, realm: &str, user: &User, email: &str) {
     let link = action_link(
         &st.cfg,
         realm,
         json!({
-            "typ": "reset-password", "uid": user.id, "s": s,
+            "typ": "reset-password", "uid": user.id,
             "ph": sha256_hex(user.password_hash.as_deref().unwrap_or("")),
         }),
         1800,
@@ -1938,7 +1065,7 @@ async fn forgot_password_api(
     drop(conn);
     if let Some((user, email)) = user.and_then(|u| u.email.clone().map(|e| (u, e))) {
         // Off the request path: the answer's timing mustn't reveal that a mail is being sent.
-        tokio::spawn(async move { send_reset_email(&st, &realm_name, &user, &email, None).await });
+        tokio::spawn(async move { send_reset_email(&st, &realm_name, &user, &email).await });
     }
     Ok(StatusCode::ACCEPTED.into_response())
 }
@@ -2054,123 +1181,13 @@ async fn sign_in_options(State(st): St, Path(realm_name): Path<String>) -> R {
     .into_response())
 }
 
-async fn email_form_post(
-    st: &AppState,
-    realm_name: &str,
-    q: &Params,
-    jar: &CookieJar,
-    f: &Params,
-    kind: &str,
-) -> R {
-    let flow = match open_flow(&st.cfg, realm_name, jar, p(q, "s")) {
-        Ok(fl) => fl,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let Some(realm) = store::get_realm(&mut conn, realm_name).await? else {
-        return Ok(not_found());
-    };
-    let user = store::find_login_user(&mut conn, realm_name, p(f, "username"))
-        .await?
-        .filter(|u| u.enabled);
-    if let Some((user, email)) = user.and_then(|u| u.email.clone().map(|e| (u, e))) {
-        let s = seal_flow(&st.cfg, &flow);
-        if kind == "reset-credentials" && realm.reset_password_allowed {
-            send_reset_email(st, realm_name, &user, &email, Some(&s)).await;
-        } else if kind == "magic-link" {
-            let link = action_link(
-                &st.cfg,
-                realm_name,
-                json!({ "typ": "magic-link", "uid": user.id, "flow": s }),
-                600,
-            );
-            let body = format!("Click the link below to sign in to Lokoon.\n\n{link}\n\n\
-                This link expires in 10 minutes and works once. If you didn't ask for it, ignore this message.");
-            mail::send_quietly(&st.cfg, &email, "Your sign-in link", &body).await;
-        }
-    }
-    // Same answer whether or not the account exists.
-    Ok(email_form(
-        p(q, "s"),
-        realm_name,
-        kind,
-        "If an account exists for that address, we've sent you an email.",
-    ))
-}
-
-async fn reset_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-) -> R {
-    email_form_get(&st, &realm, &q, &jar, "reset-credentials").await
-}
-async fn reset_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    Form(f): Form<Params>,
-) -> R {
-    email_form_post(&st, &realm, &q, &jar, &f, "reset-credentials").await
-}
-async fn magic_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-) -> R {
-    email_form_get(&st, &realm, &q, &jar, "magic-link").await
-}
-async fn magic_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    Form(f): Form<Params>,
-) -> R {
-    email_form_post(&st, &realm, &q, &jar, &f, "magic-link").await
-}
-
 pub fn router() -> Router<Arc<AppState>> {
     let la = "/realms/{realm}/login-actions";
     Router::new()
-        .route(
-            "/realms/{realm}/protocol/openid-connect/auth",
-            get(authorize),
-        )
-        .route(
-            "/realms/{realm}/protocol/openid-connect/registrations",
-            get(registrations),
-        )
-        .route(
-            &format!("{la}/authenticate"),
-            get(login_get).post(login_post),
-        )
-        .route(&format!("{la}/otp"), get(otp_get).post(otp_post))
-        .route(
-            &format!("{la}/required-action"),
-            get(required_action_get).post(required_action_post),
-        )
-        .route(
-            &format!("{la}/registration"),
-            get(registration_get).post(registration_post),
-        )
-        .route(
-            &format!("{la}/reset-credentials"),
-            get(reset_get).post(reset_post),
-        )
-        .route(&format!("{la}/magic-link"), get(magic_get).post(magic_post))
-        .route(
-            &format!("{la}/forgot-password"),
-            axum::routing::post(forgot_password_api),
-        )
-        .route(
-            &format!("{la}/phone-code"),
-            axum::routing::post(phone_code_api),
-        )
+        .route(&format!("{la}/forgot-password"), post(forgot_password_api))
+        .route(&format!("{la}/phone-code"), post(phone_code_api))
         .route(&format!("{la}/sign-in-options"), get(sign_in_options))
+        .route(&format!("{la}/register"), post(register_api))
         .route(
             &format!("{la}/action-token"),
             get(action_token_get).post(action_token_post),

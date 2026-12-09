@@ -41,8 +41,10 @@ async def reconcile_with_idp(
                         "name": app.name,
                         "enabled": app.status == "active",
                         "publicClient": app.client_type == "public",
-                        "redirectUris": app.allowed_redirect_uris,
+                        "standardFlowEnabled": True,
+                        "serviceAccountsEnabled": app.client_type != "public",
                         "webOrigins": app.allowed_origins,
+                        "attributes": {"audiences": app.audiences},
                         "protocol": "openid-connect",
                     }
                 )

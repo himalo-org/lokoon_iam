@@ -1,28 +1,28 @@
-"""Apps' own sign-in forms: grant_type=password, with the login page's lockout and MFA rules."""
+"""Apps' own sign-in forms: grant_type=password, with lockout, MFA and required actions."""
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 import httpx
 from conftest import (
+    APP,
+    APP_ORIGIN,
     BASE,
     MAX_FAILURES,
-    OIDC,
     PASSWORD,
     PORTAL,
     admin_token,
     create_user,
+    follow_mail_link,
     mail_link,
+    password_grant,
     refresh,
     totp,
+    unique_email,
 )
 from test_mfa_email import claims_of
-
-
-async def password_grant(c: httpx.AsyncClient, username: str, password: str = PASSWORD,
-                         client_id: str = PORTAL, **extra) -> httpx.Response:
-    return await c.post(f"{OIDC}/token", data={"grant_type": "password", "client_id": client_id,
-                                               "username": username, "password": password,
-                                               "scope": "openid", **extra})
 
 
 async def test_password_sign_in_issues_a_session(client):
@@ -32,7 +32,7 @@ async def test_password_sign_in_issues_a_session(client):
     tokens = resp.json()
     assert {"access_token", "refresh_token", "id_token"} <= tokens.keys()
     assert claims_of(tokens["access_token"])["amr"] == ["pwd"]
-    assert "access_token" in await refresh(client, tokens["refresh_token"])
+    assert "access_token" in await refresh(client, tokens["refresh_token"], PORTAL)
 
 
 async def test_wrong_password_is_generic_and_locks_out(client):
@@ -120,7 +120,7 @@ async def test_sign_in_methods_are_managed_from_the_app(client):
     new = "Another-Fresh-Horse-88"
     r = await account(client, token, "password", {"current_password": PASSWORD, "new_password": new})
     assert r.status_code == 204, r.text
-    assert (await refresh(client, other["refresh_token"])).get("error") == "invalid_grant"
+    assert (await refresh(client, other["refresh_token"], PORTAL)).get("error") == "invalid_grant"
     assert (await password_grant(client, username, otp=totp(setup["secret"], 1))).json()["error"] == "invalid_grant"
 
 
@@ -151,15 +151,18 @@ async def test_admin_with_temporary_password_finishes_every_step_in_the_app(clie
     assert (await password_grant(client, username, new, otp=totp(secret, 1))).status_code == 200
 
 
-async def test_password_sign_in_gets_the_login_page_budget(client):
+async def test_password_sign_in_gets_the_interactive_budget(client):
     from test_hardening import INTERACTIVE_LIMIT
     _, username = await create_user(client, await admin_token(client))
+    # The limiter counts per clock minute: don't let the burst straddle a minute boundary.
+    if time.time() % 60 > 45:
+        await asyncio.sleep(61 - time.time() % 60)
     tokens = (await password_grant(client, username)).json()
     statuses = [(await password_grant(client, "nobody", "x")).status_code for _ in range(INTERACTIVE_LIMIT)]
     assert statuses.count(429) >= 1, "password guessing must not get the token endpoint's large budget"
     assert (await password_grant(client, username)).status_code == 429
     # Token refreshes from the same IP keep their own budget.
-    assert "access_token" in await refresh(client, tokens["refresh_token"])
+    assert "access_token" in await refresh(client, tokens["refresh_token"], PORTAL)
 
 
 async def test_forgot_password_from_the_app(client):
@@ -169,8 +172,8 @@ async def test_forgot_password_from_the_app(client):
     known = await client.post(url, json={"username": username})
     assert unknown.status_code == known.status_code == 202 and unknown.content == known.content
     # Apps call it from the browser: CORS for registered origins only.
-    pre = await client.options(url, headers={"Origin": "http://localhost:3101", "Access-Control-Request-Method": "POST"})
-    assert pre.headers.get("access-control-allow-origin") == "http://localhost:3101"
+    pre = await client.options(url, headers={"Origin": APP_ORIGIN, "Access-Control-Request-Method": "POST"})
+    assert pre.headers.get("access-control-allow-origin") == APP_ORIGIN
     evil = await client.options(url, headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
     assert "access-control-allow-origin" not in evil.headers
 
@@ -180,3 +183,47 @@ async def test_forgot_password_from_the_app(client):
     assert done.status_code == 200 and "password has been updated" in done.text
     assert (await password_grant(client, username, new)).status_code == 200
     assert (await password_grant(client, username)).json()["error"] == "invalid_grant"
+
+
+async def test_apps_are_registered_without_redirects(client):
+    """Products are registered by a developer with an admin account; no client has redirect URLs."""
+    h = await admin_token(client)
+    reps = (await client.get(f"{BASE}/admin/realms/lokoon/clients", headers=h)).json()
+    assert reps and all("redirectUris" not in r for r in reps)
+    assert APP in {r["clientId"] for r in reps}
+    for asked in ({"redirectUris": ["https://app.example/cb"]},
+                  {"attributes": {"post.logout.redirect.uris": "https://app.example/*"}},
+                  {"webOrigins": ["https://app.example/cb"]}):
+        r = await client.post(f"{BASE}/admin/realms/lokoon/clients", headers=h,
+                              json={"clientId": "redirecting-app", "publicClient": True, **asked})
+        assert r.status_code == 400, asked
+    # A registered app's users sign in from its own form.
+    _, username = await create_user(client, h)
+    assert (await password_grant(client, username, client_id=APP)).status_code == 200
+
+
+async def test_sign_up_from_the_app(client):
+    url = f"{BASE}/realms/lokoon/login-actions/register"
+    email = unique_email()
+    weak = await client.post(url, json={"email": email, "password": "short"})
+    assert weak.status_code == 400 and weak.json()["error"] == "invalid_registration"
+    made = await client.post(url, json={"email": email, "password": PASSWORD, "firstName": "Ada"})
+    assert made.status_code == 201 and made.json() == {"verify_email": True}, made.text
+    again = await client.post(url, json={"email": email, "password": PASSWORD})
+    assert again.status_code == 409 and again.json()["error"] == "account_exists"
+
+    # Until the mailed link is opened, signing in asks for it; afterwards it works.
+    pending = (await password_grant(client, email)).json()
+    assert pending["error"] == "action_required" and pending["required_actions"] == ["VERIFY_EMAIL"]
+    await follow_mail_link(client, await mail_link(email, "Verify email"))
+    ok = await password_grant(client, email)
+    assert ok.status_code == 200, ok.text
+    assert claims_of(ok.json()["id_token"])["given_name"] == "Ada"
+
+    h = await admin_token(client)
+    assert (await client.put(f"{BASE}/admin/realms/lokoon", headers=h, json={"registrationAllowed": False})).status_code == 204
+    try:
+        off = await client.post(url, json={"email": unique_email(), "password": PASSWORD})
+        assert off.status_code == 403 and off.json()["error"] == "registration_disabled"
+    finally:
+        await client.put(f"{BASE}/admin/realms/lokoon", headers=h, json={"registrationAllowed": True})

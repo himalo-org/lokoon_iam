@@ -1,18 +1,16 @@
-"""Expert-review hardening: rate limits, headers, introspection, events, claim mappers, client TTL."""
+"""Hardening: rate limits, headers, introspection, events, claim mappers, client TTL."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import html
 import json
 import os
 import secrets
 
 import httpx
-import pytest
 
-from conftest import BASE, IAM_SECRET, OIDC, PASSWORD, admin_token, create_user, exchange, form_action, login, pkce, query, start_auth
+from conftest import APP, BASE, IAM_SECRET, OIDC, PASSWORD, admin_token, create_user, password_grant
 
 ADMIN = f"{BASE}/admin/realms"
 INTERACTIVE_LIMIT = int(os.environ.get("RATE_LIMIT_INTERACTIVE_PER_MINUTE", "30"))
@@ -29,9 +27,10 @@ async def test_security_headers(client):
 
 
 async def test_interactive_rate_limit_per_ip(client):
-    url = f"{BASE}/realms/lokoon/login-actions/authenticate"
-    statuses = [(await client.post(url, data={"username": "x", "password": "y"})).status_code
-                for _ in range(INTERACTIVE_LIMIT + 1)]
+    url = f"{BASE}/realms/lokoon/login-actions/forgot-password"
+    # A new name each time: forgot-password also limits each username (3 a minute).
+    statuses = [(await client.post(url, json={"username": f"x{i}"})).status_code
+                for i in range(INTERACTIVE_LIMIT + 1)]
     assert 429 not in statuses[:INTERACTIVE_LIMIT]
     limited = await client.post(url, data={})
     assert limited.status_code == 429 and 0 < int(limited.headers["retry-after"]) <= 60
@@ -59,9 +58,7 @@ async def test_introspection_sees_logout(client):
     """Refresh token and session-bound access token go inactive as soon as the session ends."""
     h = await admin_token(client)
     _, username = await create_user(client, h)
-    verifier, challenge = pkce()
-    resp = await login(client, username, PASSWORD, challenge=challenge, scope="openid offline_access")
-    tokens = (await exchange(client, query(resp.headers["location"])["code"], verifier)).json()
+    tokens = (await password_grant(client, username, client_id=APP, scope="openid offline_access")).json()
     me = ("lokoon-iam-management-api", IAM_SECRET)
     url = f"{OIDC}/token/introspect"
     assert (await client.post(url, data={"token": tokens["access_token"]}, auth=me)).json()["active"]
@@ -77,10 +74,9 @@ async def test_introspection_sees_logout(client):
 async def test_events_api_and_credential_events(client):
     h = await admin_token(client)
     user_id, username = await create_user(client, h)
-    verifier, challenge = pkce()
-    await login(client, username, "wrong-password", challenge=challenge)
-    resp = await login(client, username, PASSWORD, challenge=challenge)
-    assert resp.status_code == 303
+    await password_grant(client, username, "wrong-password", client_id=APP)
+    resp = await password_grant(client, username, PASSWORD, client_id=APP)
+    assert resp.status_code == 200
     events = (await client.get(f"{ADMIN}/lokoon/events", headers=h, params={"user": user_id})).json()
     types = [e["event_type"] for e in events]
     assert "auth.login" in types and "auth.login_failed" in types
@@ -132,36 +128,6 @@ async def test_client_claim_mappers_and_ttl(client):
     assert (await client.delete(f"{ADMIN}/lokoon/clients/{uuid}", headers=h)).status_code == 204
 
 
-@pytest.mark.parametrize("redirect", ["lokoon://auth/callback", "exp://192.168.1.20:8081/--/auth/callback"])
-async def test_native_app_redirect_handoff(client, redirect):
-    """App-scheme callbacks get a page that navigates by Refresh header + button (Custom Tabs/WebViews
-    drop bare 30x redirects to external schemes), and the code in it still redeems."""
-    h = await admin_token(client)
-    _, user = await create_user(client, h)
-    verifier, challenge = pkce()
-    page = await client.get(f"{OIDC}/auth", params={
-        "client_id": "lokoon-mobile", "redirect_uri": redirect, "response_type": "code",
-        "scope": "openid", "code_challenge": challenge, "code_challenge_method": "S256", "state": "s1"})
-    assert page.status_code == 200
-    r = await client.post(form_action(page.text, "auth-form-login"), data={"username": user, "password": PASSWORD})
-    assert r.status_code == 200 and "location" not in r.headers
-    target = r.headers["refresh"].split("url=", 1)[1]
-    assert target.startswith(redirect + "?") and f'href="{target}"' in html.unescape(r.text)
-    params = httpx.URL(target).params
-    assert params["state"] == "s1"
-    t = await client.post(f"{OIDC}/token", data={
-        "grant_type": "authorization_code", "code": params["code"], "redirect_uri": redirect,
-        "client_id": "lokoon-mobile", "code_verifier": verifier})
-    assert t.status_code == 200 and "id_token" in t.json()
-
-
-async def test_script_scheme_redirect_refused(client):
-    page = await client.get(f"{OIDC}/auth", params={
-        "client_id": "lokoon-mobile", "redirect_uri": "javascript:alert(1)", "response_type": "code",
-        "scope": "openid", "code_challenge": "x" * 43, "code_challenge_method": "S256"})
-    assert page.status_code == 400
-
-
 async def test_chosen_username_and_availability(client):
     from conftest import register, unique_email
     avail = f"{BASE}/realms/lokoon/username-available"
@@ -171,16 +137,13 @@ async def test_chosen_username_and_availability(client):
         body = (await client.get(avail, params={"username": bad})).json()
         assert body["available"] is False and body["reason"], bad
     done = await register(client, unique_email(), username=name.upper())
-    assert done.status_code in (302, 303), done.text[:300]
+    assert done.status_code == 201, done.text[:300]
     # The registering replica knows at once (no poll wait); case-insensitive.
     assert (await client.get(avail, params={"username": name.title()})).json()["available"] is False
-    client.cookies.clear()
-    verifier, challenge = pkce()
-    r = await login(client, name.upper(), PASSWORD, challenge=challenge)
-    assert r.status_code in (302, 303) and "code=" in r.headers["location"]
-    client.cookies.clear()
+    r = await password_grant(client, name.upper(), PASSWORD, client_id=APP)
+    assert r.status_code == 200, r.text
     dup = await register(client, unique_email(), username=name, verify=False)
-    assert dup.status_code == 400 and "already in use" in dup.text
+    assert dup.status_code == 409 and "already in use" in dup.text
     assert (await client.get(f"{BASE}/realms/no-such-realm/username-available",
                              params={"username": "free-name-1"})).status_code == 404
 
@@ -240,33 +203,3 @@ async def test_refresh_reuse_ends_the_session(client):
     assert (await refresh(client, r1["refresh_token"]))["error"] == "invalid_grant"
     for at in (tokens["access_token"], r1["access_token"]):
         assert not (await client.post(url, data={"token": at}, auth=me)).json()["active"]
-
-
-async def test_pkce_downgrade_rejected_and_required_per_client(client):
-    """RFC 9700 §2.1.1: a code issued without a challenge can't be redeemed with a code_verifier.
-    Confidential clients opt into mandatory PKCE with `pkce.code.challenge.method = S256`."""
-    h = await admin_token(client)
-    _, user = await create_user(client, h)
-    cid, cb = f"web-{secrets.token_hex(3)}", "https://app.example/cb"
-    created = await client.post(f"{ADMIN}/lokoon/clients", headers=h, json={
-        "clientId": cid, "publicClient": False, "standardFlowEnabled": True, "redirectUris": [cb]})
-    assert created.status_code == 201
-    uuid = created.headers["location"].rsplit("/", 1)[-1]
-    secret = (await client.post(f"{ADMIN}/lokoon/clients/{uuid}/client-secret", headers=h)).json()["value"]
-    try:
-        rep = (await client.get(f"{ADMIN}/lokoon/clients/{uuid}", headers=h)).json()
-        assert "pkce.code.challenge.method" not in rep["attributes"], "admin API must not claim PKCE is enforced"
-
-        page = await start_auth(client, client_id=cid, redirect=cb)  # no PKCE: allowed for confidential
-        r = await client.post(form_action(page.text, "auth-form-login"), data={"username": user, "password": PASSWORD})
-        code = query(r.headers["location"])["code"]
-        t = await client.post(f"{OIDC}/token", auth=(cid, secret), data={
-            "grant_type": "authorization_code", "code": code, "redirect_uri": cb, "code_verifier": "v" * 43})
-        assert t.status_code == 400 and t.json()["error"] == "invalid_grant"
-
-        assert (await client.put(f"{ADMIN}/lokoon/clients/{uuid}", headers=h, json={
-            "attributes": {"pkce.code.challenge.method": "S256"}})).status_code == 204
-        no_pkce = await start_auth(client, client_id=cid, redirect=cb)
-        assert query(no_pkce.headers["location"])["error"] == "invalid_request"
-    finally:
-        await client.delete(f"{ADMIN}/lokoon/clients/{uuid}", headers=h)

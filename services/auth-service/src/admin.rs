@@ -18,11 +18,10 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use crate::broker::{get_idp, idp_rep, upsert_idp, Idp};
 use crate::catalog::{ensure_realm, ensure_service_account, BASE, MASTER, REALM_MGMT};
 use crate::crypto::{self, new_token, sha256_hex};
 use crate::flow::{send_actions_email, send_verify_email, ACTIONS};
-use crate::oidc::{bearer, p, uri_allowed, AppState, Params, St, R};
+use crate::oidc::{bearer, p, AppState, Params, St, R};
 use crate::store::{self, Client, Realm, User};
 
 // ---------- auth ----------
@@ -223,20 +222,13 @@ fn role_rep(id: Uuid, name: &str, desc: &str, client: Option<&str>, container: &
 }
 
 fn client_rep(c: &Client) -> Value {
-    let mut attrs = c.attributes.as_object().cloned().unwrap_or_default();
-    attrs.insert(
-        "post.logout.redirect.uris".into(),
-        json!(c.post_logout_uris.join("##")),
-    );
-    if c.public {
-        attrs.insert("pkce.code.challenge.method".into(), json!("S256")); // always enforced
-    }
+    let attrs = c.attributes.clone();
     json!({
         "id": c.id, "clientId": c.client_id, "name": c.name, "description": c.description, "enabled": c.enabled,
         "publicClient": c.public, "standardFlowEnabled": c.standard_flow, "serviceAccountsEnabled": c.service_accounts,
         "implicitFlowEnabled": false, "directAccessGrantsEnabled": false, "bearerOnly": false,
         "protocol": "openid-connect", "clientAuthenticatorType": "client-secret",
-        "redirectUris": c.redirect_uris, "webOrigins": c.web_origins, "attributes": attrs,
+        "webOrigins": c.web_origins, "attributes": attrs,
         "defaultClientScopes": c.default_scopes, "optionalClientScopes": c.optional_scopes,
     })
 }
@@ -324,7 +316,6 @@ async fn create_realm(State(st): St, headers: HeaderMap, Json(b): Json<Value>) -
     let mut tx = st.pool.begin().await?;
     ensure_realm(
         &mut tx,
-        &st.cfg,
         name,
         b["displayName"].as_str().unwrap_or(name),
         b["registrationAllowed"].as_bool().unwrap_or(false),
@@ -836,26 +827,18 @@ async fn execute_actions(
     if u.email.is_none() {
         return Ok(err(StatusCode::BAD_REQUEST, "User email missing"));
     }
-    let redirect_uri = q.get("redirect_uri").filter(|r| !r.is_empty());
-    if let Some(r) = redirect_uri {
-        let client = store::get_client(&mut conn, &realm, p(&q, "client_id")).await?;
-        if !client.is_some_and(|c| uri_allowed(r, &c.redirect_uris)) {
-            return Ok(err(StatusCode::BAD_REQUEST, "Invalid redirect uri."));
-        }
+    // `redirect_uri` is not supported: nothing redirects back to an app.
+    if q.get("redirect_uri").is_some_and(|r| !r.is_empty()) {
+        return Ok(err(
+            StatusCode::BAD_REQUEST,
+            "redirect_uri is not supported: apps sign in with their own forms",
+        ));
     }
     let lifespan = p(&q, "lifespan")
         .parse()
         .unwrap_or(st.cfg.action_token_ttl)
         .clamp(60, 7 * 86400);
-    if let Err(e) = send_actions_email(
-        &st,
-        &u,
-        &actions,
-        redirect_uri.map(String::as_str),
-        lifespan,
-    )
-    .await
-    {
+    if let Err(e) = send_actions_email(&st, &u, &actions, lifespan).await {
         tracing::error!("execute-actions-email failed: {e:#}");
         return Ok(err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -875,69 +858,8 @@ async fn send_verify(
     if u.email.is_none() {
         return Ok(err(StatusCode::BAD_REQUEST, "User email missing"));
     }
-    send_verify_email(&st, &u, None).await;
+    send_verify_email(&st, &u).await;
     Ok(no_content())
-}
-
-async fn federated(
-    State(st): St,
-    Path((realm, id)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> R {
-    let (mut conn, _) = guard!(st, headers, realm, "view-users");
-    let u = user_or_404!(conn, realm, id);
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT provider, provider_user_id, provider_username FROM federated_identities WHERE user_id = $1")
-        .bind(u.id).fetch_all(&mut *conn).await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|(p, i, n)| json!({ "identityProvider": p, "userId": i, "userName": n }))
-            .collect::<Vec<_>>(),
-    )
-    .into_response())
-}
-
-async fn add_federated(
-    State(st): St,
-    Path((realm, id, provider)): Path<(String, String, String)>,
-    headers: HeaderMap,
-    Json(b): Json<Value>,
-) -> R {
-    let (mut conn, _) = guard!(st, headers, realm, "manage-users");
-    let u = user_or_404!(conn, realm, id);
-    let sub = b["userId"].as_str().unwrap_or("");
-    if sub.is_empty() {
-        return Ok(err(StatusCode::BAD_REQUEST, "userId is required"));
-    }
-    let r = sqlx::query(
-        "INSERT INTO federated_identities (user_id, realm, provider, provider_user_id, provider_username)
-         VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
-        .bind(u.id).bind(&realm).bind(&provider).bind(sub).bind(b["userName"].as_str().unwrap_or(""))
-        .execute(&mut *conn).await?;
-    Ok(if r.rows_affected() == 1 {
-        no_content()
-    } else {
-        err(StatusCode::CONFLICT, "User is already linked with provider")
-    })
-}
-
-async fn remove_federated(
-    State(st): St,
-    Path((realm, id, provider)): Path<(String, String, String)>,
-    headers: HeaderMap,
-) -> R {
-    let (mut conn, _) = guard!(st, headers, realm, "manage-users");
-    let u = user_or_404!(conn, realm, id);
-    let r = sqlx::query("DELETE FROM federated_identities WHERE user_id = $1 AND provider = $2")
-        .bind(u.id)
-        .bind(&provider)
-        .execute(&mut *conn)
-        .await?;
-    Ok(if r.rows_affected() == 1 {
-        no_content()
-    } else {
-        not_found("Link")
-    })
 }
 
 async fn unlock(State(st): St, Path((realm, id)): Path<(String, String)>, headers: HeaderMap) -> R {
@@ -1413,40 +1335,43 @@ async fn client_mappings_delete(
 
 // ---------- clients ----------
 
-fn origin_of(uri: &str) -> Option<String> {
-    let u = url::Url::parse(uri.trim_end_matches('*')).ok()?;
-    matches!(u.scheme(), "http" | "https").then(|| u.origin().ascii_serialization())
+/// Apps sign in with their own forms: a client asking for redirects is refused rather than
+/// silently stored and never used.
+fn no_redirects(b: &Value) -> Option<Response> {
+    let asked = strings(&b["redirectUris"]).is_some_and(|r| !r.is_empty())
+        || b["attributes"]["post.logout.redirect.uris"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty());
+    asked.then(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "Redirect URIs are not supported: apps sign in with their own forms",
+        )
+    })
 }
 
-/// Resolves the IdP's "+" (= origins of the redirect URIs).
-fn expand_origins(origins: Vec<String>, redirects: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for o in origins {
-        if o == "+" {
-            out.extend(redirects.iter().filter_map(|r| origin_of(r)));
-        } else {
-            out.push(o.trim_end_matches('/').to_string());
+/// Browser origins allowed to call the token endpoint (CORS): scheme://host[:port], no path.
+fn origins(b: &Value) -> Result<Option<Vec<String>>, Response> {
+    let Some(list) = strings(&b["webOrigins"]) else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for o in list {
+        let o = o.trim().trim_end_matches('/');
+        let ok = url::Url::parse(o).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https") && u.origin().ascii_serialization() == o
+        });
+        if !ok {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                &format!("Invalid web origin: {o} (expected scheme://host[:port])"),
+            ));
         }
+        out.push(o.to_string());
     }
     out.sort();
     out.dedup();
-    out
-}
-
-fn logout_uris(b: &Value, redirects: &[String]) -> Option<Vec<String>> {
-    let raw = b["attributes"]["post.logout.redirect.uris"].as_str()?;
-    Some(
-        raw.split("##")
-            .filter(|s| !s.is_empty())
-            .flat_map(|s| {
-                if s == "+" {
-                    redirects.to_vec()
-                } else {
-                    vec![s.to_string()]
-                }
-            })
-            .collect(),
-    )
+    Ok(Some(out))
 }
 
 fn new_secret() -> String {
@@ -1483,15 +1408,13 @@ async fn create_client(
     }
     let public = b["publicClient"].as_bool().unwrap_or(false);
     let sa = b["serviceAccountsEnabled"].as_bool().unwrap_or(false) && !public;
-    let redirects = strings(&b["redirectUris"]).unwrap_or_default();
-    if redirects.iter().any(|r| r.contains('#')) {
-        return Ok(err(
-            StatusCode::BAD_REQUEST,
-            "Redirect URIs must not contain fragments",
-        ));
+    if let Some(e) = no_redirects(&b) {
+        return Ok(e);
     }
-    let origins = expand_origins(strings(&b["webOrigins"]).unwrap_or_default(), &redirects);
-    let logout = logout_uris(&b, &redirects).unwrap_or_default();
+    let origins = match origins(&b) {
+        Ok(o) => o.unwrap_or_default(),
+        Err(e) => return Ok(e),
+    };
     let base: Vec<String> = BASE.iter().map(|s| s.to_string()).collect();
     let secret = (!public).then(|| {
         b["secret"]
@@ -1501,16 +1424,16 @@ async fn create_client(
     });
     let mut attributes = b["attributes"].as_object().cloned().unwrap_or_default();
     attributes.remove("post.logout.redirect.uris");
+    attributes.remove("pkce.code.challenge.method");
     let id = Uuid::new_v4();
     let r = sqlx::query(
         "INSERT INTO clients (id, realm, client_id, name, description, secret_hash, public, standard_flow,
-            service_accounts, redirect_uris, web_origins, post_logout_uris, default_scopes, optional_scopes,
-            attributes, enabled)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT DO NOTHING")
+            service_accounts, web_origins, default_scopes, optional_scopes, attributes, enabled)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING")
         .bind(id).bind(&realm).bind(client_id).bind(b["name"].as_str().unwrap_or(""))
         .bind(b["description"].as_str().unwrap_or("")).bind(secret.as_deref().map(sha256_hex)).bind(public)
-        .bind(b["standardFlowEnabled"].as_bool().unwrap_or(true)).bind(sa).bind(&redirects).bind(&origins)
-        .bind(&logout).bind(strings(&b["defaultClientScopes"]).unwrap_or(base))
+        .bind(b["standardFlowEnabled"].as_bool().unwrap_or(true)).bind(sa).bind(&origins)
+        .bind(strings(&b["defaultClientScopes"]).unwrap_or(base))
         .bind(strings(&b["optionalClientScopes"]).unwrap_or_else(|| vec!["offline_access".into()]))
         .bind(Value::Object(attributes)).bind(b["enabled"].as_bool().unwrap_or(true))
         .execute(&mut *conn).await?;
@@ -1544,19 +1467,13 @@ async fn update_client(
 ) -> R {
     let (mut conn, _) = guard!(st, headers, realm, "manage-clients");
     let c = client_or_404!(conn, realm, id);
-    let redirects = strings(&b["redirectUris"]);
-    if redirects
-        .as_ref()
-        .is_some_and(|r| r.iter().any(|u| u.contains('#')))
-    {
-        return Ok(err(
-            StatusCode::BAD_REQUEST,
-            "Redirect URIs must not contain fragments",
-        ));
+    if let Some(e) = no_redirects(&b) {
+        return Ok(e);
     }
-    let eff = redirects.clone().unwrap_or_else(|| c.redirect_uris.clone());
-    let origins = strings(&b["webOrigins"]).map(|o| expand_origins(o, &eff));
-    let logout = logout_uris(&b, &eff);
+    let origins = match origins(&b) {
+        Ok(o) => o,
+        Err(e) => return Ok(e),
+    };
     let public = b["publicClient"].as_bool().unwrap_or(c.public);
     let sa = b["serviceAccountsEnabled"]
         .as_bool()
@@ -1565,7 +1482,7 @@ async fn update_client(
     let attributes = b["attributes"].as_object().map(|a| {
         let mut merged = c.attributes.as_object().cloned().unwrap_or_default();
         for (k, v) in a {
-            if k != "post.logout.redirect.uris" {
+            if k != "post.logout.redirect.uris" && k != "pkce.code.challenge.method" {
                 merged.insert(k.clone(), v.clone());
             }
         }
@@ -1574,13 +1491,13 @@ async fn update_client(
     sqlx::query(
         "UPDATE clients SET name = COALESCE($2, name), description = COALESCE($3, description),
             enabled = COALESCE($4, enabled), public = $5, standard_flow = COALESCE($6, standard_flow),
-            service_accounts = $7, redirect_uris = COALESCE($8, redirect_uris), web_origins = COALESCE($9, web_origins),
-            post_logout_uris = COALESCE($10, post_logout_uris), default_scopes = COALESCE($11, default_scopes),
-            optional_scopes = COALESCE($12, optional_scopes), attributes = COALESCE($13, attributes),
-            secret_hash = CASE WHEN $5 THEN NULL ELSE COALESCE($14, secret_hash) END
+            service_accounts = $7, web_origins = COALESCE($8, web_origins),
+            default_scopes = COALESCE($9, default_scopes),
+            optional_scopes = COALESCE($10, optional_scopes), attributes = COALESCE($11, attributes),
+            secret_hash = CASE WHEN $5 THEN NULL ELSE COALESCE($12, secret_hash) END
          WHERE id = $1")
         .bind(c.id).bind(b["name"].as_str()).bind(b["description"].as_str()).bind(b["enabled"].as_bool())
-        .bind(public).bind(b["standardFlowEnabled"].as_bool()).bind(sa).bind(redirects).bind(origins).bind(logout)
+        .bind(public).bind(b["standardFlowEnabled"].as_bool()).bind(sa).bind(origins)
         .bind(strings(&b["defaultClientScopes"])).bind(strings(&b["optionalClientScopes"])).bind(attributes)
         .bind(b["secret"].as_str().filter(|s| !s.is_empty() && *s != "**********").map(sha256_hex))
         .execute(&mut *conn).await?;
@@ -1680,123 +1597,6 @@ async fn service_account_user(
     }
 }
 
-// ---------- identity providers ----------
-
-async fn list_idps(State(st): St, Path(realm): Path<String>, headers: HeaderMap) -> R {
-    let (mut conn, _) = guard!(st, headers, realm, "view-realm");
-    let idps: Vec<Idp> =
-        sqlx::query_as("SELECT * FROM identity_providers WHERE realm = $1 ORDER BY alias")
-            .bind(&realm)
-            .fetch_all(&mut *conn)
-            .await?;
-    Ok(Json(idps.iter().map(idp_rep).collect::<Vec<_>>()).into_response())
-}
-
-async fn save_idp(
-    st: &AppState,
-    conn: &mut PgConnection,
-    realm: &str,
-    alias: &str,
-    b: &Value,
-) -> R {
-    let cfgv = &b["config"];
-    let r = upsert_idp(
-        conn,
-        &st.cfg,
-        realm,
-        alias,
-        b["providerId"].as_str().unwrap_or("oidc"),
-        b["displayName"].as_str().unwrap_or(alias),
-        b["enabled"].as_bool().unwrap_or(true),
-        cfgv["clientId"].as_str().unwrap_or(""),
-        cfgv["clientSecret"].as_str(),
-        cfgv,
-        false,
-    )
-    .await;
-    Ok(match r {
-        Ok(()) => no_content(),
-        Err(e) => err(StatusCode::BAD_REQUEST, &e.to_string()),
-    })
-}
-
-async fn create_idp(
-    State(st): St,
-    Path(realm): Path<String>,
-    headers: HeaderMap,
-    Json(b): Json<Value>,
-) -> R {
-    let (mut conn, _) = guard!(st, headers, realm, "manage-realm");
-    let alias = b["alias"].as_str().unwrap_or("");
-    if !valid_realm_name(alias) {
-        return Ok(err(StatusCode::BAD_REQUEST, "Invalid alias"));
-    }
-    if get_idp(&mut conn, &realm, alias).await?.is_some() {
-        return Ok(err(
-            StatusCode::CONFLICT,
-            "Identity Provider already exists",
-        ));
-    }
-    if b["config"]["clientSecret"]
-        .as_str()
-        .unwrap_or("")
-        .is_empty()
-    {
-        return Ok(err(StatusCode::BAD_REQUEST, "clientSecret is required"));
-    }
-    let resp = save_idp(&st, &mut conn, &realm, alias, &b).await?;
-    if resp.status() != StatusCode::NO_CONTENT {
-        return Ok(resp);
-    }
-    Ok(created(
-        &st,
-        &format!("{realm}/identity-provider/instances/{alias}"),
-    ))
-}
-
-async fn get_idp_h(
-    State(st): St,
-    Path((realm, alias)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> R {
-    let (mut conn, _) = guard!(st, headers, realm, "view-realm");
-    Ok(match get_idp(&mut conn, &realm, &alias).await? {
-        Some(i) => Json(idp_rep(&i)).into_response(),
-        None => not_found("Identity Provider"),
-    })
-}
-
-async fn update_idp(
-    State(st): St,
-    Path((realm, alias)): Path<(String, String)>,
-    headers: HeaderMap,
-    Json(b): Json<Value>,
-) -> R {
-    let (mut conn, _) = guard!(st, headers, realm, "manage-realm");
-    if get_idp(&mut conn, &realm, &alias).await?.is_none() {
-        return Ok(not_found("Identity Provider"));
-    }
-    save_idp(&st, &mut conn, &realm, &alias, &b).await
-}
-
-async fn delete_idp(
-    State(st): St,
-    Path((realm, alias)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> R {
-    let (mut conn, _) = guard!(st, headers, realm, "manage-realm");
-    let r = sqlx::query("DELETE FROM identity_providers WHERE realm = $1 AND alias = $2")
-        .bind(&realm)
-        .bind(&alias)
-        .execute(&mut *conn)
-        .await?;
-    Ok(if r.rows_affected() == 1 {
-        no_content()
-    } else {
-        not_found("Identity Provider")
-    })
-}
-
 pub fn router() -> Router<Arc<AppState>> {
     let r = "/admin/realms/{realm}";
     let u = "/admin/realms/{realm}/users/{id}";
@@ -1819,11 +1619,6 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route(&format!("{u}/execute-actions-email"), put(execute_actions))
         .route(&format!("{u}/send-verify-email"), put(send_verify))
-        .route(&format!("{u}/federated-identity"), get(federated))
-        .route(
-            &format!("{u}/federated-identity/{{provider}}"),
-            post(add_federated).delete(remove_federated),
-        )
         .route(&format!("{u}/role-mappings"), get(all_mappings))
         .route(
             &format!("{u}/role-mappings/realm"),
@@ -1876,14 +1671,6 @@ pub fn router() -> Router<Arc<AppState>> {
                 .delete(delete_client_role),
         )
         .route(&format!("{c}/roles/{{name}}/users"), get(client_role_users))
-        .route(
-            &format!("{r}/identity-provider/instances"),
-            get(list_idps).post(create_idp),
-        )
-        .route(
-            &format!("{r}/identity-provider/instances/{{alias}}"),
-            get(get_idp_h).put(update_idp).delete(delete_idp),
-        )
 }
 
 #[cfg(test)]
@@ -1891,15 +1678,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plus_origins_and_attributes() {
-        let r = vec![
-            "http://localhost:3101/auth/callback".to_string(),
-            "lokoon://cb".to_string(),
-        ];
+    fn origins_redirects_and_attributes() {
+        let ok = origins(&json!({"webOrigins": ["https://app.example/", "http://localhost:3101"]}));
         assert_eq!(
-            expand_origins(vec!["+".into()], &r),
-            vec!["http://localhost:3101"]
+            ok.ok().flatten().unwrap(),
+            vec!["http://localhost:3101", "https://app.example"]
         );
+        for bad in ["+", "https://app.example/cb", "lokoon://cb", "*"] {
+            assert!(origins(&json!({ "webOrigins": [bad] })).is_err(), "{bad}");
+        }
+        assert!(origins(&json!({})).ok().flatten().is_none());
+        assert!(no_redirects(&json!({"redirectUris": ["https://a/cb"]})).is_some());
+        assert!(no_redirects(&json!({"attributes": {"post.logout.redirect.uris": "+"}})).is_some());
+        assert!(no_redirects(&json!({"redirectUris": [], "attributes": {}})).is_none());
         assert_eq!(
             attrs(&json!({"a": "x", "b": ["y"], "c": null})),
             json!({"a": ["x"], "b": ["y"], "c": []})

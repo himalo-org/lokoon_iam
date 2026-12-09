@@ -1,9 +1,4 @@
-import { buildSessionFromTokens, decodeJwtPayload, isTokenExpired } from "./jwt.js";
-import {
-  generateCodeChallenge,
-  generateCodeVerifier,
-  generateRandomToken,
-} from "./pkce.js";
+import { buildSessionFromTokens, isTokenExpired } from "./jwt.js";
 import { MemoryAuthStorage } from "./storage.js";
 import {
   AuthEvent,
@@ -13,25 +8,15 @@ import {
   AuthStorage,
   OidcConfig,
   OidcEndpoints,
-  PkceState,
   TokenResponsePayload,
 } from "./types.js";
 
 const DEFAULT_SCOPES = ["openid", "profile", "email"];
 const SESSION_KEY = "session";
-const PKCE_KEY = "pkce_state";
+export const PASSKEY_GRANT = "urn:lokoon:params:oauth:grant-type:passkey";
 
 interface LockManagerLike {
   request<T>(name: string, callback: () => Promise<T>): Promise<T>;
-}
-
-export interface LoginUrlOptions {
-  scopes?: string[];
-  prompt?: "none" | "login" | "consent" | "select_account";
-  loginHint?: string;
-  acrValues?: string;
-  returnTo?: string;
-  extraParams?: Record<string, string>;
 }
 
 /** Credentials from the app's own sign-in form. */
@@ -56,9 +41,25 @@ export interface SignInOptions {
   totpSecret?: string;
   /** Sets a new password when the account must change it (UPDATE_PASSWORD). */
   newPassword?: string;
+  /**
+   * An admin required a passkey: after the `action_required` error with `passkey`, send its
+   * `state` and the answer of `createPasskey(error.passkey.options)` (with the same credentials).
+   */
+  passkeyState?: string;
+  passkeyCredential?: unknown;
+  passkeyLabel?: string;
   scopes?: string[];
   /** "2" (or "mfa") demands a second factor even if the user's policy doesn't. */
   acrValues?: string;
+}
+
+/** The app's sign-up form. `username` is optional (the email is used). */
+export interface SignUpDetails {
+  email: string;
+  password: string;
+  username?: string;
+  firstName?: string;
+  lastName?: string;
 }
 
 /** What a realm allows; from getSignInOptions(). */
@@ -83,12 +84,20 @@ export class SignInError extends AuthSdkError {
   readonly smsAvailable: boolean;
   /** The end of the number the code goes to, e.g. "•••• 78". */
   readonly phoneHint?: string;
+  /** mfa_required: the account has a passkey; offer signInWithPasskey(). */
+  readonly passkeyAvailable: boolean;
+  /** action_required (webauthn-register-passwordless): create one, then signIn with passkeyState/passkeyCredential. */
+  readonly passkey?: { options: PasskeyOptions; state: string };
 
   constructor(code: string, message: string, status: number, body: Record<string, unknown>) {
     super(code, message, status);
     this.name = "SignInError";
     this.requiredActions = (body.required_actions as string[] | undefined) ?? [];
     this.smsAvailable = body.sms_available === true;
+    this.passkeyAvailable = body.passkey_available === true;
+    if (body.passkey_options && typeof body.passkey_state === "string") {
+      this.passkey = { options: body.passkey_options as PasskeyOptions, state: body.passkey_state };
+    }
     if (typeof body.phone_hint === "string") this.phoneHint = body.phone_hint;
     if (typeof body.totp_secret === "string") {
       this.totp = {
@@ -100,9 +109,44 @@ export class SignInError extends AuthSdkError {
   }
 }
 
-export interface LogoutUrlOptions {
-  postLogoutRedirectUri?: string;
-  state?: string;
+/** WebAuthn options as auth-service sends them: `{ publicKey: ... }` in the JSON (base64url) form. */
+export interface PasskeyOptions {
+  publicKey: Record<string, unknown>;
+}
+
+interface PublicKeyCredentialJsonApi {
+  parseCreationOptionsFromJSON(json: unknown): CredentialCreationOptions["publicKey"];
+  parseRequestOptionsFromJSON(json: unknown): CredentialRequestOptions["publicKey"];
+}
+
+function webAuthn(): { api: PublicKeyCredentialJsonApi; credentials: CredentialsContainer } {
+  const pkc = (globalThis as { PublicKeyCredential?: PublicKeyCredentialJsonApi }).PublicKeyCredential;
+  const credentials = (globalThis as { navigator?: { credentials?: CredentialsContainer } }).navigator?.credentials;
+  if (!pkc?.parseCreationOptionsFromJSON || !credentials) {
+    throw new AuthSdkError("passkeys_unsupported", "This browser can't use passkeys");
+  }
+  return { api: pkc, credentials };
+}
+
+function credentialJson(cred: Credential | null): unknown {
+  if (!cred) throw new AuthSdkError("passkey_cancelled", "No passkey was used");
+  return (cred as Credential & { toJSON(): unknown }).toJSON();
+}
+
+/**
+ * Runs the browser's "create a passkey" prompt for options from auth-service (sign-in's
+ * `SignInError.passkey.options`, or the account API) and returns the answer to send back.
+ * The page's origin must be listed in auth-service's WEBAUTHN_ORIGINS.
+ */
+export async function createPasskey(options: PasskeyOptions): Promise<unknown> {
+  const { api, credentials } = webAuthn();
+  return credentialJson(await credentials.create({ publicKey: api.parseCreationOptionsFromJSON(options.publicKey) }));
+}
+
+/** Runs the browser's "use a passkey" prompt for sign-in options and returns the answer. */
+export async function getPasskey(options: PasskeyOptions): Promise<unknown> {
+  const { api, credentials } = webAuthn();
+  return credentialJson(await credentials.get({ publicKey: api.parseRequestOptionsFromJSON(options.publicKey) }));
 }
 
 export class LokoonAuthClient {
@@ -142,10 +186,9 @@ export class LokoonAuthClient {
       return this.endpointsCache;
     }
     const explicit = this.config.endpoints;
-    if (explicit?.authorizationEndpoint && explicit?.tokenEndpoint) {
+    if (explicit?.tokenEndpoint) {
       this.endpointsCache = {
         issuer: explicit.issuer ?? this.config.issuer,
-        authorizationEndpoint: explicit.authorizationEndpoint,
         tokenEndpoint: explicit.tokenEndpoint,
         endSessionEndpoint: explicit.endSessionEndpoint,
         revocationEndpoint: explicit.revocationEndpoint,
@@ -172,18 +215,11 @@ export class LokoonAuthClient {
     if (typeof doc.issuer !== "string" || doc.issuer.replace(/\/+$/, "") !== issuerBase) {
       throw new AuthSdkError("discovery_invalid", "OIDC discovery issuer does not match the configured issuer");
     }
-    if (
-      typeof doc.authorization_endpoint !== "string" ||
-      typeof doc.token_endpoint !== "string"
-    ) {
-      throw new AuthSdkError(
-        "discovery_invalid",
-        "OIDC discovery document missing authorization_endpoint or token_endpoint"
-      );
+    if (typeof doc.token_endpoint !== "string") {
+      throw new AuthSdkError("discovery_invalid", "OIDC discovery document missing token_endpoint");
     }
     this.endpointsCache = {
       issuer: doc.issuer,
-      authorizationEndpoint: doc.authorization_endpoint,
       tokenEndpoint: doc.token_endpoint,
       endSessionEndpoint:
         explicit?.endSessionEndpoint ??
@@ -199,121 +235,6 @@ export class LokoonAuthClient {
         (typeof doc.jwks_uri === "string" ? doc.jwks_uri : undefined),
     };
     return this.endpointsCache;
-  }
-
-  async buildLoginUrl(options?: LoginUrlOptions): Promise<{ url: string; state: string }> {
-    const redirectUri = this.config.redirectUri;
-    if (!redirectUri) {
-      throw new AuthSdkError("invalid_config", "buildLoginUrl needs OidcConfig.redirectUri");
-    }
-    const endpoints = await this.getEndpoints();
-    const codeVerifier = generateCodeVerifier();
-    const codeChallenge = await generateCodeChallenge(codeVerifier);
-    const state = generateRandomToken(24);
-    const nonce = generateRandomToken(24);
-
-    const pkceState: PkceState = {
-      state,
-      nonce,
-      codeVerifier,
-      redirectUri,
-      returnTo: options?.returnTo,
-      createdAt: Date.now(),
-    };
-    this.storage.setItem(PKCE_KEY, JSON.stringify(pkceState));
-
-    const scopes = options?.scopes ?? this.config.scopes ?? DEFAULT_SCOPES;
-    const url = new URL(endpoints.authorizationEndpoint);
-    url.searchParams.set("response_type", "code");
-    url.searchParams.set("client_id", this.config.clientId);
-    url.searchParams.set("redirect_uri", redirectUri);
-    url.searchParams.set("scope", scopes.join(" "));
-    url.searchParams.set("state", state);
-    url.searchParams.set("nonce", nonce);
-    url.searchParams.set("code_challenge", codeChallenge);
-    url.searchParams.set("code_challenge_method", "S256");
-    if (this.config.audience) {
-      url.searchParams.set("audience", this.config.audience);
-    }
-    if (options?.prompt) url.searchParams.set("prompt", options.prompt);
-    if (options?.loginHint) url.searchParams.set("login_hint", options.loginHint);
-    if (options?.acrValues) url.searchParams.set("acr_values", options.acrValues);
-    if (options?.extraParams) {
-      for (const [k, v] of Object.entries(options.extraParams)) {
-        url.searchParams.set(k, v);
-      }
-    }
-    return { url: url.toString(), state };
-  }
-
-  async handleCallback(callbackUrl: string | URL): Promise<{ session: AuthSession; returnTo: string }> {
-    const parsed = typeof callbackUrl === "string" ? new URL(callbackUrl) : callbackUrl;
-    const error = parsed.searchParams.get("error");
-    if (error) {
-      const desc = parsed.searchParams.get("error_description") ?? error;
-      throw new AuthSdkError("oidc_callback_error", desc);
-    }
-
-    const code = parsed.searchParams.get("code");
-    const state = parsed.searchParams.get("state");
-    if (!code || !state) {
-      throw new AuthSdkError("invalid_callback", "Callback URL missing code or state parameter");
-    }
-
-    const rawPkce = this.storage.getItem(PKCE_KEY);
-    if (!rawPkce) {
-      throw new AuthSdkError("missing_pkce_state", "PKCE transaction state not found");
-    }
-    const pkce = JSON.parse(rawPkce) as PkceState;
-    if (pkce.state !== state) {
-      // Keep the pending login: a stray or forged callback must not cancel it.
-      throw new AuthSdkError("state_mismatch", "OIDC state mismatch (possible CSRF)");
-    }
-    this.storage.removeItem(PKCE_KEY);
-
-    const endpoints = await this.getEndpoints();
-    const form = new URLSearchParams({
-      grant_type: "authorization_code",
-      client_id: this.config.clientId,
-      code,
-      redirect_uri: pkce.redirectUri,
-      code_verifier: pkce.codeVerifier,
-    });
-
-    const res = await this.fetchFn(endpoints.tokenEndpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: form.toString(),
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new AuthSdkError(
-        "token_exchange_failed",
-        `Authorization code exchange failed (${res.status}): ${errText}`,
-        res.status
-      );
-    }
-    const tokens = (await res.json()) as TokenResponsePayload;
-    if (!tokens.access_token) {
-      throw new AuthSdkError("invalid_token_response", "Token response missing access_token");
-    }
-
-    if (tokens.id_token) {
-      const idClaims = decodeJwtPayload(tokens.id_token);
-      if (idClaims.nonce !== pkce.nonce) {
-        throw new AuthSdkError("nonce_mismatch", "ID token nonce is missing or does not match transaction");
-      }
-      if (idClaims.iss !== endpoints.issuer) {
-        throw new AuthSdkError("issuer_mismatch", "ID token issuer mismatch");
-      }
-    }
-
-    const session = buildSessionFromTokens(tokens);
-    this.saveSession(session);
-    return { session, returnTo: safeReturnPath(pkce.returnTo) };
   }
 
   /**
@@ -338,7 +259,38 @@ export class LokoonAuthClient {
     if (options.acrValues) form.set("acr_values", options.acrValues);
     if (options.totpSecret) form.set("totp_secret", options.totpSecret);
     if (options.newPassword) form.set("new_password", options.newPassword);
-    const res = await this.fetchFn(endpoints.tokenEndpoint, {
+    if (options.passkeyState) form.set("passkey_state", options.passkeyState);
+    if (options.passkeyCredential) form.set("passkey_credential", JSON.stringify(options.passkeyCredential));
+    if (options.passkeyLabel) form.set("passkey_label", options.passkeyLabel);
+    return this.tokenGrant(endpoints.tokenEndpoint, form);
+  }
+
+  /**
+   * "Sign in with a passkey" from the app's own form: no username, no password, and it counts as
+   * two factors. Runs the browser's passkey prompt; throws SignInError `invalid_grant` if the
+   * passkey isn't accepted, or AuthSdkError `passkey_cancelled` / `passkeys_unsupported`.
+   */
+  async signInWithPasskey(options?: { scopes?: string[] }): Promise<AuthSession> {
+    const endpoints = await this.getEndpoints();
+    const res = await this.fetchFn(`${this.config.issuer.replace(/\/+$/, "")}/login-actions/passkey`, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) throw new AuthSdkError("passkey_unavailable", `Passkey sign-in unavailable (${res.status})`, res.status);
+    const challenge = (await res.json()) as { options: PasskeyOptions; passkey_state: string };
+    const answer = await getPasskey(challenge.options);
+    const form = new URLSearchParams({
+      grant_type: PASSKEY_GRANT,
+      client_id: this.config.clientId,
+      scope: (options?.scopes ?? this.config.scopes ?? DEFAULT_SCOPES).join(" "),
+      passkey_state: challenge.passkey_state,
+      passkey_credential: JSON.stringify(answer),
+    });
+    return this.tokenGrant(endpoints.tokenEndpoint, form);
+  }
+
+  private async tokenGrant(tokenEndpoint: string, form: URLSearchParams): Promise<AuthSession> {
+    const res = await this.fetchFn(tokenEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: form.toString(),
@@ -355,6 +307,29 @@ export class LokoonAuthClient {
     const session = buildSessionFromTokens(body);
     this.saveSession(session);
     return session;
+  }
+
+  /**
+   * Sign-up from the app's own form (no redirect). Resolves `{ verifyEmail }`: when true, a link was
+   * mailed and signIn() throws `action_required` (VERIFY_EMAIL) until it's opened. Throws
+   * `account_exists` (409), `invalid_registration` (with `errors`), or `registration_disabled`.
+   */
+  async signUp(details: SignUpDetails): Promise<{ verifyEmail: boolean }> {
+    const res = await this.fetchFn(`${this.config.issuer.replace(/\/+$/, "")}/login-actions/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(details),
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new SignInError(
+        typeof body.error === "string" ? body.error : "sign_up_failed",
+        typeof body.error_description === "string" ? body.error_description : `Sign-up failed (${res.status})`,
+        res.status,
+        body
+      );
+    }
+    return { verifyEmail: body.verify_email === true };
   }
 
   /**
@@ -416,7 +391,6 @@ export class LokoonAuthClient {
 
   clearSession(): void {
     this.storage.removeItem(SESSION_KEY);
-    this.storage.removeItem(PKCE_KEY);
   }
 
   isAuthenticated(nowMs = Date.now()): boolean {
@@ -522,66 +496,34 @@ export class LokoonAuthClient {
     return updated;
   }
 
-  async buildLogoutUrl(options?: LogoutUrlOptions): Promise<string> {
-    const endpoints = await this.getEndpoints();
+  /** Signs out: revokes the refresh token and ends the server session. Nothing redirects. */
+  async logout(): Promise<void> {
     const session = this.getSession();
-    const endSession = endpoints.endSessionEndpoint ?? `${this.config.issuer.replace(/\/+$/, "")}/protocol/openid-connect/logout`;
-    const url = new URL(endSession);
-    url.searchParams.set("client_id", this.config.clientId);
-    if (session?.idToken) {
-      url.searchParams.set("id_token_hint", session.idToken);
-    }
-    const postLogout = options?.postLogoutRedirectUri ?? this.config.postLogoutRedirectUri;
-    if (postLogout) {
-      url.searchParams.set("post_logout_redirect_uri", postLogout);
-    }
-    if (options?.state) {
-      url.searchParams.set("state", options.state);
-    }
-    return url.toString();
-  }
-
-  async logout(options?: LogoutUrlOptions): Promise<string> {
-    const session = this.getSession();
-    const logoutUrl = await this.buildLogoutUrl(options);
     const endpoints = await this.getEndpoints();
-
-    if (session?.refreshToken && endpoints.revocationEndpoint) {
+    const base = `${this.config.issuer.replace(/\/+$/, "")}/protocol/openid-connect`;
+    const post = async (url: string, fields: Record<string, string>) => {
       try {
-        const form = new URLSearchParams({
-          client_id: this.config.clientId,
-          token: session.refreshToken,
-          token_type_hint: "refresh_token",
-        });
-        await this.fetchFn(endpoints.revocationEndpoint, {
+        await this.fetchFn(url, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: form.toString(),
+          body: new URLSearchParams(fields).toString(),
         });
       } catch {
-        // Best-effort revocation; local session is always cleared
+        // Best-effort: the local session is always cleared.
       }
+    };
+    if (session?.refreshToken) {
+      await post(endpoints.revocationEndpoint ?? `${base}/revoke`, {
+        client_id: this.config.clientId,
+        token: session.refreshToken,
+        token_type_hint: "refresh_token",
+      });
     }
-
     if (session?.idToken) {
-      // End the server session too (it has no browser cookie when signIn() created it).
-      try {
-        const form = new URLSearchParams({ client_id: this.config.clientId, id_token_hint: session.idToken });
-        const endSession = new URL(logoutUrl);
-        endSession.search = "";
-        await this.fetchFn(endSession, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: form.toString(),
-        });
-      } catch {
-        // Best-effort, like revocation
-      }
+      await post(endpoints.endSessionEndpoint ?? `${base}/logout`, { id_token_hint: session.idToken });
     }
-
     this.clearSession();
     this.emit({ type: "logged_out", session: null });
-    return logoutUrl;
   }
 }
 
@@ -589,10 +531,7 @@ export interface CreateRealmConfigOptions {
   baseUrl: string;
   realm: string;
   clientId: string;
-  redirectUri?: string;
-  postLogoutRedirectUri?: string;
   scopes?: string[];
-  audience?: string;
   storage?: AuthStorage;
   fetchFn?: typeof fetch;
 }
@@ -612,15 +551,11 @@ export function createIdpRealmConfig(options: CreateRealmConfigOptions): OidcCon
   return {
     issuer,
     clientId: options.clientId,
-    redirectUri: options.redirectUri,
-    postLogoutRedirectUri: options.postLogoutRedirectUri,
     scopes: options.scopes,
-    audience: options.audience,
     storage: options.storage,
     fetchFn: options.fetchFn,
     endpoints: {
       issuer,
-      authorizationEndpoint: `${oidcBase}/auth`,
       tokenEndpoint: `${oidcBase}/token`,
       endSessionEndpoint: `${oidcBase}/logout`,
       revocationEndpoint: `${oidcBase}/revoke`,

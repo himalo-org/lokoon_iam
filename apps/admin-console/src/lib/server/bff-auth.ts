@@ -156,11 +156,9 @@ class CookieBackedBffStorage implements AuthStorage {
 }
 
 export function buildIdpOidcEndpoints(config: AdminServerConfig): OidcEndpoints {
-  const publicBase = `${config.kcIssuerUrl}/protocol/openid-connect`;
   const internalBase = `${config.kcInternalUrl}/realms/${config.kcRealm}/protocol/openid-connect`;
   return {
     issuer: config.kcIssuerUrl,
-    authorizationEndpoint: `${publicBase}/auth`,
     endSessionEndpoint: `${internalBase}/logout`, // server-side POST, never a browser redirect
     tokenEndpoint: `${internalBase}/token`,
     revocationEndpoint: `${internalBase}/revoke`,

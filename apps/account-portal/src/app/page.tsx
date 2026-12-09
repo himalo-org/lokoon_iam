@@ -89,7 +89,7 @@ export default function OverviewPage() {
             <h2 className="font-semibold text-slate-900">Security, MFA &amp; Passkeys</h2>
           </div>
           <p className="mt-2 text-sm text-slate-600">
-            Review registered credentials, linked social accounts, and connected apps.
+            Review your password, authenticator app, passkeys, and connected apps.
           </p>
         </Link>
 
