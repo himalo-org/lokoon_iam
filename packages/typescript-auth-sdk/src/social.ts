@@ -78,24 +78,7 @@ export async function socialPopup(provider: SocialProvider, o: SocialPopupOption
   const state = generateRandomToken(16);
   const popup = window.open(socialAuthorizeUrl(provider, o, state), MESSAGE, "popup,width=500,height=650");
   if (!popup) throw new AuthSdkError("popup_blocked", "The browser blocked the sign-in window");
-  const params = await new Promise<Record<string, string>>((resolve, reject) => {
-    const done = () => {
-      window.removeEventListener("message", onMessage);
-      clearInterval(timer);
-    };
-    const onMessage = (e: MessageEvent) => {
-      if (e.origin !== window.location.origin || e.source !== popup || e.data?.type !== MESSAGE) return;
-      done();
-      resolve(e.data.params as Record<string, string>);
-    };
-    const timer = setInterval(() => {
-      if (popup.closed) {
-        done();
-        reject(new AuthSdkError("social_cancelled", "The sign-in window was closed"));
-      }
-    }, 500);
-    window.addEventListener("message", onMessage);
-  });
+  const params = await waitForPopup(popup, state);
   popup.close();
   if (params.state !== state) throw new AuthSdkError("social_state_mismatch", "The sign-in window answered for another sign-in");
   if (params.error) throw new AuthSdkError("social_cancelled", params.error_description || params.error);
@@ -108,6 +91,54 @@ export async function socialPopup(provider: SocialProvider, o: SocialPopupOption
 }
 
 /**
+ * Waits for the callback page's answer. Google's sign-in pages send `Cross-Origin-Opener-Policy:
+ * same-origin`, which cuts the link to the popup: `popup.closed` turns true while the user is still
+ * signing in, and the callback page has no `window.opener`. So the answer also comes over a
+ * same-origin BroadcastChannel, and "closed" only counts as cancelled once this page has focus again
+ * (the user closed the popup or came back to it) and no answer follows.
+ */
+function waitForPopup(popup: Window, state: string, timeoutMs = 10 * 60_000): Promise<Record<string, string>> {
+  return new Promise((resolve, reject) => {
+    const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(MESSAGE) : null;
+    let settled = false;
+    const finish = (err: AuthSdkError | null, params?: Record<string, string>) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener("focus", onFocus);
+      channel?.close();
+      clearInterval(timer);
+      clearTimeout(deadline);
+      if (err) reject(err);
+      else resolve(params ?? {});
+    };
+    const accept = (data: unknown) => {
+      const d = data as { type?: string; params?: Record<string, string> } | null;
+      if (d?.type === MESSAGE && d.params?.state === state) finish(null, d.params);
+    };
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin === window.location.origin) accept(e.data);
+    };
+    const cancelled = () => finish(new AuthSdkError("social_cancelled", "The sign-in window was closed"));
+    // Popup closed (or link cut) and the user is back on this page: give a late answer 1.5 s.
+    const onFocus = () => {
+      if (popup.closed) setTimeout(cancelled, 1500);
+    };
+    // Still linked and closed while this page already has focus (no focus event will come).
+    const timer = setInterval(() => {
+      if (popup.closed && document.hasFocus()) onFocus();
+    }, 1000);
+    const deadline = setTimeout(
+      () => finish(new AuthSdkError("social_timeout", "The sign-in window didn't answer in time")),
+      timeoutMs
+    );
+    if (channel) channel.onmessage = (e) => accept(e.data);
+    window.addEventListener("message", onMessage);
+    window.addEventListener("focus", onFocus);
+  });
+}
+
+/**
  * For the app's callback page (`redirectUri`): hands the provider's answer to the page that opened
  * the popup (same origin only) and closes the popup.
  */
@@ -116,6 +147,13 @@ export function completeSocialPopup(): void {
   for (const part of [window.location.search.slice(1), window.location.hash.slice(1)]) {
     new URLSearchParams(part).forEach((v, k) => (params[k] = v));
   }
-  window.opener?.postMessage({ type: MESSAGE, params }, window.location.origin);
+  const msg = { type: MESSAGE, params };
+  // Over the channel too: Google's COOP header leaves this page without window.opener.
+  if (typeof BroadcastChannel === "function") {
+    const ch = new BroadcastChannel(MESSAGE);
+    ch.postMessage(msg);
+    ch.close();
+  }
+  window.opener?.postMessage(msg, window.location.origin);
   window.close();
 }

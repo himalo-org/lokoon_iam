@@ -139,6 +139,39 @@ await auth.logout();                  // revokes the refresh token and ends the 
 
 Hiding UI is only convenience: **your API must check roles itself** (next section).
 
+### Sign-in on your backend (Python)
+
+If your backend should hold the tokens (a BFF: the browser posts the form to your server, which keeps
+the tokens in a server session or encrypted httpOnly cookie), use `SignInClient` from the Python SDK
+(0.4.3+). Register the backend as a **confidential** client. It has the same flows as above:
+
+```python
+from lokoon_auth import SignInClient, SignInError
+
+auth = SignInClient("https://auth.lokoon.com/realms/lokoon", "places-bff", client_secret=SECRET)
+
+async def login(request, username, password, otp=None):
+    visitor = dict(client_ip=request.client.host, user_agent=request.headers.get("user-agent"))
+    try:
+        tokens = await auth.sign_in(username=username, password=password, otp=otp, **visitor)
+    except SignInError as e:
+        # e.error_code: invalid_grant | mfa_required (ask for otp) | action_required (e.required_actions;
+        # CONFIGURE_TOTP: show e.totp.qr_svg / e.totp.key, then resend with totp_secret=e.totp.secret, otp=...)
+        ...
+    # keep tokens.access_token / refresh_token / id_token server-side
+
+await auth.sign_up({"email": ..., "password": ..., "first_name": ..., "last_name": ...}, **visitor)
+await auth.forgot_password(email, **visitor)
+await auth.request_phone_code("+9779800000000", **visitor)   # then sign_in(phone=..., phone_code=...)
+tokens = await auth.refresh(tokens.refresh_token)              # store the NEW refresh token every time
+await auth.logout(tokens.refresh_token, tokens.id_token)
+```
+
+Pass the **visitor's** IP and User-Agent (behind Cloudflare: the `CF-Connecting-IP` header), or every
+user shares your server's rate limit and sessions show your server instead of their device. Passkeys
+and social sign-in still need the browser: `start_passkey()` / `start_social()` give it what to run,
+and the result goes back through `sign_in(grant="passkey" | "social", ...)`.
+
 ## 3. Protect your API
 
 Every request carries `Authorization: Bearer <access token>`. Validate it with your API's name as the

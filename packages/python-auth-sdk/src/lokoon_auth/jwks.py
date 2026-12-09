@@ -69,7 +69,7 @@ class JWKSCache:
                 continue
             try:
                 parsed[kid] = PyJWK.from_dict(item)
-            except Exception:
+            except Exception:  # noqa: BLE001, S112 -- skip a key we can't use; one bad key mustn't stop the rest
                 continue
         if not parsed:
             raise JWKSFetchError("JWKS endpoint returned zero usable signing keys")

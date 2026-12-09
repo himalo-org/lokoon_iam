@@ -483,6 +483,10 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
       status: 403,
       code: "insufficient_permissions",
     });
+    const before = apiCalls.length;
+    await expect(api.get("https://evil.example/steal")).rejects.toMatchObject({ code: "foreign_origin" });
+    await expect(api.get("https://api.lokoon.local/forbidden")).rejects.toMatchObject({ status: 403 });
+    expect(apiCalls.length).toBe(before + 1); // the foreign URL was never fetched
   });
 
   it("throws AuthSdkError when unauthenticated fetch is attempted", async () => {

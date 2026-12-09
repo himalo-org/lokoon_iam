@@ -4,6 +4,23 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### CI fixed (it failed on every commit)
+- `aquasecurity/trivy-action@0.28.0` no longer exists (the action's tags were renamed `v*`): pinned to the v0.36.0
+  commit. This failed the secret scan and every image build at "Set up job".
+- The OIDC conformance job had no `WEBAUTHN_ORIGINS` and no fake social providers, so the passkey and social tests
+  failed: it now sets them and starts `sms_sink.py`. All 66 tests pass locally with that config.
+
+### Fixed (TypeScript SDK)
+- Google sign-in popup: Google's pages send `Cross-Origin-Opener-Policy: same-origin`, which cut the link to the
+  popup, so the SDK reported "window closed" while the user was still signing in and never got the answer. The
+  callback now also answers over a same-origin BroadcastChannel; cancel is detected when focus returns to the page.
+- `LokoonApiClient` refuses absolute URLs on another origin instead of sending them the access token.
+
+### Python SDK: sign-in on the backend
+- `SignInClient`: sign_in (password, authenticator code, recovery code, authenticator setup, new password, phone,
+  social, passkey), sign_up, forgot_password, request_phone_code, refresh, logout, sign_in_options; typed
+  `SignInError` (required actions, `totp.key`), forwards the visitor's IP and User-Agent. Tested against auth-service.
+
 ### SDKs 0.4.2 (2026-12-09)
 - TypeScript: `totpKey(uri)` and `SignInError.totp.key` give the authenticator key to type during setup
   (grouped base32), instead of the raw secret. No other API changes; Python, Go and Rust are version bumps only.

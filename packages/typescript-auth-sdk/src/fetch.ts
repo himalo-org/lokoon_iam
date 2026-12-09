@@ -84,7 +84,12 @@ export class LokoonApiClient {
   }
 
   async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const url = path.startsWith("http") ? path : `${this.baseUrl}${path.startsWith("/") ? "" : "/"}${path}`;
+    const url = /^https?:\/\//i.test(path) ? path : `${this.baseUrl}${path.startsWith("/") ? "" : "/"}${path}`;
+    // The access token goes only to this API: an absolute URL (e.g. a "next" link from a response)
+    // must be on the same origin as baseUrl.
+    if (new URL(url).origin !== new URL(this.baseUrl).origin) {
+      throw new ApiError(0, `Refusing to send the access token to ${new URL(url).origin}`, undefined, "foreign_origin");
+    }
     const headers = new Headers(init?.headers);
     if (init?.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");

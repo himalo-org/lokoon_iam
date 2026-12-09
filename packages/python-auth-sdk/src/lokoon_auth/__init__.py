@@ -53,6 +53,7 @@ from lokoon_auth.m2m import (
     TokenResponse,
 )
 from lokoon_auth.models import AuthConfig, AuthenticatedPrincipal
+from lokoon_auth.signin import SignInClient, SignInError, TokenSet, TotpSetup, totp_key
 from lokoon_auth.validator import JWTValidator, MultiIssuerJWTValidator
 
 __all__ = [
@@ -79,6 +80,8 @@ __all__ = [
     "MultiIssuerJWTValidator",
     "RevokedTokenBloomFilter",
     "ScalableBloomFilter",
+    "SignInClient",
+    "SignInError",
     "SyncGrpcAuthClientInterceptor",
     "TokenEndpointError",
     "TokenExchangeClient",
@@ -87,6 +90,8 @@ __all__ = [
     "TokenMissingError",
     "TokenNotYetValidError",
     "TokenResponse",
+    "TokenSet",
+    "TotpSetup",
     "UserServiceClient",
     "auth_error_response",
     "get_correlation_id",
@@ -100,4 +105,5 @@ __all__ = [
     "reset_correlation_id",
     "sanitize_correlation_id",
     "set_correlation_id",
+    "totp_key",
 ]

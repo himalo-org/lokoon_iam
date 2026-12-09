@@ -107,6 +107,18 @@ jobs:
       SMTP_START_TLS: "false"
       SMTP_FROM_ADDRESS: no-reply@lokoon.test
       MAILPIT_URL: http://127.0.0.1:8025
+      # The conformance suite's passkey app page, and its fake social providers (sms_sink.py, started below).
+      WEBAUTHN_ORIGINS: http://localhost:3101
+      SOCIAL_GOOGLE_CLIENT_IDS: conf-google-web
+      SOCIAL_GOOGLE_JWKS_URL: http://127.0.0.1:8028/jwks
+      SOCIAL_APPLE_CLIENT_IDS: conf-apple
+      SOCIAL_APPLE_JWKS_URL: http://127.0.0.1:8028/jwks
+      SOCIAL_MICROSOFT_CLIENT_IDS: conf-ms
+      SOCIAL_MICROSOFT_JWKS_URL: http://127.0.0.1:8028/jwks
+      SOCIAL_GITHUB_CLIENT_ID: conf-gh
+      SOCIAL_GITHUB_CLIENT_SECRET: conf-gh-secret
+      SOCIAL_GITHUB_OAUTH_URL: http://127.0.0.1:8028/github
+      SOCIAL_GITHUB_API_URL: http://127.0.0.1:8028/github-api
     defaults:
       run:
         working-directory: services/auth-service
@@ -125,6 +137,7 @@ jobs:
       - name: Start service
         run: |
           cargo build --release --locked
+          python3 conformance/sms_sink.py 8028 > /tmp/sink.log 2>&1 &
           ./target/release/lokoon-auth-service > /tmp/auth.log 2>&1 &
           for i in $(seq 1 30); do curl -fs http://127.0.0.1:8005/health/ready && exit 0; sleep 1; done
           cat /tmp/auth.log; exit 1
@@ -225,16 +238,16 @@ jobs:
         env:
           PUBLIC_ENV: ${{ matrix.public_env && vars[matrix.public_env] || '' }}
         run: docker build -f ${{ matrix.dockerfile }} --build-arg PUBLIC_ENV="$PUBLIC_ENV" -t "${{ steps.ref.outputs.image }}" .
-      # ponytail: pin actions to commit SHAs before prod use.
+      # Trivy pinned by commit: its tags were rewritten once (2026); other actions still float on tags.
       - name: Scan (HIGH/CRITICAL fail)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.ref.outputs.image }}
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
       - name: CycloneDX SBOM
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.ref.outputs.image }}
           format: cyclonedx
@@ -255,7 +268,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Trivy filesystem scan (secrets + lockfile CVEs)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
