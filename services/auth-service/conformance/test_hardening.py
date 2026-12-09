@@ -10,7 +10,7 @@ import secrets
 
 import httpx
 
-from conftest import APP, BASE, IAM_SECRET, OIDC, PASSWORD, admin_token, create_user, password_grant
+from conftest import APP, BASE, IAM_SECRET, OIDC, PASSWORD, PORTAL, admin_token, create_user, password_grant
 
 ADMIN = f"{BASE}/admin/realms"
 INTERACTIVE_LIMIT = int(os.environ.get("RATE_LIMIT_INTERACTIVE_PER_MINUTE", "30"))
@@ -24,6 +24,19 @@ def claims(jwt: str) -> dict:
 async def test_security_headers(client):
     r = await client.get("/health/live")
     assert r.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_sign_in_limit_is_per_account(client):
+    """A server-side app's users share its IP: one account hammered must not block the others."""
+    url = f"{BASE}/realms/lokoon/protocol/openid-connect/token"
+    ip = {"X-Real-IP": "198.19.0.21"}
+    form = {"grant_type": "password", "client_id": PORTAL, "password": "wrong"}
+    hammered = f"nobody-{secrets.token_hex(4)}"
+    statuses = [(await client.post(url, data={**form, "username": hammered}, headers=ip)).status_code
+                for _ in range(INTERACTIVE_LIMIT + 1)]
+    assert 429 not in statuses[:INTERACTIVE_LIMIT] and statuses[-1] == 429
+    other = await client.post(url, data={**form, "username": f"other-{secrets.token_hex(4)}"}, headers=ip)
+    assert other.status_code == 400 and other.json()["error"] == "invalid_grant"
 
 
 async def test_interactive_rate_limit_per_ip(client):

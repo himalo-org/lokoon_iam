@@ -28,6 +28,9 @@ instead of being hard-coded in auth-service.
   `signInWithPasskey()`, `createPasskey()`, `getPasskey()`, `SignInError.passkeyAvailable` / `.passkey`. Apps on
   0.3.0 that use discovery must upgrade (discovery has no `authorization_endpoint`). Python/Rust/Go: version only.
 - **Account portal:** "Sign in with a passkey", "Add a passkey"; linked social logins removed.
+- **Sign-in rate limit per account:** password and passkey grants count per (client IP, account), with a per-IP
+  cap of 10x `RATE_LIMIT_INTERACTIVE_PER_MINUTE`. A server-side app's users share its IP, so one person hammering
+  its form no longer blocks everyone else.
 
 ### Built-in apps have no redirect URLs (2026-12-09)
 The portal, admin console, Places, Events and mobile clients sign in with their own forms only. auth-service no

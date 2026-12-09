@@ -582,9 +582,18 @@ async fn token(
                     StatusCode::BAD_REQUEST,
                 ));
             }
+            // Per account from each address, so one person hammering an app's form (all of a
+            // server-side app's users share its IP) blocks only that account; plus a per-address
+            // cap of 10x, so one address can't spray passwords across many accounts.
             let ip = client_ip(&headers);
             let limit = st.cfg.rate_limit_interactive;
-            if let Some(wait) = crate::over_limit(&ip, crate::BUCKET_PASSWORD, limit) {
+            let account = format!("{}|{}", p(&f, "username"), p(&f, "phone")).to_lowercase();
+            let per_account = format!("{ip}#{}", account.trim());
+            if let Some(wait) = crate::over_limit(&per_account, crate::BUCKET_PASSWORD, limit)
+                .or_else(|| {
+                    crate::over_limit(&ip, crate::BUCKET_PASSWORD, limit.saturating_mul(10))
+                })
+            {
                 return Ok(crate::too_many_requests(wait));
             }
             let Some(realm_row) = store::get_realm(&mut conn, &realm).await? else {
