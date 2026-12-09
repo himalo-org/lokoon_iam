@@ -89,6 +89,10 @@ pub async fn user_claims(
         c.insert("email".into(), json!(email));
         c.insert("email_verified".into(), json!(user.email_verified));
     }
+    if let (true, true, Some(phone)) = (has("phone"), user.phone_verified, &user.phone_number) {
+        c.insert("phone_number".into(), json!(phone));
+        c.insert("phone_number_verified".into(), json!(true));
+    }
     if has("lokoon-roles") {
         let (realm, by_client) = user_roles(conn, user.id).await?;
         c.insert("realm_access".into(), json!({ "roles": realm }));
@@ -145,6 +149,8 @@ const RESERVED: &[&str] = &[
     "client_id",
     "email",
     "email_verified",
+    "phone_number",
+    "phone_number_verified",
     "preferred_username",
     "global_user_id",
     "org_id",
@@ -290,6 +296,8 @@ mod tests {
             required_actions: vec![],
             service_account_client_id: None,
             locked_until: None,
+            phone_number: None,
+            phone_verified: false,
             created_at: chrono::Utc::now(),
         };
         let mut c = Map::new();

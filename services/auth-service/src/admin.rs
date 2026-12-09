@@ -205,6 +205,8 @@ fn realm_rep(st: &AppState, r: &Realm) -> Value {
         "id": r.name, "realm": r.name, "displayName": r.display_name, "enabled": r.enabled,
         "registrationAllowed": r.registration_allowed, "verifyEmail": r.verify_email,
         "resetPasswordAllowed": r.reset_password_allowed, "loginWithEmailAllowed": true,
+        "phoneLoginAllowed": r.phone_login, "phoneRegistrationAllowed": r.phone_registration,
+        "smsSecondFactorAllowed": r.sms_mfa,
         "duplicateEmailsAllowed": false, "rememberMe": true, "editUsernameAllowed": false,
         "accessTokenLifespan": st.cfg.access_token_ttl, "ssoSessionIdleTimeout": st.cfg.sso_idle_ttl,
         "ssoSessionMaxLifespan": st.cfg.sso_max_ttl, "offlineSessionIdleTimeout": st.cfg.offline_idle_ttl,
@@ -328,9 +330,13 @@ async fn create_realm(State(st): St, headers: HeaderMap, Json(b): Json<Value>) -
         b["registrationAllowed"].as_bool().unwrap_or(false),
     )
     .await?;
-    sqlx::query("UPDATE realms SET enabled = $2, verify_email = $3, reset_password_allowed = $4 WHERE name = $1")
+    sqlx::query("UPDATE realms SET enabled = $2, verify_email = $3, reset_password_allowed = $4, phone_login = $5,
+                 phone_registration = $6, sms_mfa = $7 WHERE name = $1")
         .bind(name).bind(b["enabled"].as_bool().unwrap_or(true)).bind(b["verifyEmail"].as_bool().unwrap_or(true))
-        .bind(b["resetPasswordAllowed"].as_bool().unwrap_or(true)).execute(&mut *tx).await?;
+        .bind(b["resetPasswordAllowed"].as_bool().unwrap_or(true))
+        .bind(b["phoneLoginAllowed"].as_bool().unwrap_or(false))
+        .bind(b["phoneRegistrationAllowed"].as_bool().unwrap_or(false))
+        .bind(b["smsSecondFactorAllowed"].as_bool().unwrap_or(false)).execute(&mut *tx).await?;
     tx.commit().await?;
     crate::oidc::forget_realm(name);
     Ok(created(&st, name))
@@ -368,10 +374,13 @@ async fn update_realm(
     sqlx::query(
         "UPDATE realms SET display_name = COALESCE($2, display_name), enabled = COALESCE($3, enabled),
             registration_allowed = COALESCE($4, registration_allowed), verify_email = COALESCE($5, verify_email),
-            reset_password_allowed = COALESCE($6, reset_password_allowed) WHERE name = $1")
+            reset_password_allowed = COALESCE($6, reset_password_allowed), phone_login = COALESCE($7, phone_login),
+            phone_registration = COALESCE($8, phone_registration), sms_mfa = COALESCE($9, sms_mfa) WHERE name = $1")
         .bind(&realm).bind(b["displayName"].as_str()).bind(b["enabled"].as_bool())
         .bind(b["registrationAllowed"].as_bool()).bind(b["verifyEmail"].as_bool())
-        .bind(b["resetPasswordAllowed"].as_bool()).execute(&mut *conn).await?;
+        .bind(b["resetPasswordAllowed"].as_bool()).bind(b["phoneLoginAllowed"].as_bool())
+        .bind(b["phoneRegistrationAllowed"].as_bool()).bind(b["smsSecondFactorAllowed"].as_bool())
+        .execute(&mut *conn).await?;
     crate::oidc::forget_realm(&realm);
     Ok(no_content())
 }

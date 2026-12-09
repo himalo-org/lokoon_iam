@@ -138,11 +138,14 @@ export function createRouteGuard(client: LokoonAuthClient, defaults: RouteRequir
     }
 
     if (!result.allowed && (result.reason === "unauthenticated" || result.reason === "expired")) {
-      const { url } = await client.buildLoginUrl({ returnTo: merged.currentPath });
+      // Only redirect-flow apps (OidcConfig.redirectUri) get a loginUrl; form apps show their own form.
+      const loginUrl = await client
+        .buildLoginUrl({ returnTo: merged.currentPath })
+        .then((r) => r.url, () => undefined);
       return {
         allowed: false,
         reason: result.reason,
-        loginUrl: url,
+        loginUrl,
         session,
       };
     }

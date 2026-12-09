@@ -180,9 +180,6 @@ async def test_client_credentials(client):
     public = await client.post(f"{OIDC}/token", data={
         "grant_type": "client_credentials", "client_id": PORTAL})
     assert public.json()["error"] == "unauthorized_client"
-    password_grant = await client.post(f"{OIDC}/token", data={
-        "grant_type": "password", "client_id": PORTAL, "username": "a", "password": "b"})
-    assert password_grant.json()["error"] == "unauthorized_client"
 
 
 async def test_logout_revokes_session(client):

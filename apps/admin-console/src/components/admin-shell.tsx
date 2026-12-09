@@ -12,7 +12,6 @@ import {
   FolderKanban,
   KeyRound,
   LayoutDashboard,
-  LogIn,
   LogOut,
   Moon,
   ShieldAlert,
@@ -22,6 +21,7 @@ import {
   Users,
 } from "lucide-react";
 import { useAdminSession } from "@/components/providers";
+import { AdminSignInForm } from "@/components/sign-in-form";
 import { hasAdminPermission } from "@/lib/auth/rbac";
 
 const NAV_ITEMS = [
@@ -40,12 +40,8 @@ const NAV_ITEMS = [
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { session, isLoading, login, logout } = useAdminSession();
-  // Callback route redirects here with ?error=... when sign-in is rejected.
-  const [signInError, setSignInError] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    setSignInError(new URLSearchParams(window.location.search).get("error"));
-  }, []);
+  const { session, isLoading, logout } = useAdminSession();
+  const [stepUp, setStepUp] = React.useState(false);
   const [darkMode, setDarkMode] = React.useState(false);
 
   React.useEffect(() => {
@@ -108,7 +104,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 {!session.mfa.fresh && (
                   <button
                     type="button"
-                    onClick={() => login({ stepUp: true })}
+                    onClick={() => setStepUp(true)}
                     className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
                   >
                     Step-up MFA
@@ -130,16 +126,6 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               </>
             )}
 
-            {!authenticated && !isLoading && (
-              <button
-                type="button"
-                onClick={() => login()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
-              >
-                <LogIn className="h-4 w-4" />
-                Admin Sign In
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -177,27 +163,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </div>
           ) : !authenticated ? (
             <div className="rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
-              <h1 className="text-xl font-semibold text-slate-900">
-                Sign in to Lokoon IAM Admin Console
-              </h1>
-              <p className="mt-2 max-w-xl text-sm text-slate-600">
-                Confidential BFF authentication via Lokoon ID (OIDC + PKCE). Administrative roles
-                and MFA verification are enforced server-side.
-              </p>
-              {signInError && (
-                <p role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-                  {signInError === "insufficient_admin_role"
-                    ? "This account has no admin role. Sign in with an administrator account, or ask a super admin to grant one."
-                    : `Sign-in failed: ${signInError}`}
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={() => login()}
-                className="mt-6 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-              >
-                <LogIn className="h-4 w-4" />
-                Sign in with Lokoon Admin SSO
+              <AdminSignInForm />
+            </div>
+          ) : stepUp ? (
+            <div className="rounded-xl border border-amber-200 bg-white p-8 shadow-sm">
+              <AdminSignInForm stepUp onDone={() => setStepUp(false)} />
+              <button type="button" onClick={() => setStepUp(false)} className="mt-4 text-sm text-slate-600 underline">
+                Cancel
               </button>
             </div>
           ) : (

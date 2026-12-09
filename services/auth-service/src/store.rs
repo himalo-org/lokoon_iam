@@ -16,6 +16,16 @@ pub struct Realm {
     pub registration_allowed: bool,
     pub verify_email: bool,
     pub reset_password_allowed: bool,
+    pub phone_login: bool,
+    pub phone_registration: bool,
+    pub sms_mfa: bool,
+}
+
+impl Realm {
+    /// Phone sign-in is on. Phone sign-up turns it on too: those accounts have no other way in.
+    pub fn phone_sign_in(&self) -> bool {
+        self.phone_login || self.phone_registration
+    }
 }
 
 #[derive(sqlx::FromRow, Clone)]
@@ -35,6 +45,8 @@ pub struct User {
     pub service_account_client_id: Option<String>,
     pub locked_until: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    pub phone_number: Option<String>,
+    pub phone_verified: bool,
 }
 
 impl User {

@@ -51,6 +51,73 @@ client URLs).
 Rate limits are kept in memory per replica, so the cluster-wide limit is N × replicas. Put a shared limiter in
 front (gateway/WAF) if you need exact global limits.
 
+## Phone numbers and SMS
+
+Users verify a phone number from the app (`POST /realms/{r}/account/phone` with `current_password`, then
+`/account/phone/verify` with the texted code). A verified number can sign in: `POST
+/realms/{r}/login-actions/phone-code {"phone"}` texts a code (same `202` whether or not the number is registered),
+then `grant_type=password` with `phone` + `phone_code` instead of `username` + `password`. The account's MFA rules
+still apply, and the code is used up only when sign-in completes. The `phone` scope adds `phone_number` /
+`phone_number_verified` claims. Codes: 6 digits, 10 minutes, 5 tries, one per number per minute, 5 per number or
+account per hour, stored hashed.
+
+What phones may do is each realm's choice, all off by default. Set them with the Admin API
+(`PUT /admin/realms/{r}`, or the same fields when creating the realm):
+
+| Realm setting | |
+|---|---|
+| `phoneLoginAllowed` | Sign in with a code texted to the account's verified number (portal and admin console show "Use phone number") |
+| `phoneRegistrationAllowed` | A code texted to a number without an account creates one on sign-in (username `user-…`, never the number); same `202` either way, so no account discovery. Turns phone sign-in on too (those accounts have no other way in). Anyone can make the service text any allowed number, so set `SMS_ALLOWED_PREFIXES`, `SMS_SIGNUP_PER_HOUR` and provider limits before turning it on |
+| `smsSecondFactorAllowed` | A texted code counts as the second factor (amr `pwd sms mfa`). The token endpoint's `mfa_required` / `action_required` answer then carries `sms_available` and `phone_hint` (`•••• 78`); sign in again with `send_phone_code=true`, then with `phone_code`. Never offered after a phone sign-in (same factor twice). A pending `CONFIGURE_TOTP` still applies |
+
+Apps read them from `GET /realms/{r}/login-actions/sign-in-options` (no auth, CORS) to decide what their form
+shows: `phoneLogin`, `phoneRegistration`, `smsSecondFactor`, `registrationAllowed`, `resetPasswordAllowed`.
+Phone sign-in or sign-up while the realm has both off: `403 phone_sign_in_disabled`.
+
+Accounts without a password (phone sign-up, social sign-in) confirm sign-in method changes (set a password, add an
+authenticator, change or remove the number) with a sign-in from the last 5 minutes instead of `current_password`.
+A number that is an account's only way in can't be removed until it has a password (`409 phone_needed`).
+
+| Variable | Default | |
+|---|---|---|
+| `SMS_PROVIDERS` | empty | Provider names, tried in order. Empty: codes are logged (dev); refused in production |
+| `SMS_<NAME>_TYPE` | the name | `twilio`, `vonage`, `textbelt` or `http` |
+| `SMS_<NAME>_DAILY_LIMIT` | `0` (none) | Messages per UTC day, counted in Postgres across replicas. Over it, the next provider is used |
+| `SMS_<NAME>_MONTHLY_LIMIT` | `0` (none) | Messages per UTC calendar month, same rules (for free tiers counted per month) |
+| `SMS_SIGNUP_PER_HOUR` | `50` | Phone sign-up codes per realm and hour that haven't been used; over it, new numbers get no text (same `202`). `0`: no cap |
+| `SMS_ALLOWED_PREFIXES` | any | e.g. `+977,+1`: numbers elsewhere are refused (keeps SMS spend, and toll fraud, to your countries) |
+
+In production with `SMS_PROVIDERS` empty, every phone feature is off (sign-in options report `false`, the endpoints
+answer `403 phone_sign_in_disabled` / `503 sms_unavailable`), so no app offers a code that can't arrive. Provider
+URLs must be `https://`; plain `http://` only to a private or loopback address (a gateway phone on your LAN), else
+the service doesn't start. `/metrics`: `lokoon_auth_sms_total{outcome="sent"|"fallback"|"undelivered"}`.
+
+Per type: `twilio`: `_ACCOUNT_SID`, `_AUTH_TOKEN`, `_FROM` (a number, or a Messaging Service SID `MG…`).
+`vonage`: `_API_KEY`, `_API_SECRET`, `_FROM`. `textbelt`: `_KEY` (`textbelt` = their free key, 1 text a day).
+`http`, for any other HTTP SMS API: `_URL`, `_METHOD` (POST), `_BODY`, `_CONTENT_TYPE` (application/json),
+`_AUTHORIZATION` (header value), `_SUCCESS_CONTAINS` (text the reply must contain). In `_URL` and `_BODY`,
+`{to}`, `{to_digits}` (without `+`) and `{text}` are replaced, escaped for the URL, JSON or form body. Every type also
+takes `_URL` to override its endpoint.
+
+A provider that errors, times out (15 s) or is over its daily or monthly limit hands the message to the next one; failed sends
+don't count toward the limit. Put free tiers first. For example, an Android phone running an SMS gateway app (your
+own SIM plan) or a provider's free trial with a daily cap, then a paid provider as the last resort:
+
+```env
+SMS_PROVIDERS=myphone,textbelt,twilio
+SMS_MYPHONE_TYPE=http
+SMS_MYPHONE_URL=http://192.168.1.50:8080/message
+SMS_MYPHONE_AUTHORIZATION=Basic <base64 user:pass>
+SMS_MYPHONE_BODY={"message":"{text}","phoneNumbers":["{to}"]}
+SMS_MYPHONE_DAILY_LIMIT=200
+SMS_TEXTBELT_KEY=textbelt
+SMS_TEXTBELT_DAILY_LIMIT=1
+SMS_TWILIO_MONTHLY_LIMIT=500
+SMS_TWILIO_ACCOUNT_SID=AC…
+SMS_TWILIO_AUTH_TOKEN=…
+SMS_TWILIO_FROM=+1…
+```
+
 ## Events
 
 | Variable | Default | |

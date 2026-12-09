@@ -161,7 +161,7 @@ export function buildIdpOidcEndpoints(config: AdminServerConfig): OidcEndpoints 
   return {
     issuer: config.kcIssuerUrl,
     authorizationEndpoint: `${publicBase}/auth`,
-    endSessionEndpoint: `${publicBase}/logout`,
+    endSessionEndpoint: `${internalBase}/logout`, // server-side POST, never a browser redirect
     tokenEndpoint: `${internalBase}/token`,
     revocationEndpoint: `${internalBase}/revoke`,
     userinfoEndpoint: `${internalBase}/userinfo`,
@@ -176,9 +176,16 @@ export function buildIdpOidcEndpoints(config: AdminServerConfig): OidcEndpoints 
 export function createConfidentialClientFetch(
   config: AdminServerConfig,
   endpoints: OidcEndpoints,
-  baseFetch: typeof fetch = globalThis.fetch.bind(globalThis)
+  baseFetch: typeof fetch = globalThis.fetch.bind(globalThis),
+  clientIp?: string
 ): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (clientIp) {
+      // auth-service rate-limits per client IP; it trusts X-Real-IP from private peers (us).
+      const headers = new Headers(init?.headers);
+      headers.set("X-Real-IP", clientIp);
+      init = { ...init, headers };
+    }
     const targetUrl = typeof input === "string" ? input : input.toString();
     const isTokenOrRevoke =
       targetUrl === endpoints.tokenEndpoint ||
@@ -202,7 +209,8 @@ export function createConfidentialClientFetch(
 
 export function createServerBffAuth(
   cookieStore?: ReadonlyRequestCookies,
-  configOverride?: AdminServerConfig
+  configOverride?: AdminServerConfig,
+  clientIp?: string
 ) {
   const config = configOverride ?? getServerConfig();
   const storage = new CookieBackedBffStorage(config, cookieStore);
@@ -210,12 +218,10 @@ export function createServerBffAuth(
   const client = new LokoonAuthClient({
     issuer: config.kcIssuerUrl,
     clientId: config.clientId,
-    redirectUri: `${config.appUrl}/api/auth/callback`,
-    postLogoutRedirectUri: config.appUrl,
     scopes: ["openid", "profile", "email"],
     endpoints,
     storage,
-    fetchFn: createConfidentialClientFetch(config, endpoints),
+    fetchFn: createConfidentialClientFetch(config, endpoints, undefined, clientIp),
     refreshSkewSeconds: 30,
   });
 

@@ -4,6 +4,87 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Phone options each realm chooses; monthly SMS limits (2026-12-09)
+Phone features are now per-realm switches, all off until the realm's developer turns them on (Admin API
+`phoneLoginAllowed`, `phoneRegistrationAllowed`, `smsSecondFactorAllowed`; apps read
+`/login-actions/sign-in-options`). Migration `0006_phone_options.sql`.
+- **Sign-up with only a phone number:** a texted code to a number without an account creates one (verified number,
+  default roles, username `user-…`). Claiming the code and verifying the number happen in one transaction, so two
+  requests can't make two accounts.
+- **Texted code as the second factor:** offered with the `mfa_required` / `action_required` answer
+  (`sms_available`, masked `phone_hint`); the app asks for the text with `send_phone_code=true` after the password
+  is checked, so nobody can make the service send texts without the password. amr `pwd sms mfa`.
+- **Admin console:** phone sign-in and the texted second factor, when the console's realm allows them.
+- **Monthly limits:** `SMS_<NAME>_MONTHLY_LIMIT`, checked with the daily one under a per-provider lock.
+- **TS SDK:** `getSignInOptions()`, `signIn({ sendPhoneCode })`, `SignInError.smsAvailable` / `.phoneHint`.
+- **Tests:** conformance 76/76 (4 new), SDK 21, portal 8, admin console 12; both apps build.
+
+### Review fixes (2026-12-09)
+- Accounts without a password (phone sign-up, social sign-in) couldn't set a password, add an authenticator or
+  change their number (each asked for a password they don't have, and counted toward lockout). They now confirm
+  with a sign-in from the last 5 minutes. Their only phone number can't be removed (`409 phone_needed`).
+- Phone sign-up with phone sign-in off made accounts that could never sign in again: sign-up now implies sign-in.
+- Another account asking to verify the same number made your verification code unusable: codes are now looked up
+  per account.
+- "Forgot password" mails are limited to 3 a minute per account, not only per IP.
+- Phone sign-up texts are capped: `SMS_SIGNUP_PER_HOUR` (default 50) unused sign-up codes per realm and hour,
+  bounding SMS pumping.
+- Wrong texted sign-in codes no longer count toward the account lockout, so knowing someone's number isn't enough
+  to lock them out.
+- Production readiness: without SMS providers in production, phone features report off instead of offering codes
+  that never arrive; provider URLs must be https (plain http only on a private network); SMS counters on
+  `/metrics`; the sign-up cap check and the new code are atomic (parallel requests can't exceed it); SMS settings
+  in Compose (`sms.env`, git-ignored; `sms.env.example`), `.env.example`, the Kubernetes config and secret
+  templates, and DEPLOYMENT.md.
+- The texted second factor is sent in the background, so a slow SMS provider no longer holds a database
+  connection for the whole request.
+
+### Phone numbers: verification and sign-in by SMS code (2026-12-09)
+Users add and verify a phone number in the account portal (Security page) or any app, and can then sign in with a
+texted code instead of a password ("Use phone number" on the portal's sign-in form). The account's MFA rules still
+apply. SMS goes through an ordered list of providers (Twilio, Vonage, Textbelt, or any HTTP SMS API such as an
+Android SMS-gateway app). A provider that fails, times out or reaches its daily limit (counted across replicas)
+hands the message to the next one, so free tiers can go first. Setup: `docs/auth-service-config.md`.
+- **Security:** codes are 6 digits, live 10 minutes, allow 5 tries, and are stored hashed. Limits are one code per
+  number a minute and 5 per number or account an hour. Sign-in codes go only to verified numbers, and the answer is
+  the same, in the same time, for unknown numbers, so no account discovery and no texts to random numbers.
+  `SMS_ALLOWED_PREFIXES` limits countries. Wrong sign-in codes don't lock the account (anyone who knows the
+  number could send them; each code allows 5 tries); a wrong texted second factor does. A verified number belongs
+  to one account. Verifying it emits `iam.user.verified` (channel `phone`).
+- **TS SDK:** `requestPhoneCode()`, `signIn({ phone, phoneCode })`.
+- **Tests:** conformance 72/72 (5 new, against a fake provider that checks fallback and daily limits), unit 23,
+  SDK 20, portal 7, and the browser journey (add a number, verify it, sign out, sign in with a texted code).
+
+### SDK release 0.3.0 (2026-12-09) — sign-in from the app's own form
+TS SDK: `signIn()` (password or texted phone code), `SignInError`, `forgotPassword()`, `requestPhoneCode()`, `logout()` ends the server session, `redirectUri` optional.
+Other SDKs: version bump only (they validate tokens; sign-in is the plain HTTP API in `packages/README.md`).
+
+### Sign-in without redirects (2026-12-09) — apps use their own forms
+The account portal and admin console no longer send the browser to the auth-service. Each has its own sign-in form;
+the OAuth callback pages are gone. Every step happens in the app: password, authenticator code or recovery code,
+first authenticator setup (QR code, mandatory for admin roles), forced password change, "check your email", and
+"Forgot password?". The portal's security page now changes the password, adds an authenticator and makes new recovery
+codes in place; it no longer links to the auth-service console. Mobile and other clients use the same API
+(`packages/README.md`).
+- **auth-service:** `grant_type=password` for interactive (standard-flow) clients with the login page's rules: generic
+  error and same timing for unknown users, per-account lockout, events, MFA policy and step-up (`acr_values=2`),
+  required actions. A one-time code is never used up by a request that can't finish: a forced password change is
+  asked for, and checked, before the second factor and applied after it. Password sign-ins get the login page's
+  per-IP budget (30/min), not the token endpoint's 600/min. New JSON endpoints: `login-actions/forgot-password`,
+  `account/password`, `account/totp`, `account/recovery-codes` (each needs the current password; wrong guesses count
+  toward lockout).
+- **TS SDK:** `signIn()`, `SignInError`, `forgotPassword()`; `logout()` also ends the server session; `redirectUri` is
+  optional (only the redirect flow needs it); API errors carry the server's `error_description`.
+- **Admin console BFF:** `POST /api/auth/login` (same-origin only, forwards the browser IP for rate limiting, refuses
+  accounts without an admin role and ends the session it opened); logout is a POST that clears the cookie.
+- **Still served by the auth-service, on purpose:** the authorization endpoint and its pages, for sign-in with Google
+  or another provider (that has to visit the provider), passkey sign-in, third-party apps, and the pages email links
+  open (verify email, reset password).
+- **Measured:** conformance 67/67 (10 new), root integration 24/24, TS SDK 19, portal 6, admin console 11, browser
+  journeys in both apps (one page load each, no navigation to the auth-service). Sign-in throughput 34/s per replica
+  with p50 366 ms at 16 concurrent, against 15/s and 977 ms for the old redirect flow. The cap is the 4 concurrent
+  argon2 hashes per replica (`ARGON2_MAX_CONCURRENCY`). JWKS 32.6k rps and discovery 22.4k rps, unchanged.
+
 ### SDK release 0.2.2 (2026-12-08) — MIT license, public registries
 The repo is public. The SDK packages are now MIT-licensed (`packages/*/LICENSE`; the services stay unlicensed),
 which also lets pkg.go.dev show the Go docs (it hid them for lack of a license). Go and Rust need no token any more.

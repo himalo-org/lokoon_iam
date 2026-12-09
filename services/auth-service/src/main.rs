@@ -14,6 +14,7 @@ mod mail;
 mod oidc;
 mod pages;
 mod passkey;
+mod phone;
 mod store;
 mod usernames;
 
@@ -42,6 +43,9 @@ const CORS_SUFFIXES: &[&str] = &[
     "/protocol/openid-connect/logout",
     "/protocol/openid-connect/certs",
     "/.well-known/openid-configuration",
+    "/login-actions/forgot-password",
+    "/login-actions/phone-code",
+    "/login-actions/sign-in-options",
 ];
 
 /// Records the caller's address in `oidc::CLIENT_IP` (overwriting anything the client sent): the TCP
@@ -79,14 +83,58 @@ async fn client_ip(
     next.run(req).await
 }
 
-/// Fixed one-minute window per (client IP, bucket); 429 + Retry-After when exceeded.
+pub const BUCKET_INTERACTIVE: u8 = 0;
+pub const BUCKET_TOKEN: u8 = 1;
+/// Password sign-ins on the token endpoint: the login page's budget, not the token budget.
+pub const BUCKET_PASSWORD: u8 = 2;
+/// Per target, not per IP: sign-in codes per phone number, reset mails per account.
+pub const BUCKET_PHONE: u8 = 3;
+
+/// Fixed one-minute window per (client IP, bucket). Some(seconds to wait) when over `limit`.
 // ponytail: per-replica memory, so the effective limit is N x replicas; move to Redis/Postgres
 // if exact cluster-wide limits matter.
-async fn rate_limit(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+pub fn over_limit(ip: &str, bucket: u8, limit: u32) -> Option<u64> {
     use std::collections::HashMap;
     use std::sync::Mutex;
-    type Counts = HashMap<(String, bool), u32>;
+    type Counts = HashMap<(String, u8), u32>;
     static WINDOW: Mutex<(u64, Option<Counts>)> = Mutex::new((0, None));
+    if limit == 0 {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let minute = now / 60;
+    let mut w = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    if w.0 != minute {
+        *w = (minute, Some(HashMap::new()));
+    }
+    let n =
+        w.1.get_or_insert_with(HashMap::new)
+            .entry((ip.to_string(), bucket))
+            .or_insert(0);
+    *n += 1;
+    (*n > limit).then_some(60 - now % 60)
+}
+
+pub fn too_many_requests(retry_after: u64) -> Response {
+    let mut r = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({ "error": "rate_limited", "error_description": "Too many requests" })),
+    )
+        .into_response();
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+    // The middleware never reads the body, so hyper drops the connection after this response.
+    // Say so: a proxy that reuses it anyway (Traefik did) turns the 429 into 500/502s.
+    r.headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    r
+}
+
+/// 429 + Retry-After when a client IP exceeds its bucket's per-minute budget.
+async fn rate_limit(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
     let token = [
         "/protocol/openid-connect/token",
@@ -97,49 +145,18 @@ async fn rate_limit(State(st): State<Arc<AppState>>, req: Request, next: Next) -
     .any(|s| path.ends_with(s));
     let interactive = (req.method() == Method::POST && path.contains("/login-actions/"))
         || path.ends_with("/username-available");
-    let limit = match (token, interactive) {
-        (true, _) => st.cfg.rate_limit_token,
-        (_, true) => st.cfg.rate_limit_interactive,
-        _ => 0,
+    let (bucket, limit) = match (token, interactive) {
+        (true, _) => (BUCKET_TOKEN, st.cfg.rate_limit_token),
+        (_, true) => (BUCKET_INTERACTIVE, st.cfg.rate_limit_interactive),
+        _ => (0, 0),
     };
-    if limit > 0 {
-        let ip = req
-            .headers()
-            .get(oidc::CLIENT_IP)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let minute = now / 60;
-        let over = {
-            let mut w = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-            if w.0 != minute {
-                *w = (minute, Some(HashMap::new()));
-            }
-            let n =
-                w.1.get_or_insert_with(HashMap::new)
-                    .entry((ip, token))
-                    .or_insert(0);
-            *n += 1;
-            *n > limit
-        };
-        if over {
-            let mut r = (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({ "error": "rate_limited", "error_description": "Too many requests" })),
-            )
-                .into_response();
-            r.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(60 - now % 60));
-            // The request body is never read, so hyper drops the connection after this response.
-            // Say so: a proxy that reuses it anyway (Traefik did) turns the 429 into 500/502s.
-            r.headers_mut()
-                .insert(header::CONNECTION, HeaderValue::from_static("close"));
-            return r;
-        }
+    let ip = req
+        .headers()
+        .get(oidc::CLIENT_IP)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if let Some(wait) = over_limit(ip, bucket, limit) {
+        return too_many_requests(wait);
     }
     next.run(req).await
 }
@@ -262,6 +279,17 @@ async fn main() -> Result<()> {
         return healthcheck(cfg.port).await;
     }
     pages::env(); // compile templates (and AUTH_THEME_DIR overrides) now, not on first request
+    if !phone::ready(&cfg) {
+        tracing::warn!("SMS_PROVIDERS is empty: phone sign-in, sign-up and texted codes are off");
+    } else if cfg
+        .sms_providers
+        .iter()
+        .all(|p| p.daily_limit == 0 && p.monthly_limit == 0)
+    {
+        tracing::info!(
+            "no SMS provider has a daily or monthly limit: spend is capped only by rate limits"
+        );
+    }
 
     // Wait for Postgres (pod start order, failover) instead of exiting: a crash loop backs off up
     // to 5 min in Kubernetes, which would keep us down long after the database is back.
@@ -330,6 +358,11 @@ async fn main() -> Result<()> {
             get(|| async {
                 use std::sync::atomic::Ordering::Relaxed;
                 let (ok, bad) = (oidc::LOGIN_SUCCESS.load(Relaxed), oidc::LOGIN_FAILURE.load(Relaxed));
+                let (sent, fallbacks, undelivered) = (
+                    phone::SENT.load(Relaxed),
+                    phone::FALLBACKS.load(Relaxed),
+                    phone::UNDELIVERED.load(Relaxed),
+                );
                 (
                     [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
                     format!(
@@ -338,8 +371,13 @@ async fn main() -> Result<()> {
                             "# TYPE lokoon_auth_login_attempts_total counter\n",
                             "lokoon_auth_login_attempts_total{{outcome=\"success\"}} {}\n",
                             "lokoon_auth_login_attempts_total{{outcome=\"failure\"}} {}\n",
+                            "# HELP lokoon_auth_sms_total Texted codes: sent, handed to the next provider, or undelivered.\n",
+                            "# TYPE lokoon_auth_sms_total counter\n",
+                            "lokoon_auth_sms_total{{outcome=\"sent\"}} {}\n",
+                            "lokoon_auth_sms_total{{outcome=\"fallback\"}} {}\n",
+                            "lokoon_auth_sms_total{{outcome=\"undelivered\"}} {}\n",
                         ),
-                        ok, bad
+                        ok, bad, sent, fallbacks, undelivered
                     ),
                 )
             }),

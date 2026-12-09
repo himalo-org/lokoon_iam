@@ -22,6 +22,17 @@ This document tracks architectural constraints, legacy migration caveats, and de
 
 ---
 
-## 3. Deferred Items
+## 3. Phone numbers and SMS
+
+- The texted second factor works in apps' own sign-in forms (token endpoint) only, not on the hosted sign-in pages.
+  Every first-party app signs in with its own form; add it to the hosted pages if a third-party app needs it.
+- Per-number and per-IP request limits are kept in each replica's memory (the effective limit is N x replicas).
+  Daily/monthly provider limits and the sign-up cap are counted in Postgres and are exact across replicas.
+- Delivery is fire-and-forget after the provider accepts the message: no delivery receipts.
+- Accounts without a password confirm sign-in method changes with a sign-in from the last 5 minutes.
+
+---
+
+## 4. Deferred Items
 
 _None explicitly deferred yet; items deferred during implementation will be logged here with rationale._

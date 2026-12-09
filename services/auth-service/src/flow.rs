@@ -567,7 +567,7 @@ async fn login_get(
 }
 
 /// Counts a failed factor; the lockout itself is never disclosed.
-async fn record_failure(
+pub async fn record_failure(
     conn: &mut PgConnection,
     cfg: &Config,
     user_id: Uuid,
@@ -586,7 +586,7 @@ async fn record_failure(
     Ok(())
 }
 
-fn locked(user: &User) -> bool {
+pub fn locked(user: &User) -> bool {
     user.locked_until.is_some_and(|t| t > Utc::now())
 }
 
@@ -684,6 +684,370 @@ async fn login_post(
     flow.amr.push("pwd".into());
     flow.remember = p(&f, "rememberMe") == "on" || p(&f, "remember") == "on";
     advance(&st, &mut conn, jar, &headers, flow).await
+}
+
+/// `action_required` answer to the password grant; CONFIGURE_TOTP carries a fresh enrollment.
+fn action_required(actions: &[&str], totp: Option<(String, String)>) -> Response {
+    bad_request(action_required_body(actions, totp))
+}
+
+fn action_required_body(actions: &[&str], totp: Option<(String, String)>) -> Value {
+    let mut body = json!({
+        "error": "action_required",
+        "error_description": "Finish setting up the account before signing in.",
+        "required_actions": actions,
+    });
+    if let Some((secret, account)) = totp {
+        let (uri, qr) = totp_enrollment(&secret, &account);
+        body["totp_secret"] = json!(secret);
+        body["totp_uri"] = json!(uri);
+        body["totp_qr_svg"] = json!(qr);
+    }
+    body
+}
+
+fn bad_request(body: Value) -> Response {
+    crate::oidc::no_store((StatusCode::BAD_REQUEST, axum::Json(body)).into_response())
+}
+
+/// Tells the app it can ask for a texted code instead (`send_phone_code=true`), and to which number.
+fn offer_sms(body: &mut Value, phone: &str) {
+    let tail: String = phone.chars().skip(phone.len().saturating_sub(2)).collect();
+    body["sms_available"] = json!(true);
+    body["phone_hint"] = json!(format!("•••• {tail}"));
+}
+
+fn mfa_required(desc: &str, sms: bool, phone: &str) -> Response {
+    let mut body = json!({ "error": "mfa_required", "error_description": desc });
+    if sms {
+        offer_sms(&mut body, phone);
+    }
+    bad_request(body)
+}
+
+fn phone_disabled() -> Response {
+    crate::oidc::oauth_error(
+        "phone_sign_in_disabled",
+        "Signing in with a phone number is turned off here.",
+        StatusCode::FORBIDDEN,
+    )
+}
+
+/// The account for a sign-up code: the number verified, the code now its own. None if another
+/// request claimed the code or the number first.
+async fn create_phone_user(
+    conn: &mut PgConnection,
+    realm: &str,
+    phone: &str,
+    code_id: i64,
+) -> anyhow::Result<Option<Uuid>> {
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
+    let id = Uuid::new_v4();
+    // Not the number itself: usernames can be looked up, numbers stay private.
+    let username = format!("user-{}", &id.simple().to_string()[..12]);
+    sqlx::query(
+        "INSERT INTO users (id, realm, username, phone_number, attributes) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(realm)
+    .bind(&username)
+    .bind(phone)
+    .bind(json!({ "global_user_id": [Uuid::new_v4().to_string()] }))
+    .execute(&mut *tx)
+    .await?;
+    let claimed =
+        sqlx::query("UPDATE phone_codes SET user_id = $2 WHERE id = $1 AND user_id IS NULL")
+            .bind(code_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if claimed != 1 {
+        return Ok(None); // rolled back
+    }
+    let verified = sqlx::query("UPDATE users SET phone_verified = TRUE WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await;
+    match verified {
+        Ok(_) => {}
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let roles: Vec<(Option<&str>, &str)> = crate::catalog::DEFAULT_USER_ROLES
+        .iter()
+        .map(|r| (None, *r))
+        .collect();
+    store::grant_roles(&mut tx, realm, id, &roles).await?;
+    tx.commit().await?;
+    crate::usernames::remember(realm, &username);
+    Ok(Some(id))
+}
+
+/// Failed password-grant attempt: metrics, event, lockout counter, generic error.
+async fn grant_failure(
+    conn: &mut PgConnection,
+    (st, realm, client_id, headers): (&AppState, &str, &str, &HeaderMap),
+    user: Option<&User>,
+    reason: &str,
+    desc: &str,
+    lockout: bool,
+) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
+    crate::oidc::count(&crate::oidc::LOGIN_FAILURE);
+    let ip = crate::oidc::client_ip(headers);
+    crate::events::record(
+        conn,
+        realm,
+        crate::events::LOGIN_FAILED,
+        user.map(|u| u.id),
+        Some(client_id),
+        &ip,
+        json!({ "reason": reason }),
+    )
+    .await?;
+    if let Some(u) = user.filter(|u| lockout && !locked(u)) {
+        record_failure(conn, &st.cfg, u.id).await?;
+    }
+    Ok(Err(crate::oidc::oauth_error(
+        "invalid_grant",
+        desc,
+        StatusCode::BAD_REQUEST,
+    )))
+}
+
+/// The app's own sign-in form (`grant_type=password`): the same checks as the login page
+/// (lockout, events, MFA policy, required actions), answered as OAuth errors instead of pages.
+/// Ok(Ok((user, amr))) means: issue tokens.
+pub async fn password_login(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &Realm,
+    client_id: &str,
+    headers: &HeaderMap,
+    f: &Params,
+) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
+    use crate::oidc::oauth_error;
+    // First factor: the password, or a code texted to the account's verified phone number
+    // (or, where the realm allows it, to a new number: that creates the account).
+    let by_phone = !p(f, "phone").is_empty();
+    if by_phone && !(realm.phone_sign_in() && crate::phone::ready(&st.cfg)) {
+        return Ok(Err(phone_disabled()));
+    }
+    let mut phone_code_id = None;
+    let (user, ok) = if by_phone {
+        let phone = crate::phone::normalize(&st.cfg, p(f, "phone")).unwrap_or_default();
+        let code = p(f, "phone_code");
+        match crate::phone::check(conn, &st.cfg, &realm.name, &phone, "login", None, code).await? {
+            Some((id, uid, matched)) => {
+                phone_code_id = Some(id);
+                let uid = match uid {
+                    Some(uid) => uid,
+                    None if matched && realm.phone_registration => {
+                        match create_phone_user(conn, &realm.name, &phone, id).await? {
+                            Some(uid) => uid,
+                            None => Uuid::nil(), // lost a race for this number: no account
+                        }
+                    }
+                    None => Uuid::nil(),
+                };
+                // Still this account's verified number (it may have changed since the code was sent).
+                let user = store::get_user(conn, &realm.name, uid)
+                    .await?
+                    .filter(|u| u.phone_verified && u.phone_number.as_deref() == Some(&phone));
+                (user, matched)
+            }
+            None => (None, false),
+        }
+    } else {
+        let user = store::find_login_user(conn, &realm.name, p(f, "username")).await?;
+        let ok = crypto::verify_password_async(
+            user.as_ref().and_then(|u| u.password_hash.as_deref()),
+            p(f, "password"),
+        )
+        .await;
+        (user, ok)
+    };
+    let Some(u) = user.as_ref().filter(|u| ok && !locked(u)) else {
+        let ctx = (st, realm.name.as_str(), client_id, headers);
+        return grant_failure(
+            conn,
+            ctx,
+            user.as_ref(),
+            "invalid_credentials",
+            "Invalid user credentials",
+            // Wrong texted codes don't lock the account: anyone who knows the number could, and
+            // the code itself already allows only 5 tries.
+            !by_phone,
+        )
+        .await;
+    };
+    if !u.enabled {
+        return Ok(Err(oauth_error(
+            "invalid_grant",
+            "Account disabled",
+            StatusCode::BAD_REQUEST,
+        )));
+    }
+    let refused =
+        |error: &str, desc: &str| Ok(Err(oauth_error(error, desc, StatusCode::BAD_REQUEST)));
+    if !by_phone && crypto::needs_rehash(u.password_hash.as_deref().unwrap_or("")) {
+        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+            .bind(u.id)
+            .bind(crypto::hash_password_async(p(f, "password")).await)
+            .execute(&mut *conn)
+            .await?;
+    }
+    // Asked for (and checked) before the second factor, so a one-time code is never used up by a
+    // request that can't finish. Applied only after the second factor.
+    let new_password = p(f, "new_password");
+    let must_change = u.required_actions.iter().any(|a| a == UPDATE_PASSWORD);
+    if must_change {
+        if new_password.is_empty() {
+            return Ok(Err(action_required(&[UPDATE_PASSWORD], None)));
+        }
+        let email = u.email.as_deref().unwrap_or("");
+        let mut errors =
+            crypto::policy_errors(new_password, st.cfg.password_min_length, &u.username, email);
+        if errors.is_empty() && st.cfg.password_breach_check && crypto::breached(new_password).await
+        {
+            errors.push(crypto::BREACHED);
+        }
+        if !errors.is_empty() {
+            return refused("password_rejected", &errors.join(" "));
+        }
+    }
+    if verify_required(realm, u) {
+        send_verify_email(st, u, None).await;
+        return Ok(Err(action_required(&[VERIFY_EMAIL], None)));
+    }
+
+    let mut amr = vec![if by_phone { "sms" } else { "pwd" }.to_string()];
+    let creds = store::credentials(conn, u.id).await?;
+    let has_factor = store::has_second_factor(&creds);
+    let wants_mfa = p(f, "acr_values")
+        .split_whitespace()
+        .any(|a| MFA_ACR.contains(&a));
+    let configure = u.required_actions.iter().any(|a| a == CONFIGURE_TOTP);
+    let needs_mfa = has_factor || configure || wants_mfa || has_mfa_role(conn, &st.cfg, u).await?;
+    // A code texted to the account's verified number, where the realm allows it as the second
+    // factor (not after signing in with a texted code: that would be the same factor twice).
+    let sms_factor =
+        needs_mfa && realm.sms_mfa && crate::phone::ready(&st.cfg) && !by_phone && u.phone_verified;
+    if sms_factor {
+        let phone = u.phone_number.clone().unwrap_or_default();
+        let code = p(f, "phone_code");
+        if !code.is_empty() {
+            match crate::phone::check(conn, &st.cfg, &realm.name, &phone, "mfa", Some(u.id), code)
+                .await?
+            {
+                Some((id, Some(uid), true)) if uid == u.id => {
+                    phone_code_id = Some(id);
+                    amr.extend(["sms".to_string(), "mfa".to_string()]);
+                }
+                _ => {
+                    let ctx = (st, realm.name.as_str(), client_id, headers);
+                    let desc = "Invalid or expired texted code";
+                    return grant_failure(conn, ctx, Some(u), "invalid_second_factor", desc, true)
+                        .await;
+                }
+            }
+        } else if p(f, "send_phone_code") == "true" {
+            let issued =
+                crate::phone::issue(conn, &st.cfg, &realm.name, &phone, "mfa", Some(u.id)).await?;
+            let desc = match issued {
+                Some(code) => {
+                    // Off the request: a slow provider chain mustn't hold this DB connection.
+                    let (cfg, pool, http) = (st.cfg.clone(), st.pool.clone(), st.http.clone());
+                    let to = phone.clone();
+                    tokio::spawn(async move {
+                        let text = crate::phone::code_text(&code);
+                        if let Err(e) = crate::phone::send(&cfg, &pool, &http, &to, &text).await {
+                            tracing::error!("second-factor SMS not sent: {e:#}");
+                        }
+                    });
+                    "We texted a code to your phone."
+                }
+                None => "A code was texted recently. Wait a minute before asking for another.",
+            };
+            return Ok(Err(mfa_required(desc, true, &phone)));
+        }
+    }
+    if has_factor && !is_mfa(&amr) {
+        let (otp, recovery) = (p(f, "otp"), p(f, "recovery_code"));
+        if otp.is_empty() && recovery.is_empty() {
+            let phone = u.phone_number.as_deref().unwrap_or("");
+            return Ok(Err(mfa_required(
+                "Enter the code from your authenticator app or a recovery code.",
+                sms_factor,
+                phone,
+            )));
+        }
+        let good = if recovery.is_empty() {
+            verify_otp(conn, &st.cfg, u.id, otp).await?
+        } else {
+            verify_recovery(conn, u.id, recovery).await?
+        };
+        if !good {
+            let ctx = (st, realm.name.as_str(), client_id, headers);
+            let desc = "Invalid authenticator or recovery code";
+            return grant_failure(conn, ctx, Some(u), "invalid_second_factor", desc, true).await;
+        }
+        amr.push(if recovery.is_empty() { "otp" } else { "mfa" }.into());
+    }
+    // A pending "set up an authenticator app" still applies after a texted second factor.
+    let sms_second = amr.iter().any(|m| m == "sms") && !by_phone;
+    if (!is_mfa(&amr) && needs_mfa) || (configure && sms_second) {
+        // Enrollment from the app: it shows the QR code, then sends the secret back with the
+        // first code (the hosted setup page trusts its hidden secret field the same way).
+        let secret = p(f, "totp_secret");
+        if secret.is_empty() {
+            let secret = crypto::new_totp_secret();
+            let account = u.email.clone().unwrap_or(u.username.clone());
+            let mut body = action_required_body(&[CONFIGURE_TOTP], Some((secret, account)));
+            if sms_factor && !sms_second {
+                offer_sms(&mut body, u.phone_number.as_deref().unwrap_or(""));
+            }
+            return Ok(Err(bad_request(body)));
+        }
+        let label = "Authenticator";
+        if let Some(err) = enroll_totp(conn, &st.cfg, u.id, secret, p(f, "otp"), label).await? {
+            return refused("invalid_grant", err);
+        }
+        amr.push("otp".into());
+    }
+    if must_change {
+        let errors = change_password(conn, &st.cfg, u, new_password, new_password).await?;
+        if !errors.is_empty() {
+            return refused("password_rejected", &errors.join(" "));
+        }
+    }
+    // Every step passed: the texted code is used up now (and only one request can do that).
+    if let Some(id) = phone_code_id {
+        if !crate::phone::consume(conn, id).await? {
+            return refused("invalid_grant", "Invalid user credentials");
+        }
+    }
+    // Left: actions an app can't do (passkey registration needs the auth-service's origin).
+    if u.required_actions.iter().any(|a| a == REGISTER_PASSKEY) {
+        return Ok(Err(action_required(&[REGISTER_PASSKEY], None)));
+    }
+    sqlx::query("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1")
+        .bind(u.id)
+        .execute(&mut *conn)
+        .await?;
+    crate::oidc::count(&crate::oidc::LOGIN_SUCCESS);
+    crate::events::record(
+        conn,
+        &realm.name,
+        crate::events::LOGIN,
+        Some(u.id),
+        Some(client_id),
+        &crate::oidc::client_ip(headers),
+        json!({ "amr": amr }),
+    )
+    .await?;
+    Ok(Ok((u.clone(), amr)))
 }
 
 // ---------- second factor ----------
@@ -818,6 +1182,23 @@ async fn otp_post(
 
 // ---------- required actions ----------
 
+/// otpauth URI and its QR code (SVG) for an authenticator-app enrollment.
+pub fn totp_enrollment(secret: &str, account: &str) -> (String, String) {
+    let uri = format!(
+        "otpauth://totp/Lokoon:{}?secret={}&issuer=Lokoon&algorithm=SHA1&digits=6&period=30",
+        percent_encoding::utf8_percent_encode(account, percent_encoding::NON_ALPHANUMERIC),
+        crypto::totp_display_key(secret),
+    );
+    let qr = qrcode::QrCode::new(uri.as_bytes())
+        .map(|q| {
+            q.render::<qrcode::render::svg::Color>()
+                .min_dimensions(180, 180)
+                .build()
+        })
+        .unwrap_or_default();
+    (uri, qr)
+}
+
 pub fn totp_setup_page(
     action: &str,
     secret: &str,
@@ -827,17 +1208,7 @@ pub fn totp_setup_page(
     account: &str,
 ) -> Response {
     let display = crypto::totp_display_key(secret);
-    let uri = format!(
-        "otpauth://totp/Lokoon:{}?secret={display}&issuer=Lokoon&algorithm=SHA1&digits=6&period=30",
-        percent_encoding::utf8_percent_encode(account, percent_encoding::NON_ALPHANUMERIC)
-    );
-    let qr = qrcode::QrCode::new(uri.as_bytes())
-        .map(|q| {
-            q.render::<qrcode::render::svg::Color>()
-                .min_dimensions(180, 180)
-                .build()
-        })
-        .unwrap_or_default();
+    let (_, qr) = totp_enrollment(secret, account);
     let status = if error.is_empty() {
         StatusCode::OK
     } else {
@@ -1528,6 +1899,161 @@ async fn email_form_get(st: &AppState, realm: &str, q: &Params, jar: &CookieJar,
     Ok(email_form(p(q, "s"), realm, kind, ""))
 }
 
+/// Mails a 30-minute, single-use reset link (void after any password change).
+async fn send_reset_email(st: &AppState, realm: &str, user: &User, email: &str, s: Option<&str>) {
+    let link = action_link(
+        &st.cfg,
+        realm,
+        json!({
+            "typ": "reset-password", "uid": user.id, "s": s,
+            "ph": sha256_hex(user.password_hash.as_deref().unwrap_or("")),
+        }),
+        1800,
+    );
+    let body = format!("Someone just requested to change your Lokoon account's credentials. If this was you, \
+            click the link below to reset them.\n\n{link}\n\nThis link expires in 30 minutes.\n\
+            If you don't want to reset your credentials, just ignore this message and nothing will be changed.");
+    mail::send_quietly(&st.cfg, email, "Reset password", &body).await;
+}
+
+/// "Forgot password?" from an app's own sign-in form. Same answer whether or not the account exists.
+async fn forgot_password_api(
+    State(st): St,
+    Path(realm_name): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let Some(realm) = store::get_realm(&mut conn, &realm_name).await? else {
+        return Ok(not_found());
+    };
+    let username = body["username"].as_str().unwrap_or("");
+    // Per account, not per IP: reset mails to one person can't be pumped from many addresses.
+    let key = format!("reset:{realm_name}:{}", username.trim().to_lowercase());
+    if let Some(wait) = crate::over_limit(&key, crate::BUCKET_PHONE, 3) {
+        return Ok(crate::too_many_requests(wait));
+    }
+    let user = store::find_login_user(&mut conn, &realm_name, username)
+        .await?
+        .filter(|u| u.enabled && realm.reset_password_allowed);
+    drop(conn);
+    if let Some((user, email)) = user.and_then(|u| u.email.clone().map(|e| (u, e))) {
+        // Off the request path: the answer's timing mustn't reveal that a mail is being sent.
+        tokio::spawn(async move { send_reset_email(&st, &realm_name, &user, &email, None).await });
+    }
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+async fn send_login_code(st: &AppState, realm: &Realm, phone: &str) -> anyhow::Result<()> {
+    let mut conn = st.pool.acquire().await?;
+    let owner: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, enabled AND service_account_client_id IS NULL FROM users
+         WHERE realm = $1 AND phone_number = $2 AND phone_verified",
+    )
+    .bind(&realm.name)
+    .bind(phone)
+    .fetch_optional(&mut *conn)
+    .await?;
+    // Signs in the number's account, or (where allowed) signs up a number nobody has.
+    let user_id = match owner {
+        Some((id, true)) if realm.phone_sign_in() => Some(id),
+        None if realm.phone_registration => None,
+        _ => return Ok(()),
+    };
+    // One transaction: for sign-up codes, the cap check and the new code are atomic (a per-realm
+    // lock), so parallel requests can't all slip under SMS_SIGNUP_PER_HOUR.
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
+    if user_id.is_none() && st.cfg.sms_signup_per_hour > 0 {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('phone_signup:' || $1))")
+            .bind(&realm.name)
+            .execute(&mut *tx)
+            .await?;
+        // Used sign-up codes belong to an account by now, so only unused ones count.
+        let unused: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM phone_codes WHERE realm = $1 AND user_id IS NULL
+             AND created_at > now() - interval '1 hour'",
+        )
+        .bind(&realm.name)
+        .fetch_one(&mut *tx)
+        .await?;
+        if unused >= st.cfg.sms_signup_per_hour {
+            tracing::warn!(
+                "phone sign-up codes paused in {}: SMS_SIGNUP_PER_HOUR reached",
+                realm.name
+            );
+            return Ok(());
+        }
+    }
+    let issued = crate::phone::issue(&mut tx, &st.cfg, &realm.name, phone, "login", user_id);
+    let Some(code) = issued.await? else {
+        return Ok(());
+    };
+    tx.commit().await?;
+    drop(conn);
+    crate::phone::send(
+        &st.cfg,
+        &st.pool,
+        &st.http,
+        phone,
+        &crate::phone::code_text(&code),
+    )
+    .await
+}
+
+/// "Text me a code" from an app's sign-in form. Codes go to verified numbers of enabled accounts
+/// (and to new numbers where the realm allows phone sign-up); the answer is the same either way,
+/// so it never tells whether a number has an account.
+async fn phone_code_api(
+    State(st): St,
+    Path(realm_name): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> R {
+    use crate::oidc::oauth_error;
+    let Some(phone) = crate::phone::normalize(&st.cfg, body["phone"].as_str().unwrap_or("")) else {
+        return Ok(oauth_error(
+            "invalid_phone",
+            "Enter the number in international format, starting with + and the country code.",
+            StatusCode::BAD_REQUEST,
+        ));
+    };
+    if let Some(wait) = crate::over_limit(&phone, crate::BUCKET_PHONE, 3) {
+        return Ok(crate::too_many_requests(wait));
+    }
+    let mut conn = st.pool.acquire().await?;
+    let Some(realm) = store::get_realm(&mut conn, &realm_name).await? else {
+        return Ok(not_found());
+    };
+    drop(conn);
+    if !(realm.phone_sign_in() && crate::phone::ready(&st.cfg)) {
+        return Ok(phone_disabled());
+    }
+    // Everything that depends on the number being registered runs after the answer, so neither
+    // the response nor its timing tells whether it is.
+    tokio::spawn(async move {
+        if let Err(e) = send_login_code(&st, &realm, &phone).await {
+            tracing::error!("sign-in code SMS not sent: {e:#}");
+        }
+    });
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+/// What an app's own sign-in form should offer in this realm (the realm's developer chooses).
+async fn sign_in_options(State(st): St, Path(realm_name): Path<String>) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let Some(r) = store::get_realm(&mut conn, &realm_name).await? else {
+        return Ok(not_found());
+    };
+    let sms = crate::phone::ready(&st.cfg);
+    Ok(axum::Json(json!({
+        "registrationAllowed": r.registration_allowed,
+        "resetPasswordAllowed": r.reset_password_allowed,
+        "phoneLogin": sms && r.phone_sign_in(),
+        "phoneRegistration": sms && r.phone_registration,
+        "smsSecondFactor": sms && r.sms_mfa,
+    }))
+    .into_response())
+}
+
 async fn email_form_post(
     st: &AppState,
     realm_name: &str,
@@ -1550,19 +2076,7 @@ async fn email_form_post(
     if let Some((user, email)) = user.and_then(|u| u.email.clone().map(|e| (u, e))) {
         let s = seal_flow(&st.cfg, &flow);
         if kind == "reset-credentials" && realm.reset_password_allowed {
-            let link = action_link(
-                &st.cfg,
-                realm_name,
-                json!({
-                    "typ": "reset-password", "uid": user.id, "s": s,
-                    "ph": sha256_hex(user.password_hash.as_deref().unwrap_or("")),
-                }),
-                1800,
-            );
-            let body = format!("Someone just requested to change your Lokoon account's credentials. If this was you, \
-                click the link below to reset them.\n\n{link}\n\nThis link expires in 30 minutes.\n\
-                If you don't want to reset your credentials, just ignore this message and nothing will be changed.");
-            mail::send_quietly(&st.cfg, &email, "Reset password", &body).await;
+            send_reset_email(st, realm_name, &user, &email, Some(&s)).await;
         } else if kind == "magic-link" {
             let link = action_link(
                 &st.cfg,
@@ -1648,6 +2162,15 @@ pub fn router() -> Router<Arc<AppState>> {
             get(reset_get).post(reset_post),
         )
         .route(&format!("{la}/magic-link"), get(magic_get).post(magic_post))
+        .route(
+            &format!("{la}/forgot-password"),
+            axum::routing::post(forgot_password_api),
+        )
+        .route(
+            &format!("{la}/phone-code"),
+            axum::routing::post(phone_code_api),
+        )
+        .route(&format!("{la}/sign-in-options"), get(sign_in_options))
         .route(
             &format!("{la}/action-token"),
             get(action_token_get).post(action_token_post),

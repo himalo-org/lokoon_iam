@@ -56,7 +56,8 @@ spec:
             - configMapRef:
                 name: lokoon-iam-config
             # AUTH_SECRET_KEY, AUTH_DB_USER/PASSWORD, the five AUTH_CLIENT_*_SECRET values,
-            # SMTP_USERNAME/PASSWORD, optional AUTH_PLATFORM_ADMIN_SECRET and IDP_*_CLIENT_SECRET.
+            # SMTP_USERNAME/PASSWORD, optional AUTH_PLATFORM_ADMIN_SECRET, IDP_*_CLIENT_SECRET and
+            # SMS_<NAME>_* provider credentials.
             - secretRef:
                 name: auth-service-secrets
           env:

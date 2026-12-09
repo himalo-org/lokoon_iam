@@ -34,6 +34,72 @@ export interface LoginUrlOptions {
   extraParams?: Record<string, string>;
 }
 
+/** Credentials from the app's own sign-in form. */
+export interface SignInOptions {
+  /** Username or email, with `password`. Or leave both out and sign in with `phone` + `phoneCode`. */
+  username?: string;
+  password?: string;
+  /**
+   * A phone number (E.164, e.g. +9779812345678) with the `phoneCode` texted by requestPhoneCode().
+   * Where the realm allows phone sign-up, a number without an account gets one.
+   */
+  phone?: string;
+  /** The texted code: for `phone` sign-in, or as the second factor after `sendPhoneCode`. */
+  phoneCode?: string;
+  /** After a `mfa_required` / `action_required` error with `smsAvailable`: text a code to the account's number. */
+  sendPhoneCode?: boolean;
+  /** Authenticator code; send after a `mfa_required` error. */
+  otp?: string;
+  /** One-time recovery code instead of `otp`. */
+  recoveryCode?: string;
+  /** Enrollment: the `totp.secret` from an `action_required` error, sent with the first `otp`. */
+  totpSecret?: string;
+  /** Sets a new password when the account must change it (UPDATE_PASSWORD). */
+  newPassword?: string;
+  scopes?: string[];
+  /** "2" (or "mfa") demands a second factor even if the user's policy doesn't. */
+  acrValues?: string;
+}
+
+/** What a realm allows; from getSignInOptions(). */
+export interface SignInFormOptions {
+  registrationAllowed: boolean;
+  resetPasswordAllowed: boolean;
+  /** Sign in with a code texted to the account's verified number. */
+  phoneLogin: boolean;
+  /** A code texted to a number without an account creates one. */
+  phoneRegistration: boolean;
+  /** A texted code can be the second factor. */
+  smsSecondFactor: boolean;
+}
+
+/** A refused signIn(). `code`: invalid_grant | mfa_required | action_required | password_rejected. */
+export class SignInError extends AuthSdkError {
+  /** action_required: what the account still needs (CONFIGURE_TOTP, UPDATE_PASSWORD, VERIFY_EMAIL, ...). */
+  readonly requiredActions: string[];
+  /** CONFIGURE_TOTP: show `qrSvg` (or `uri`), then signIn again with `totpSecret: secret` and `otp`. */
+  readonly totp?: { secret: string; uri: string; qrSvg: string };
+  /** The realm accepts a texted code as the second factor: signIn again with `sendPhoneCode`, then `phoneCode`. */
+  readonly smsAvailable: boolean;
+  /** The end of the number the code goes to, e.g. "•••• 78". */
+  readonly phoneHint?: string;
+
+  constructor(code: string, message: string, status: number, body: Record<string, unknown>) {
+    super(code, message, status);
+    this.name = "SignInError";
+    this.requiredActions = (body.required_actions as string[] | undefined) ?? [];
+    this.smsAvailable = body.sms_available === true;
+    if (typeof body.phone_hint === "string") this.phoneHint = body.phone_hint;
+    if (typeof body.totp_secret === "string") {
+      this.totp = {
+        secret: body.totp_secret,
+        uri: String(body.totp_uri ?? ""),
+        qrSvg: String(body.totp_qr_svg ?? ""),
+      };
+    }
+  }
+}
+
 export interface LogoutUrlOptions {
   postLogoutRedirectUri?: string;
   state?: string;
@@ -49,11 +115,8 @@ export class LokoonAuthClient {
   private refreshInFlight: Promise<AuthSession> | null = null;
 
   constructor(config: OidcConfig) {
-    if (!config.issuer || !config.clientId || !config.redirectUri) {
-      throw new AuthSdkError(
-        "invalid_config",
-        "OidcConfig requires issuer, clientId, and redirectUri"
-      );
+    if (!config.issuer || !config.clientId) {
+      throw new AuthSdkError("invalid_config", "OidcConfig requires issuer and clientId");
     }
     this.config = config;
     this.storage = config.storage ?? new MemoryAuthStorage();
@@ -139,6 +202,10 @@ export class LokoonAuthClient {
   }
 
   async buildLoginUrl(options?: LoginUrlOptions): Promise<{ url: string; state: string }> {
+    const redirectUri = this.config.redirectUri;
+    if (!redirectUri) {
+      throw new AuthSdkError("invalid_config", "buildLoginUrl needs OidcConfig.redirectUri");
+    }
     const endpoints = await this.getEndpoints();
     const codeVerifier = generateCodeVerifier();
     const codeChallenge = await generateCodeChallenge(codeVerifier);
@@ -149,7 +216,7 @@ export class LokoonAuthClient {
       state,
       nonce,
       codeVerifier,
-      redirectUri: this.config.redirectUri,
+      redirectUri,
       returnTo: options?.returnTo,
       createdAt: Date.now(),
     };
@@ -159,7 +226,7 @@ export class LokoonAuthClient {
     const url = new URL(endpoints.authorizationEndpoint);
     url.searchParams.set("response_type", "code");
     url.searchParams.set("client_id", this.config.clientId);
-    url.searchParams.set("redirect_uri", this.config.redirectUri);
+    url.searchParams.set("redirect_uri", redirectUri);
     url.searchParams.set("scope", scopes.join(" "));
     url.searchParams.set("state", state);
     url.searchParams.set("nonce", nonce);
@@ -247,6 +314,88 @@ export class LokoonAuthClient {
     const session = buildSessionFromTokens(tokens);
     this.saveSession(session);
     return { session, returnTo: safeReturnPath(pkce.returnTo) };
+  }
+
+  /**
+   * Sign in from the app's own form (no redirect). Throws SignInError: `invalid_grant` (wrong
+   * credentials or locked), `mfa_required` (call again with `otp` or `recoveryCode`),
+   * `action_required` (see `requiredActions` / `totp`), `password_rejected` (new password refused).
+   */
+  async signIn(options: SignInOptions): Promise<AuthSession> {
+    const endpoints = await this.getEndpoints();
+    const form = new URLSearchParams({
+      grant_type: "password",
+      client_id: this.config.clientId,
+      username: options.username ?? "",
+      password: options.password ?? "",
+      scope: (options.scopes ?? this.config.scopes ?? DEFAULT_SCOPES).join(" "),
+    });
+    if (options.phone) form.set("phone", options.phone);
+    if (options.phoneCode) form.set("phone_code", options.phoneCode);
+    if (options.sendPhoneCode) form.set("send_phone_code", "true");
+    if (options.otp) form.set("otp", options.otp);
+    if (options.recoveryCode) form.set("recovery_code", options.recoveryCode);
+    if (options.acrValues) form.set("acr_values", options.acrValues);
+    if (options.totpSecret) form.set("totp_secret", options.totpSecret);
+    if (options.newPassword) form.set("new_password", options.newPassword);
+    const res = await this.fetchFn(endpoints.tokenEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: form.toString(),
+    });
+    const body = (await res.json().catch(() => ({}))) as TokenResponsePayload & Record<string, unknown>;
+    if (!res.ok || !body.access_token) {
+      throw new SignInError(
+        typeof body.error === "string" ? body.error : "sign_in_failed",
+        typeof body.error_description === "string" ? body.error_description : `Sign-in failed (${res.status})`,
+        res.status,
+        body
+      );
+    }
+    const session = buildSessionFromTokens(body);
+    this.saveSession(session);
+    return session;
+  }
+
+  /**
+   * "Forgot password?": mails the user a reset link. Resolves the same way whether or not the
+   * account exists (no account discovery).
+   */
+  async forgotPassword(username: string): Promise<void> {
+    const res = await this.fetchFn(`${this.config.issuer.replace(/\/+$/, "")}/login-actions/forgot-password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username }),
+    });
+    if (!res.ok) {
+      throw new AuthSdkError("forgot_password_failed", `Could not send the reset email (${res.status})`, res.status);
+    }
+  }
+
+  /**
+   * "Text me a code": sends a sign-in code to a verified phone number (or a sign-up code to a new
+   * one, where the realm allows it). Resolves the same way whether or not an account has that number.
+   * Throws `invalid_phone` for numbers not in E.164 form, `phone_sign_in_disabled` if the realm is off.
+   */
+  async requestPhoneCode(phone: string): Promise<void> {
+    const res = await this.fetchFn(`${this.config.issuer.replace(/\/+$/, "")}/login-actions/phone-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string };
+      throw new AuthSdkError(body.error ?? "phone_code_failed", body.error_description ?? `Could not send the code (${res.status})`, res.status);
+    }
+  }
+
+  /** What this realm's sign-in form should offer; its developer chooses (Admin API realm settings). */
+  async getSignInOptions(): Promise<SignInFormOptions> {
+    const res = await this.fetchFn(`${this.config.issuer.replace(/\/+$/, "")}/login-actions/sign-in-options`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) throw new AuthSdkError("sign_in_options_failed", `Could not load sign-in options (${res.status})`, res.status);
+    return (await res.json()) as SignInFormOptions;
   }
 
   getSession(): AuthSession | null {
@@ -414,6 +563,22 @@ export class LokoonAuthClient {
       }
     }
 
+    if (session?.idToken) {
+      // End the server session too (it has no browser cookie when signIn() created it).
+      try {
+        const form = new URLSearchParams({ client_id: this.config.clientId, id_token_hint: session.idToken });
+        const endSession = new URL(logoutUrl);
+        endSession.search = "";
+        await this.fetchFn(endSession, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        });
+      } catch {
+        // Best-effort, like revocation
+      }
+    }
+
     this.clearSession();
     this.emit({ type: "logged_out", session: null });
     return logoutUrl;
@@ -424,7 +589,7 @@ export interface CreateRealmConfigOptions {
   baseUrl: string;
   realm: string;
   clientId: string;
-  redirectUri: string;
+  redirectUri?: string;
   postLogoutRedirectUri?: string;
   scopes?: string[];
   audience?: string;

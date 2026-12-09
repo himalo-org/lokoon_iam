@@ -454,12 +454,12 @@ async fn discovery(State(st): St, Path(realm): Path<String>) -> R {
         "registration_endpoint": format!("{base}/registrations"),
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
-        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials", "password"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": ["RS256"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
         "code_challenge_methods_supported": ["S256"],
-        "scopes_supported": ["openid", "profile", "email", "offline_access"],
+        "scopes_supported": ["openid", "profile", "email", "phone", "offline_access"],
         "acr_values_supported": ["1", "2", "mfa"],
         "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "acr", "amr", "sid", "mfa_at",
             "preferred_username", "name", "given_name", "family_name", "email", "email_verified"],
@@ -813,11 +813,68 @@ async fn token(
             )
             .await
         }
-        "password" => Ok(oauth_error(
-            "unauthorized_client",
-            "Resource owner password grant is disabled",
-            StatusCode::BAD_REQUEST,
-        )),
+        // The app's own sign-in form; interactive (standard-flow) clients only.
+        "password" => {
+            if !client.standard_flow {
+                return Ok(oauth_error(
+                    "unauthorized_client",
+                    "Client not enabled for password sign-in",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            let ip = client_ip(&headers);
+            let limit = st.cfg.rate_limit_interactive;
+            if let Some(wait) = crate::over_limit(&ip, crate::BUCKET_PASSWORD, limit) {
+                return Ok(crate::too_many_requests(wait));
+            }
+            let Some(realm_row) = store::get_realm(&mut conn, &realm).await? else {
+                return Ok(not_found());
+            };
+            let (user, amr) = match crate::flow::password_login(
+                &st,
+                &mut conn,
+                &realm_row,
+                &client.client_id,
+                &headers,
+                &f,
+            )
+            .await?
+            {
+                Ok(ok) => ok,
+                Err(resp) => return Ok(resp),
+            };
+            let (_, sess) = open_session(
+                &st,
+                &mut conn,
+                CookieJar::new(),
+                &headers,
+                &user,
+                &amr,
+                false,
+            )
+            .await?;
+            sqlx::query("UPDATE sessions SET clients = array_append(clients, $2) WHERE id = $1")
+                .bind(sess.id)
+                .bind(&client.client_id)
+                .execute(&mut *conn)
+                .await?;
+            let scopes = grant_scopes(&client, p(&f, "scope"));
+            let offline = scopes.iter().any(|s| s == "offline_access");
+            token_response(
+                &st,
+                &mut conn,
+                Issue {
+                    client: &client,
+                    user: &user,
+                    scopes,
+                    session: Some(&sess),
+                    nonce: None,
+                    family: None,
+                    offline,
+                },
+            )
+            .await
+        }
         other => Ok(oauth_error(
             "unsupported_grant_type",
             &format!("Unsupported grant_type: {other}"),
