@@ -16,9 +16,9 @@ This document tracks architectural constraints, legacy migration caveats, and de
 
 ---
 
-## 2. Social Identity Providers (Default Disabled)
+## 2. No social login, no redirect sign-in
 
-- Google, Microsoft, Apple, and GitHub OIDC/OAuth brokers are **disabled** in auth-service until real client IDs/secrets are supplied (`IDP_*` env or Admin REST). Only the generic OIDC broker path is tested end to end; the four presets haven't run against the real providers.
+- Every app signs in from its own form (ADR 0007), so there is no "Sign in with Google/Microsoft/Apple/GitHub" (it needs a redirect to the provider) and no "Sign in with Lokoon" for third-party sites. Passkeys work only for apps on `WEBAUTHN_RP_ID`'s domain whose origins are in `WEBAUTHN_ORIGINS`; native apps also need the domain-association files.
 
 ---
 

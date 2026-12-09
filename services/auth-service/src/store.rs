@@ -71,9 +71,7 @@ pub struct Client {
     pub public: bool,
     pub standard_flow: bool,
     pub service_accounts: bool,
-    pub redirect_uris: Vec<String>,
     pub web_origins: Vec<String>,
-    pub post_logout_uris: Vec<String>,
     pub default_scopes: Vec<String>,
     pub optional_scopes: Vec<String>,
     pub attributes: Value,
@@ -161,20 +159,6 @@ pub async fn get_session(conn: &mut PgConnection, id: Uuid) -> Result<Option<Ses
         .bind(id)
         .fetch_optional(conn)
         .await?)
-}
-
-pub async fn session_by_cookie(
-    conn: &mut PgConnection,
-    realm: &str,
-    cookie: &str,
-) -> Result<Option<Session>> {
-    Ok(
-        sqlx::query_as("SELECT * FROM sessions WHERE token_hash = $1 AND realm = $2")
-            .bind(crate::crypto::sha256_hex(cookie))
-            .bind(realm)
-            .fetch_optional(conn)
-            .await?,
-    )
 }
 
 pub fn session_alive(cfg: &Config, s: &Session) -> bool {

@@ -4,6 +4,31 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### No redirects at all; products registered by admins; passkeys in apps' forms (2026-12-09)
+Owner decision (ADR 0007): every app signs in from its own form, and products are registered by an admin
+instead of being hard-coded in auth-service.
+- **auth-service:** no authorization endpoint, auth codes, PKCE or login cookies (migration `0007_no_redirects.sql`
+  drops `auth_codes` and the clients' redirect/logout URL columns). Logout is `POST` with `id_token_hint` (204);
+  `post_logout_redirect_uri` and `redirectUris` are refused (400). Social login (the upstream-IdP broker) and
+  linked accounts are removed; their rows stay, unused.
+- **Products are registered apps:** the catalog seeds only the portal, console, user-service and IAM API. The
+  existing Places/Events/mobile clients keep their ids, secrets and roles as ordinary registered clients; their
+  audiences moved to the client attribute `audiences` (added to `aud`). `AUTH_CLIENT_{PLACES,EVENTS}_API_SECRET`,
+  `AUTH_LOKOON_{PLACES_WEB,EVENTS_WEB,MOBILE}_ORIGINS` and `IDP_*` are gone (ignored with a warning).
+- **Passkeys from the app's form:** `POST /realms/{realm}/login-actions/passkey` gives options, then the passkey
+  grant `urn:lokoon:params:oauth:grant-type:passkey` (amr `hwk`, counts as MFA). Added through the account API
+  (`POST /account/passkey`) or, when an admin requires one, during the password grant (`passkey_options` /
+  `passkey_state`). `mfa_required` says `passkey_available`. Ceremony state is sealed: bound to the user for
+  registration, single-use for sign-in. **`WEBAUTHN_RP_ID`** (e.g. `lokoon.com`) sets the domain passkeys belong
+  to; **`WEBAUTHN_ORIGINS`** lists app origins. Changing the RP ID orphans passkeys made under the old one.
+- **IAM API:** applications have no redirect fields (422 if sent; migration `0006_drop_redirect_columns`); origins,
+  scopes and `audiences` sync to auth-service. Admin console: "Web origin" and "Token audiences" instead of redirects.
+- **SDKs 0.4.0 (breaking, TypeScript):** `buildLoginUrl`, `handleCallback`, `buildLogoutUrl`, PKCE helpers and
+  `redirectUri` / `postLogoutRedirectUri` / `authorizationEndpoint` are removed; `logout()` returns nothing. New
+  `signInWithPasskey()`, `createPasskey()`, `getPasskey()`, `SignInError.passkeyAvailable` / `.passkey`. Apps on
+  0.3.0 that use discovery must upgrade (discovery has no `authorization_endpoint`). Python/Rust/Go: version only.
+- **Account portal:** "Sign in with a passkey", "Add a passkey"; linked social logins removed.
+
 ### Built-in apps have no redirect URLs (2026-12-09)
 The portal, admin console, Places, Events and mobile clients sign in with their own forms only. auth-service no
 longer registers redirect or post-logout URLs for them, so the redirect sign-in and logout redirect can't be used

@@ -32,10 +32,10 @@ GOOD=(
   -e "AUTH_PUBLIC_URL=$PUB"
   -e SMTP_HOST=smtp.prod-check.lokoon.com -e SMTP_FROM_ADDRESS=no-reply@lokoon.com
 )
-for c in ACCOUNT_PORTAL ADMIN_WEB EVENTS_WEB PLACES_WEB MOBILE; do
+for c in ACCOUNT_PORTAL ADMIN_WEB; do
   GOOD+=(-e "AUTH_LOKOON_${c}_ORIGINS=$APP")
 done
-for s in ADMIN_WEB EVENTS_API IAM_MGMT_API PLACES_API USER_SERVICE; do
+for s in ADMIN_WEB IAM_MGMT_API USER_SERVICE; do
   GOOD+=(-e "AUTH_CLIENT_${s}_SECRET=$(rnd)")
 done
 HARDEN=(--read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges --network "$NET")
@@ -54,7 +54,7 @@ expect_refusal "dev placeholders" -e SMTP_HOST=mailpit
 expect_refusal "AUTH_PLATFORM_ADMIN_SECRET" -e AUTH_PLATFORM_ADMIN_SECRET=dev_platform_admin_secret_change_me
 expect_refusal "not allowed in production" -e "AUTH_LOKOON_ADMIN_WEB_ORIGINS=http://localhost:3102"
 expect_refusal "AUTH_CLIENT_USER_SERVICE_SECRET is required" -e AUTH_CLIENT_USER_SERVICE_SECRET=
-expect_refusal "AUTH_CLIENT_PLACES_API_SECRET is a dev placeholder" -e AUTH_CLIENT_PLACES_API_SECRET=dev_places_api_secret_change_me
+expect_refusal "AUTH_CLIENT_ADMIN_WEB_SECRET is a dev placeholder" -e AUTH_CLIENT_ADMIN_WEB_SECRET=dev_admin_web_secret_change_me
 expect_refusal "SMS_GW_URL must be https" -e SMS_PROVIDERS=gw -e SMS_GW_TYPE=http -e SMS_GW_URL=http://sms.example.com/send
 
 docker run -d --name "$NAME" "${HARDEN[@]}" "${GOOD[@]}" "$IMAGE" >/dev/null

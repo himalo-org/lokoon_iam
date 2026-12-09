@@ -257,7 +257,8 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
             "name": "Lokoon Hotels",
             "client_type": "public",
             "auth_mode": "shared_sso",
-            "allowed_redirect_uris": ["http://localhost:3105/auth/callback"],
+            "allowed_origins": ["http://localhost:3105"],
+            "audiences": ["lokoon-hotels-api"],
         },
         headers=headers,
     )
@@ -266,6 +267,17 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
     assert shared_app["auth_mode"] == "shared_sso"
     assert shared_app["idp_realm"] == "lokoon"
     assert shared_app["idp_client_uuid"] is not None
+    # Signs in with its own form: an origin and token audiences, never redirect URLs.
+    hotels = idp_mock.clients[shared_app["idp_client_uuid"]]
+    assert hotels["webOrigins"] == ["http://localhost:3105"] and "redirectUris" not in hotels
+    assert hotels["attributes"]["audiences"] == ["lokoon-hotels-api"]
+    redirecting = await api_client.post(
+        "/api/v1/applications",
+        json={"client_id": "redirecting-web", "name": "Redirecting", "client_type": "public",
+              "allowed_redirect_uris": ["https://app.example/cb"]},
+        headers=headers,
+    )
+    assert redirecting.status_code == 422
 
     shared_cfg = (
         await api_client.get(f"/api/v1/applications/{shared_app['id']}/oidc-config", headers=headers)
@@ -283,7 +295,7 @@ async def test_application_shared_sso_vs_isolated_realm_and_external_modes(
             "client_type": "confidential",
             "auth_mode": "isolated_realm",
             "idp_realm": "partner-booking",
-            "allowed_redirect_uris": ["http://localhost:3200/callback"],
+            "allowed_origins": ["http://localhost:3200"],
         },
         headers=headers,
     )
@@ -371,9 +383,10 @@ async def test_application_changes_are_synced_to_idp(api_client: AsyncClient, to
 
     await patch({"status": "suspended"})
     assert idp_client["enabled"] is False  # suspended app can no longer log users in
-    await patch({"status": "active", "allowed_redirect_uris": ["https://places.example.org/cb"]})
+    await patch({"status": "active", "allowed_origins": ["https://places.example.org"], "audiences": ["places-api"]})
     assert idp_client["enabled"] is True
-    assert idp_client["redirectUris"] == ["https://places.example.org/cb"]
+    assert idp_client["webOrigins"] == ["https://places.example.org"]
+    assert idp_client["attributes"]["audiences"] == ["places-api"]
 
     await patch({"auth_mode": "external_independent"})
     assert idp_client["enabled"] is False  # central login switched off

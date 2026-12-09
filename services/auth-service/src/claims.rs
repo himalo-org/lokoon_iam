@@ -203,6 +203,20 @@ pub fn access_ttl(client: &Client, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
+/// The APIs a registered app's tokens are for: its `audiences` attribute (client ids), set by an
+/// admin. A JSON list, or one string separated by spaces, commas or `##`.
+pub fn audiences(client: &Client) -> Vec<String> {
+    match &client.attributes["audiences"] {
+        Value::Array(a) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(|s| crate::catalog::parse_url_list(&s.replace(' ', ",")))
+            .collect(),
+        Value::String(s) => crate::catalog::parse_url_list(&s.replace(' ', ",")),
+        _ => vec![],
+    }
+}
+
 pub struct AccessParams<'a> {
     pub issuer: &'a str,
     pub ttl: i64,
@@ -218,10 +232,11 @@ pub async fn access_claims(
 ) -> Result<Map<String, Value>> {
     let now = Utc::now().timestamp();
     let mut c = user_claims(conn, p.user, p.scopes, p.client).await?;
-    let mut aud: Vec<&str> = AUDIENCE_SCOPES
+    let mut aud: Vec<String> = AUDIENCE_SCOPES
         .iter()
         .filter(|(s, _)| p.scopes.iter().any(|x| x == s))
-        .map(|(_, a)| *a)
+        .map(|(_, a)| a.to_string())
+        .chain(audiences(p.client))
         .collect();
     aud.sort_unstable();
     aud.dedup();
@@ -265,9 +280,7 @@ mod tests {
             public: true,
             standard_flow: true,
             service_accounts: false,
-            redirect_uris: vec![],
             web_origins: vec![],
-            post_logout_uris: vec![],
             default_scopes: vec!["basic".into(), "profile".into()],
             optional_scopes: vec!["offline_access".into()],
             enabled: true,
@@ -311,6 +324,20 @@ mod tests {
         assert_eq!(access_ttl(&cl, 300), 900);
         cl.attributes = json!({ "access.token.lifespan": 5 });
         assert_eq!(access_ttl(&cl, 300), 300, "out of range falls back");
+    }
+
+    #[test]
+    fn audiences_attribute() {
+        let mut cl = client();
+        assert!(audiences(&cl).is_empty());
+        // The admin API stores attributes as lists; one value may hold several, any separator.
+        cl.attributes = json!({ "audiences": ["places-api events-api", "x##y,z"] });
+        assert_eq!(
+            audiences(&cl),
+            vec!["places-api", "events-api", "x", "y", "z"]
+        );
+        cl.attributes = json!({ "audiences": "solo" });
+        assert_eq!(audiences(&cl), vec!["solo"]);
     }
 
     #[test]

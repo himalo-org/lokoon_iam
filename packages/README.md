@@ -17,10 +17,12 @@ because GitHub Packages requires authentication even for public packages: any Gi
 ```
 
 ```sh
-pnpm add @himalo-org/auth-sdk@^0.3.0
+pnpm add @himalo-org/auth-sdk@^0.4.0
 ```
 
-Sign in from the app's own form; there is no redirect (`grant_type=password`, interactive clients only):
+Register the app first: an admin adds it in the admin console (Applications), with the web origin its
+sign-in form runs on and the APIs its tokens are for (audiences). Then sign in from the app's own
+form; there is no redirect sign-in at all (`grant_type=password`, interactive clients only):
 
 ```ts
 import { LokoonAuthClient, SignInError } from "@himalo-org/auth-sdk";
@@ -42,14 +44,28 @@ await auth.signIn({ phone: "+9779812345678", phoneCode: "123456" }); // instead 
 await auth.signIn({ username, password, sendPhoneCode: true });    // throws mfa_required: "We texted a code"
 await auth.signIn({ username, password, phoneCode: "654321" });
 await auth.forgotPassword(username);  // emails a reset link; same answer whether or not the account exists
+await auth.signInWithPasskey();       // "Sign in with a passkey": no username or password, counts as MFA
+// mfa_required with e.passkeyAvailable: offer signInWithPasskey() instead of a code.
+// action_required with e.passkey (an admin requires one): create it, then sign in again with it:
+//   await auth.signIn({ username, password, passkeyState: e.passkey.state,
+//                       passkeyCredential: await createPasskey(e.passkey.options) });
 await auth.logout();                  // revokes the refresh token and ends the server session
 ```
+
+Passkeys belong to the relying-party domain (`WEBAUTHN_RP_ID`, e.g. `lokoon.com`): any app page on
+that domain or a subdomain can create and use them once its origin is in `WEBAUTHN_ORIGINS`. Native
+apps need the domain-association files (Android `assetlinks.json`, iOS `apple-app-site-association`)
+on that domain.
 
 Any other client calls the same endpoints: `POST {issuer}/protocol/openid-connect/token` with
 `grant_type=password&client_id=…&username=…&password=…` (plus `otp`, `recovery_code`, `totp_secret`,
 `new_password`, `acr_values=2` for step-up), and `POST {issuer}/login-actions/forgot-password` `{"username": …}`.
+Passkey sign-in: `POST {issuer}/login-actions/passkey` returns `{options, passkey_state}`; run the
+WebAuthn ceremony with `options`, then `POST …/token` with
+`grant_type=urn:lokoon:params:oauth:grant-type:passkey&client_id=…&passkey_state=…&passkey_credential=<JSON>`.
 Signed-in users change sign-in methods with their access token plus `current_password`:
-`POST {issuer}/account/password`, `/account/totp`, `/account/recovery-codes` (account portal client tokens).
+`POST {issuer}/account/password`, `/account/totp`, `/account/recovery-codes`, `/account/passkey`
+(account portal client tokens).
 
 ## Python: `lokoon-auth-sdk` (+ its dependency `lokoon-iam-proto`)
 

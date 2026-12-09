@@ -1,4 +1,4 @@
-"""Apps' own sign-in forms: grant_type=password, with the login page's lockout and MFA rules."""
+"""Apps' own sign-in forms: grant_type=password, with lockout, MFA and required actions."""
 
 from __future__ import annotations
 
@@ -7,27 +7,22 @@ import time
 
 import httpx
 from conftest import (
+    APP,
+    APP_ORIGIN,
     BASE,
     MAX_FAILURES,
-    OIDC,
     PASSWORD,
     PORTAL,
     admin_token,
     create_user,
     follow_mail_link,
     mail_link,
+    password_grant,
     refresh,
     totp,
     unique_email,
 )
 from test_mfa_email import claims_of
-
-
-async def password_grant(c: httpx.AsyncClient, username: str, password: str = PASSWORD,
-                         client_id: str = PORTAL, **extra) -> httpx.Response:
-    return await c.post(f"{OIDC}/token", data={"grant_type": "password", "client_id": client_id,
-                                               "username": username, "password": password,
-                                               "scope": "openid", **extra})
 
 
 async def test_password_sign_in_issues_a_session(client):
@@ -156,7 +151,7 @@ async def test_admin_with_temporary_password_finishes_every_step_in_the_app(clie
     assert (await password_grant(client, username, new, otp=totp(secret, 1))).status_code == 200
 
 
-async def test_password_sign_in_gets_the_login_page_budget(client):
+async def test_password_sign_in_gets_the_interactive_budget(client):
     from test_hardening import INTERACTIVE_LIMIT
     _, username = await create_user(client, await admin_token(client))
     # The limiter counts per clock minute: don't let the burst straddle a minute boundary.
@@ -177,8 +172,8 @@ async def test_forgot_password_from_the_app(client):
     known = await client.post(url, json={"username": username})
     assert unknown.status_code == known.status_code == 202 and unknown.content == known.content
     # Apps call it from the browser: CORS for registered origins only.
-    pre = await client.options(url, headers={"Origin": "http://localhost:3101", "Access-Control-Request-Method": "POST"})
-    assert pre.headers.get("access-control-allow-origin") == "http://localhost:3101"
+    pre = await client.options(url, headers={"Origin": APP_ORIGIN, "Access-Control-Request-Method": "POST"})
+    assert pre.headers.get("access-control-allow-origin") == APP_ORIGIN
     evil = await client.options(url, headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
     assert "access-control-allow-origin" not in evil.headers
 
@@ -190,18 +185,21 @@ async def test_forgot_password_from_the_app(client):
     assert (await password_grant(client, username)).json()["error"] == "invalid_grant"
 
 
-async def test_built_in_apps_have_no_redirects(client):
-    """The built-in apps sign in with their own forms: no redirect sign-in, no logout redirect."""
-    for app in ("lokoon-account-portal", "lokoon-admin-web", "lokoon-places-web", "lokoon-events-web", "lokoon-mobile"):
-        page = await client.get(f"{OIDC}/auth", params={
-            "client_id": app, "redirect_uri": "http://localhost:3101/auth/callback", "response_type": "code",
-            "scope": "openid", "code_challenge": "x" * 43, "code_challenge_method": "S256"})
-        assert page.status_code == 400 and "redirect_uri" in page.text, app
-    _, username = await create_user(client, await admin_token(client))
-    tokens = (await password_grant(client, username)).json()
-    out = await client.get(f"{OIDC}/logout", params={
-        "id_token_hint": tokens["id_token"], "post_logout_redirect_uri": "http://localhost:3101"})
-    assert out.status_code == 400 and "location" not in out.headers
+async def test_apps_are_registered_without_redirects(client):
+    """Products are registered by a developer with an admin account; no client has redirect URLs."""
+    h = await admin_token(client)
+    reps = (await client.get(f"{BASE}/admin/realms/lokoon/clients", headers=h)).json()
+    assert reps and all("redirectUris" not in r for r in reps)
+    assert APP in {r["clientId"] for r in reps}
+    for asked in ({"redirectUris": ["https://app.example/cb"]},
+                  {"attributes": {"post.logout.redirect.uris": "https://app.example/*"}},
+                  {"webOrigins": ["https://app.example/cb"]}):
+        r = await client.post(f"{BASE}/admin/realms/lokoon/clients", headers=h,
+                              json={"clientId": "redirecting-app", "publicClient": True, **asked})
+        assert r.status_code == 400, asked
+    # A registered app's users sign in from its own form.
+    _, username = await create_user(client, h)
+    assert (await password_grant(client, username, client_id=APP)).status_code == 200
 
 
 async def test_sign_up_from_the_app(client):

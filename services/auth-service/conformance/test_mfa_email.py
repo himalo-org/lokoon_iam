@@ -1,182 +1,96 @@
-"""MFA (TOTP, recovery codes, step-up, mandatory admin enrollment) and the email flows."""
+"""MFA (mandatory admin enrollment, step-up) and the email links, all from an app's own form."""
 
 from __future__ import annotations
 
 import html
-import re
 
 import httpx
 import jwt
 import pytest
 
 from conftest import (
-    BASE, ISSUER, PASSWORD, PORTAL_CB, admin_token, create_user, exchange, follow_mail_link, form_action,
-    link, login, mail_link, pkce, query, start_auth, totp, unique_email,
+    APP, BASE, PASSWORD, admin_token, create_user, follow_mail_link, mail_link, password_grant, totp, unique_email,
 )
 
 MFA_ROLES = ["super_admin", "platform_admin", "security_admin", "iam_admin", "support_admin", "auditor"]
-TOTP_SECRET = re.compile(r'name="totpSecret" value="([^"]+)"')
 
 
 def claims_of(token: str) -> dict:
     return jwt.decode(token, options={"verify_signature": False})
 
 
-def issued_code(resp: httpx.Response) -> bool:
-    loc = resp.headers.get("location", "")
-    return resp.status_code in (302, 303) and loc.startswith(PORTAL_CB) and "code=" in loc
-
-
-async def enroll_totp(c: httpx.AsyncClient, resp: httpx.Response) -> tuple[str, httpx.Response]:
-    """Follow the forced CONFIGURE_TOTP redirect and complete the setup page."""
-    assert resp.status_code == 302 and "execution=CONFIGURE_TOTP" in resp.headers["location"], resp.text[:300]
-    setup = await c.get(resp.headers["location"])
-    secret = html.unescape(TOTP_SECRET.search(setup.text).group(1))
-    done = await c.post(form_action(setup.text, "auth-totp-settings-form"),
-                        data={"totp": totp(secret), "totpSecret": secret, "userLabel": "phone"})
-    return secret, done
-
-
 @pytest.mark.parametrize("role", MFA_ROLES)
-async def test_admin_roles_must_enroll_before_any_code(client, role):
-    headers = await admin_token(client)
-    _, username = await create_user(client, headers, roles=(role,))
-    resp = await login(client, username, PASSWORD, challenge=pkce()[1])
-    assert not issued_code(resp), f"{role}: password alone completed the login"
-    assert "execution=CONFIGURE_TOTP" in resp.headers["location"]
+async def test_admin_roles_must_enroll_before_any_token(client, role):
+    _, username = await create_user(client, await admin_token(client), roles=(role,))
+    resp = (await password_grant(client, username, client_id=APP)).json()
+    assert "access_token" not in resp, f"{role}: password alone signed in"
+    assert resp["required_actions"] == ["CONFIGURE_TOTP"]
 
 
-async def test_totp_enrollment_then_exactly_one_challenge(client):
-    headers = await admin_token(client)
-    _, username = await create_user(client, headers, roles=("security_admin",))
-    verifier, challenge = pkce()
-    secret, done = await enroll_totp(client, await login(client, username, PASSWORD, challenge=challenge))
-    assert issued_code(done)
-    tokens = (await exchange(client, query(done.headers["location"])["code"], verifier)).json()
-    claims = claims_of(tokens["access_token"])
+async def test_mfa_tokens_carry_acr_and_mfa_time(client):
+    _, username = await create_user(client, await admin_token(client), roles=("security_admin",))
+    secret = (await password_grant(client, username, client_id=APP)).json()["totp_secret"]
+    done = await password_grant(client, username, client_id=APP, totp_secret=secret, otp=totp(secret))
+    claims = claims_of(done.json()["access_token"])
     assert set(claims["amr"]) == {"pwd", "otp"} and claims["acr"] == "2" and "mfa_at" in claims
 
-    async with httpx.AsyncClient(base_url=BASE, timeout=30) as fresh:
-        resp = await login(fresh, username, PASSWORD, challenge=pkce()[1])
-        action = form_action(resp.text, "auth-otp-login-form")
-        assert resp.status_code == 200 and action
-        # The enrollment code can't be replayed; a wrong code is rejected.
-        assert (await fresh.post(action, data={"otp": totp(secret)})).status_code == 401
-        wrong = "000000" if totp(secret, 1) != "000000" else "111111"
-        assert (await fresh.post(action, data={"otp": wrong})).status_code == 401
-        done = await fresh.post(action, data={"otp": totp(secret, 1)})
-        assert issued_code(done), "expected a code after one OTP"
 
-
-async def test_recovery_codes_work_once(client):
-    headers = await admin_token(client)
-    _, username = await create_user(client, headers)
-    # A plain user adds TOTP from the account console, which hands out recovery codes.
-    resp = await login(client, username, PASSWORD, challenge=pkce()[1])
-    assert issued_code(resp)
-    setup = await client.get(f"{ISSUER}/account/console/totp")
-    secret = html.unescape(TOTP_SECRET.search(setup.text).group(1))
-    csrf = re.search(r'name="csrf" value="([^"]+)"', setup.text).group(1)
-    codes_page = await client.post(f"{ISSUER}/account/console/totp",
-                                   data={"totp": totp(secret), "totpSecret": secret, "csrf": csrf})
-    codes = re.findall(r"<li>([A-Z0-9]{5}-[A-Z0-9]{5})</li>", codes_page.text)
-    assert len(codes) == 10
-
-    for attempt, expect in ((codes[0], True), (codes[0], False)):
-        async with httpx.AsyncClient(base_url=BASE, timeout=30) as fresh:
-            page = await login(fresh, username, PASSWORD, challenge=pkce()[1])
-            done = await fresh.post(form_action(page.text, "auth-recovery-code-login-form"),
-                                    data={"recoveryCode": attempt.lower()})
-            assert issued_code(done) is expect
-
-
-async def test_step_up_asks_only_for_the_second_factor(client):
-    headers = await admin_token(client)
-    _, username = await create_user(client, headers, roles=("iam_admin",))
-    _, done = await enroll_totp(client, await login(client, username, PASSWORD, challenge=pkce()[1]))
-    assert issued_code(done)
-    # Existing MFA session: acr=mfa is satisfied silently.
-    again = await start_auth(client, challenge=pkce()[1], acr_values="mfa")
-    assert issued_code(again)
-
-    _, plain = await create_user(client, headers)
-    async with httpx.AsyncClient(base_url=BASE, timeout=30) as c2:
-        assert issued_code(await login(c2, plain, PASSWORD, challenge=pkce()[1]))
-        # Password-only session + step-up request: enroll a factor, no password prompt.
-        step = await start_auth(c2, challenge=pkce()[1], acr_values="mfa")
-        assert step.status_code == 302 and "execution=CONFIGURE_TOTP" in step.headers["location"]
+async def test_step_up_asks_for_a_second_factor(client):
+    _, plain = await create_user(client, await admin_token(client))
+    assert (await password_grant(client, plain, client_id=APP)).status_code == 200
+    # The app asks for MFA (acr_values): a user without a factor sets one up first.
+    step = (await password_grant(client, plain, client_id=APP, acr_values="mfa")).json()
+    assert step["required_actions"] == ["CONFIGURE_TOTP"]
 
 
 async def test_admin_execute_actions_email(client):
     headers = await admin_token(client)
     user_id, username = await create_user(client, headers)
-    r = await client.put(f"{BASE}/admin/realms/lokoon/users/{user_id}/execute-actions-email",
-                         headers=headers, json=["UPDATE_PASSWORD"])
+    url = f"{BASE}/admin/realms/lokoon/users/{user_id}/execute-actions-email"
+    redirect = await client.put(url, headers=headers, params={"redirect_uri": "https://app.example/"},
+                                json=["UPDATE_PASSWORD"])
+    assert redirect.status_code == 400
+    r = await client.put(url, headers=headers, json=["UPDATE_PASSWORD", "CONFIGURE_TOTP"])
     assert r.status_code == 204, r.text
+    link = await mail_link(f"{username}@example.com", "Update your account")
     async with httpx.AsyncClient(base_url=BASE, timeout=30) as browser:
-        page = await follow_mail_link(browser, await mail_link(f"{username}@example.com", "Update your account"))
-        assert page.status_code == 302 and "execution=UPDATE_PASSWORD" in page.headers["location"]
-        form = await browser.get(page.headers["location"])
-        new = "Brand-New-Passw0rd!"
-        same = await browser.post(form_action(form.text, "auth-passwd-update-form"),
-                                  data={"password-new": PASSWORD, "password-confirm": PASSWORD})
+        form = await browser.get(link)
+        assert form.status_code == 200 and 'id="auth-passwd-update-form"' in form.text
+        same = await browser.post(link, data={"password-new": PASSWORD, "password-confirm": PASSWORD})
         assert same.status_code == 400 and "used this password recently" in html.unescape(same.text)
-        done = await browser.post(form_action(form.text, "auth-passwd-update-form"),
-                                  data={"password-new": new, "password-confirm": new})
-        assert done.status_code == 200 and "account has been updated" in done.text
-    assert issued_code(await login(client, username, new, challenge=pkce()[1]))
+        new = "Brand-New-Passw0rd!"
+        done = await browser.post(link, data={"password-new": new, "password-confirm": new})
+        assert done.status_code == 200 and "Sign in to the app to finish" in done.text
+        assert (await browser.post(link, data={"password-new": new, "password-confirm": new})).status_code == 400
+    # The authenticator app is set up at the next sign-in, in the app.
+    pending = (await password_grant(client, username, new, client_id=APP)).json()
+    assert pending["required_actions"] == ["CONFIGURE_TOTP"]
 
 
 async def test_forgot_password_link_is_single_use(client):
-    headers = await admin_token(client)
-    _, username = await create_user(client, headers)
-    email = f"{username}@example.com"
-    page = await start_auth(client, challenge=pkce()[1])
-    forgot = await client.get(link(page.text, "login-actions/reset-credentials"))
-    sent = await client.post(form_action(forgot.text, "auth-reset-password-form"), data={"username": email})
-    assert "If an account exists" in sent.text
-    # Unknown accounts get the same answer.
-    other = await client.post(form_action(forgot.text, "auth-reset-password-form"),
-                              data={"username": unique_email()})
-    assert "If an account exists" in other.text
-
-    url = await mail_link(email, "Reset password")
-    assert (await client.get(url)).status_code == 200
+    _, username = await create_user(client, await admin_token(client))
+    url = f"{BASE}/realms/lokoon/login-actions/forgot-password"
+    assert (await client.post(url, json={"username": f"{username}@example.com"})).status_code == 202
+    link = await mail_link(f"{username}@example.com", "Reset password")
+    assert (await client.get(link)).status_code == 200
     new = "Reset-Passw0rd-123!"
-    done = await client.post(url, data={"password-new": new, "password-confirm": new})
+    done = await client.post(link, data={"password-new": new, "password-confirm": new})
     assert done.status_code == 200 and "password has been updated" in done.text
     again = "Reset-Passw0rd-456!"
-    assert (await client.post(url, data={"password-new": again, "password-confirm": again})).status_code == 400
-    async with httpx.AsyncClient(base_url=BASE, timeout=30) as fresh:
-        assert (await login(fresh, username, PASSWORD, challenge=pkce()[1])).status_code == 401
-        assert issued_code(await login(fresh, username, new, challenge=pkce()[1]))
+    assert (await client.post(link, data={"password-new": again, "password-confirm": again})).status_code == 400
+    assert (await password_grant(client, username, client_id=APP)).json()["error"] == "invalid_grant"
+    assert (await password_grant(client, username, new, client_id=APP)).status_code == 200
 
 
-async def test_magic_link_sign_in(client):
-    headers = await admin_token(client)
-    _, username = await create_user(client, headers)
-    verifier, challenge = pkce()
-    page = await start_auth(client, challenge=challenge)
-    form = await client.get(link(page.text, "login-actions/magic-link"))
-    await client.post(form_action(form.text, "auth-magic-link-form"), data={"username": username})
-    url = await mail_link(f"{username}@example.com", "Your sign-in link")
-    done = await follow_mail_link(client, url)
-    assert issued_code(done)
-    tokens = (await exchange(client, query(done.headers["location"])["code"], verifier)).json()
-    assert claims_of(tokens["access_token"])["amr"] == ["email"]
-    async with httpx.AsyncClient(base_url=BASE, timeout=30) as other:
-        reused = await other.post(url, data={"confirm": "1"})
-        assert reused.status_code == 400 and "invalid or has expired" in reused.text
-
-
-async def test_unverified_registration_cannot_finish(client):
+async def test_verify_email_link(client):
     email = unique_email()
-    page = await start_auth(client, challenge=pkce()[1])
-    reg = await client.get(link(page.text, "login-actions/registration"))
-    resp = await client.post(form_action(reg.text, "auth-register-form"), data={
-        "email": email, "password": PASSWORD, "password-confirm": PASSWORD})
-    assert resp.status_code == 302 and "execution=VERIFY_EMAIL" in resp.headers["location"]
-    waiting = await client.get(resp.headers["location"])
-    still = await client.post(form_action(waiting.text, "auth-verify-email-form"), data={"continue": "yes"})
-    assert still.status_code == 200 and "isn't verified yet" in html.unescape(still.text)
-    assert await mail_link(email, "Verify email")
+    made = await client.post(f"{BASE}/realms/lokoon/login-actions/register", json={"email": email, "password": PASSWORD})
+    assert made.status_code == 201
+    link = await mail_link(email, "Verify email")
+    page = await client.get(link)  # link scanners only GET: nothing happens yet
+    assert page.status_code == 200 and 'id="confirm-form"' in page.text
+    assert (await password_grant(client, email, client_id=APP)).json()["required_actions"] == ["VERIFY_EMAIL"]
+    done = await follow_mail_link(client, link)
+    assert "has been verified" in done.text
+    assert (await password_grant(client, email, client_id=APP)).status_code == 200
+    assert (await client.post(link, data={"confirm": "1"})).status_code == 400  # single use

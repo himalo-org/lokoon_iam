@@ -199,16 +199,6 @@ export interface IdpCredentialContainer {
   }>;
 }
 
-export interface IdpLinkedAccount {
-  providerAlias: string;
-  providerName: string;
-  displayName: string;
-  linkedUsername?: string;
-  social: boolean;
-  connected: boolean;
-  guiOrder?: string;
-}
-
 export interface IdpApplication {
   clientId: string;
   clientName?: string;

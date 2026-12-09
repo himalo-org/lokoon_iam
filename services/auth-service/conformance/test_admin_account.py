@@ -7,10 +7,7 @@ import secrets
 import httpx
 import jwt
 
-from conftest import (
-    APP, BASE, IAM_SECRET, OIDC, PASSWORD, PORTAL, PORTAL_CB, admin_token, create_user, exchange, login, pkce, query,
-)
-from test_app_sign_in import password_grant
+from conftest import APP, BASE, IAM_SECRET, OIDC, PORTAL, admin_token, create_user, password_grant
 
 ADMIN = f"{BASE}/admin/realms"
 
@@ -56,9 +53,7 @@ async def test_user_admin_lifecycle(client):
     assert (await client.get(f"{ADMIN}/lokoon/users/{user_id}", headers=h)).json()["firstName"] == "Grace"
 
     # Sessions show up, can be listed and ended by an admin.
-    verifier, challenge = pkce()
-    resp = await login(client, username, PASSWORD, challenge=challenge)
-    tokens = (await exchange(client, query(resp.headers["location"])["code"], verifier)).json()
+    tokens = (await password_grant(client, username, client_id=APP)).json()
     sessions = (await client.get(f"{ADMIN}/lokoon/users/{user_id}/sessions", headers=h)).json()
     assert len(sessions) == 1 and APP in sessions[0]["clients"].values()
     assert (await client.post(f"{ADMIN}/lokoon/users/{user_id}/logout", headers=h)).status_code == 204
@@ -66,15 +61,9 @@ async def test_user_admin_lifecycle(client):
                                                     "refresh_token": tokens["refresh_token"]})
     assert gone.json()["error"] == "invalid_grant"
 
-    # Disable blocks login; federated identity links round-trip; delete removes.
+    # Disable blocks sign-in (with the generic answer); delete removes.
     assert (await client.put(f"{ADMIN}/lokoon/users/{user_id}", headers=h, json={"enabled": False})).status_code == 204
-    async with httpx.AsyncClient(base_url=BASE, timeout=30) as other:
-        assert (await login(other, username, PASSWORD, challenge=pkce()[1])).status_code == 403
-    link = await client.post(f"{ADMIN}/lokoon/users/{user_id}/federated-identity/google", headers=h,
-                             json={"identityProvider": "google", "userId": f"g-{secrets.token_hex(4)}", "userName": "x"})
-    assert link.status_code == 204
-    assert (await client.get(f"{ADMIN}/lokoon/users/{user_id}/federated-identity", headers=h)).json()[0]["identityProvider"] == "google"
-    assert (await client.delete(f"{ADMIN}/lokoon/users/{user_id}/federated-identity/google", headers=h)).status_code == 204
+    assert (await password_grant(client, username, client_id=APP)).json()["error"] == "invalid_grant"
     assert (await client.delete(f"{ADMIN}/lokoon/users/{user_id}", headers=h)).status_code == 204
     assert (await client.get(f"{ADMIN}/lokoon/users/{user_id}", headers=h)).status_code == 404
 
@@ -93,8 +82,7 @@ async def test_roles_clients_and_secret_rotation(client):
     cid = f"svc-{secrets.token_hex(3)}"
     created = await client.post(f"{ADMIN}/lokoon/clients", headers=h, json={
         "clientId": cid, "publicClient": False, "serviceAccountsEnabled": True, "standardFlowEnabled": True,
-        "redirectUris": ["https://app.example/cb"], "webOrigins": ["+"],
-        "attributes": {"post.logout.redirect.uris": "https://app.example/*##+"}})
+        "webOrigins": ["https://app.example/"]})
     assert created.status_code == 201
     uuid = created.headers["location"].rsplit("/", 1)[-1]
     rep = (await client.get(f"{ADMIN}/lokoon/clients/{uuid}", headers=h)).json()
@@ -137,8 +125,7 @@ async def test_isolated_realms(client):
     assert claims["iss"] == f"{BASE}/realms/{realm}"
     # Users and tokens never cross realms.
     _, username = await create_user(client, h, realm=realm)
-    async with httpx.AsyncClient(base_url=BASE, timeout=30) as other:
-        assert (await login(other, username, PASSWORD, challenge=pkce()[1])).status_code == 401
+    assert (await password_grant(client, username, client_id=APP)).json()["error"] == "invalid_grant"
     assert (await client.get(f"{ADMIN}/lokoon/users", headers=tenant)).status_code == 401
     assert (await client.delete(f"{ADMIN}/{realm}", headers=h)).status_code == 204
     assert (await client.get(f"{BASE}/realms/{realm}/.well-known/openid-configuration")).status_code == 404
@@ -163,7 +150,7 @@ async def test_account_rest_api(client):
     assert {c["type"] for c in creds} >= {"password", "otp", "webauthn-passwordless"}
     apps = (await client.get(f"{acct}/applications", headers=bearer)).json()
     assert [a["clientId"] for a in apps] == [PORTAL] and apps[0]["inUse"]
-    assert (await client.get(f"{acct}/linked-accounts", headers=bearer)).status_code == 200
+    assert (await client.get(f"{acct}/linked-accounts", headers=bearer)).status_code == 404
 
     # A second device: ending "all other sessions" keeps the current one.
     async with httpx.AsyncClient(base_url=BASE, timeout=30) as phone:
@@ -174,11 +161,8 @@ async def test_account_rest_api(client):
     assert len(left) == 1 and left[0]["current"]
 
     # Tokens of other clients can't drive the account API: a registered third-party app, a service account.
-    verifier, challenge = pkce()
-    resp = await login(client, username, PASSWORD, challenge=challenge)
-    third = (await exchange(client, query(resp.headers["location"])["code"], verifier)).json()
+    third = (await password_grant(client, username, client_id=APP)).json()
     assert (await client.get(acct, headers={"Authorization": f"Bearer {third['access_token']}"})).status_code == 401
     sa = await admin_token(client, realm="lokoon", client_id="lokoon-iam-management-api", secret=IAM_SECRET)
     assert (await client.get(f"{acct}/sessions", headers=sa)).status_code == 401
     assert (await client.get(f"{acct}/sessions")).status_code == 401
-    assert PORTAL_CB

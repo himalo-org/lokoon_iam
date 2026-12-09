@@ -110,15 +110,12 @@ export function checkRouteAccess(
   return { allowed: true, session };
 }
 
-export interface RouteGuardOptions extends RouteRequirements {
-  currentPath?: string;
-}
+export type RouteGuardOptions = RouteRequirements;
 
 export interface RouteGuardDecision {
   allowed: boolean;
   reason?: RouteAccessDenialReason;
   missing?: string[];
-  loginUrl?: string;
   session: AuthSession | null;
 }
 
@@ -138,16 +135,8 @@ export function createRouteGuard(client: LokoonAuthClient, defaults: RouteRequir
     }
 
     if (!result.allowed && (result.reason === "unauthenticated" || result.reason === "expired")) {
-      // Only redirect-flow apps (OidcConfig.redirectUri) get a loginUrl; form apps show their own form.
-      const loginUrl = await client
-        .buildLoginUrl({ returnTo: merged.currentPath })
-        .then((r) => r.url, () => undefined);
-      return {
-        allowed: false,
-        reason: result.reason,
-        loginUrl,
-        session,
-      };
+      // The app shows its own sign-in form (there is no redirect sign-in).
+      return { allowed: false, reason: result.reason, session };
     }
 
     return {

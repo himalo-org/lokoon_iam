@@ -1,8 +1,8 @@
-//! Realms, clients, scopes and roles. Code-defined clients (ported from the old realm template)
-//! are upserted on every start. The built-in apps sign in with their own forms only: they have no
-//! redirect or post-logout URLs, just the browser origins allowed to call the API
-//! (AUTH_LOKOON_<CLIENT>_ORIGINS, JSON, comma or '##' list). Confidential-client secrets come from
-//! AUTH_CLIENT_*_SECRET. Apps registered through the Admin API may still use redirects.
+//! Realms, scopes and Lokoon IAM's own clients, upserted on every start: the account portal, the
+//! admin console and the IAM services. Products (Places, Events, ...) are not built in: a developer
+//! registers them with an admin account (Admin API / admin console). Every app signs in with its own
+//! form; there are no redirects. Browser origins come from AUTH_LOKOON_<CLIENT>_ORIGINS (JSON, comma
+//! or '##' list), confidential-client secrets from AUTH_CLIENT_*_SECRET.
 
 use anyhow::{bail, Result};
 use sqlx::PgConnection;
@@ -12,9 +12,9 @@ use crate::config::Config;
 use crate::crypto::{hash_password, sha256_hex};
 use crate::store::grant_roles;
 
+/// Lokoon IAM's own APIs. A registered product names its APIs in its client's `audiences`
+/// attribute instead (claims::audiences).
 pub const AUDIENCE_SCOPES: &[(&str, &str)] = &[
-    ("aud-places", "lokoon-places-api"),
-    ("aud-events", "lokoon-events-api"),
     ("aud-users", "lokoon-user-service"),
     ("aud-iam", "lokoon-iam-management-api"),
 ];
@@ -37,7 +37,6 @@ pub const BASE: &[&str] = &[
 pub const MASTER: &str = "master";
 pub const PLATFORM_ADMIN_CLIENT: &str = "lokoon-platform-admin";
 pub const REALM_MGMT: &str = "realm-management";
-pub const ACCOUNT_CONSOLE: &str = "account-console";
 /// Admin-API permissions (the IdP's realm-management client roles).
 pub const REALM_MGMT_ROLES: &[&str] = &[
     "realm-admin",
@@ -76,34 +75,6 @@ const REALM_ROLES: &[&str] = &[
     "user",
 ];
 pub const DEFAULT_USER_ROLES: &[&str] = &["user"];
-const CLIENT_ROLES: &[(&str, &[&str])] = &[
-    (
-        "lokoon-places-api",
-        &[
-            "places.admin",
-            "places.manager",
-            "places.editor",
-            "places.moderator",
-            "places.owner",
-            "places.contributor",
-            "places.traveler",
-        ],
-    ),
-    (
-        "lokoon-events-api",
-        &[
-            "events.admin",
-            "events.manager",
-            "events.moderator",
-            "events.organizer",
-            "events.finance",
-            "events.checkin_staff",
-            "events.support",
-            "events.attendee",
-        ],
-    ),
-];
-
 /// Dev browser origins: the app's localhost port, the Compose gateway, and its *.lokoon.local host.
 fn dev_origins(port: u16, host: &str) -> Vec<String> {
     vec![
@@ -162,64 +133,17 @@ fn specs() -> Vec<Spec> {
     };
     vec![
         browser(
-            "lokoon-places-web",
-            "PLACES_WEB",
-            true,
-            None,
-            with_base(&["aud-places", "aud-users", "places:read", "places:write"]),
-            vec![],
-            dev_origins(3000, "places"),
-        ),
-        browser(
-            "lokoon-events-web",
-            "EVENTS_WEB",
-            true,
-            None,
-            with_base(&["aud-events", "aud-users", "events:read", "events:write"]),
-            vec![],
-            dev_origins(3103, "events"),
-        ),
-        browser(
-            "lokoon-mobile",
-            "MOBILE",
-            true,
-            None,
-            with_base(&[
-                "aud-places",
-                "aud-events",
-                "aud-users",
-                "places:read",
-                "events:read",
-            ]),
-            vec![
-                "offline_access",
-                "places:write",
-                "events:write",
-                "users:read",
-                "users:write",
-            ],
-            // Expo web in dev; the native app makes no CORS requests.
-            vec![
-                "http://localhost:8081".into(),
-                "http://localhost:19006".into(),
-            ],
-        ),
-        browser(
             "lokoon-admin-web",
             "ADMIN_WEB",
             false,
             Some("AUTH_CLIENT_ADMIN_WEB_SECRET"),
             with_base(&[
-                "aud-places",
-                "aud-events",
                 "aud-users",
                 "aud-iam",
                 "iam:read",
                 "iam:write",
                 "users:read",
                 "users:write",
-                "places:read",
-                "events:read",
             ]),
             vec![],
             dev_origins(3102, "admin"),
@@ -232,32 +156,6 @@ fn specs() -> Vec<Spec> {
             with_base(&["aud-users", "aud-iam", "users:read", "users:write"]),
             vec![],
             dev_origins(3101, "account"),
-        ),
-        service(
-            "lokoon-places-api",
-            "AUTH_CLIENT_PLACES_API_SECRET",
-            &[
-                "aud-places",
-                "aud-users",
-                "places:read",
-                "places:write",
-                "users:read",
-                // Read users' push tokens from notification-service to send pushes.
-                "notifications:send",
-            ],
-        ),
-        service(
-            "lokoon-events-api",
-            "AUTH_CLIENT_EVENTS_API_SECRET",
-            &[
-                "aud-events",
-                "aud-users",
-                "events:read",
-                "events:write",
-                "users:read",
-                // Read users' push tokens from notification-service to send pushes.
-                "notifications:send",
-            ],
         ),
         service(
             "lokoon-user-service",
@@ -322,6 +220,27 @@ fn check_prod_urls(cfg: &Config, client: &str, urls: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Client settings this version no longer reads: redirect URLs, and products that are now
+/// registered in the admin console instead of being built in.
+fn warn_unused_settings(specs: &[Spec]) {
+    let used = |name: &str| {
+        specs.iter().any(|s| {
+            (!s.env.is_empty() && name.starts_with(&format!("AUTH_LOKOON_{}_", s.env)))
+                || s.secret_env == Some(name)
+        })
+    };
+    for (name, _) in std::env::vars() {
+        let client_setting = name.starts_with("AUTH_LOKOON_")
+            || (name.starts_with("AUTH_CLIENT_") && name.ends_with("_SECRET"));
+        let redirect = name.contains("REDIRECT_URIS") || name.contains("POST_LOGOUT_URIS");
+        if client_setting && (redirect || !used(&name)) {
+            tracing::warn!(
+                "{name} is ignored: apps sign in with their own forms (no redirects) and products are registered in the admin console"
+            );
+        }
+    }
+}
+
 pub struct ClientUpsert<'a> {
     pub realm: &'a str,
     pub client_id: &'a str,
@@ -329,9 +248,7 @@ pub struct ClientUpsert<'a> {
     pub public: bool,
     pub standard_flow: bool,
     pub service_accounts: bool,
-    pub redirect: Vec<String>,
     pub origins: Vec<String>,
-    pub logout: Vec<String>,
     pub scopes: Vec<String>,
     pub optional: Vec<String>,
 }
@@ -339,17 +256,16 @@ pub struct ClientUpsert<'a> {
 pub async fn upsert_managed_client(conn: &mut PgConnection, c: ClientUpsert<'_>) -> Result<()> {
     sqlx::query(
         "INSERT INTO clients (id, realm, client_id, name, secret_hash, public, standard_flow, service_accounts,
-            redirect_uris, web_origins, post_logout_uris, default_scopes, optional_scopes, managed)
-         VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,TRUE)
+            web_origins, default_scopes, optional_scopes, managed)
+         VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,TRUE)
          ON CONFLICT (realm, client_id) DO UPDATE SET secret_hash = EXCLUDED.secret_hash,
             public = EXCLUDED.public, standard_flow = EXCLUDED.standard_flow,
-            service_accounts = EXCLUDED.service_accounts, redirect_uris = EXCLUDED.redirect_uris,
-            web_origins = EXCLUDED.web_origins, post_logout_uris = EXCLUDED.post_logout_uris,
+            service_accounts = EXCLUDED.service_accounts, web_origins = EXCLUDED.web_origins,
             default_scopes = EXCLUDED.default_scopes, optional_scopes = EXCLUDED.optional_scopes,
             managed = TRUE",
     )
     .bind(Uuid::new_v4()).bind(c.realm).bind(c.client_id).bind(c.secret_hash).bind(c.public)
-    .bind(c.standard_flow).bind(c.service_accounts).bind(c.redirect).bind(c.origins).bind(c.logout)
+    .bind(c.standard_flow).bind(c.service_accounts).bind(c.origins)
     .bind(c.scopes).bind(c.optional)
     .execute(&mut *conn)
     .await?;
@@ -395,10 +311,9 @@ async fn ensure_role(
     Ok(())
 }
 
-/// What every realm gets: admin-permission roles, the account console client, default role.
+/// What every realm gets: admin-permission roles, the realm-management client, default role.
 pub async fn ensure_realm(
     conn: &mut PgConnection,
-    cfg: &Config,
     name: &str,
     display: &str,
     registration: bool,
@@ -428,28 +343,8 @@ pub async fn ensure_realm(
             public: false,
             standard_flow: false,
             service_accounts: false,
-            redirect: vec![],
             origins: vec![],
-            logout: vec![],
             scopes: vec![],
-            optional: vec![],
-        },
-    )
-    .await?;
-    let console = format!("{}/account/*", cfg.issuer(name));
-    upsert_managed_client(
-        conn,
-        ClientUpsert {
-            realm: name,
-            client_id: ACCOUNT_CONSOLE,
-            secret_hash: None,
-            public: true,
-            standard_flow: true,
-            service_accounts: false,
-            redirect: vec![console.clone()],
-            origins: vec![],
-            logout: vec![console],
-            scopes: BASE.iter().map(|s| s.to_string()).collect(),
             optional: vec![],
         },
     )
@@ -459,7 +354,7 @@ pub async fn ensure_realm(
 /// Idempotent seed. Runs inside the caller's transaction.
 pub async fn seed(conn: &mut PgConnection, cfg: &Config) -> Result<()> {
     // master: only the platform-admin service account (cross-realm admin, realm creation).
-    ensure_realm(conn, cfg, MASTER, "Master", false).await?;
+    ensure_realm(conn, MASTER, "Master", false).await?;
     ensure_role(conn, MASTER, None, "admin").await?;
     match &cfg.platform_admin_secret {
         Some(secret) => {
@@ -472,9 +367,7 @@ pub async fn seed(conn: &mut PgConnection, cfg: &Config) -> Result<()> {
                     public: false,
                     standard_flow: false,
                     service_accounts: true,
-                    redirect: vec![],
                     origins: vec![],
-                    logout: vec![],
                     scopes: vec!["basic".into(), "lokoon-roles".into()],
                     optional: vec![],
                 },
@@ -493,14 +386,9 @@ pub async fn seed(conn: &mut PgConnection, cfg: &Config) -> Result<()> {
     }
 
     let realm = cfg.realm.as_str();
-    ensure_realm(conn, cfg, realm, "Lokoon", true).await?;
+    ensure_realm(conn, realm, "Lokoon", true).await?;
     for r in REALM_ROLES {
         ensure_role(conn, realm, None, r).await?;
-    }
-    for (client, names) in CLIENT_ROLES {
-        for n in *names {
-            ensure_role(conn, realm, Some(client), n).await?;
-        }
     }
 
     for s in specs() {
@@ -527,14 +415,6 @@ pub async fn seed(conn: &mut PgConnection, cfg: &Config) -> Result<()> {
             None => vec![],
         };
         check_prod_urls(cfg, s.id, &origins)?;
-        for gone in ["REDIRECT_URIS", "POST_LOGOUT_URIS"] {
-            let name = format!("AUTH_LOKOON_{}_{gone}", s.env);
-            if !s.env.is_empty() && std::env::var(&name).is_ok_and(|v| !v.trim().is_empty()) {
-                tracing::warn!(
-                    "{name} is ignored: built-in apps sign in with their own form, no redirects"
-                );
-            }
-        }
         let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         upsert_managed_client(
             conn,
@@ -545,15 +425,14 @@ pub async fn seed(conn: &mut PgConnection, cfg: &Config) -> Result<()> {
                 public: s.public,
                 standard_flow: s.origins.is_some(),
                 service_accounts: s.sa,
-                redirect: vec![],
                 origins,
-                logout: vec![],
                 scopes: strs(&s.scopes),
                 optional: strs(&s.optional),
             },
         )
         .await?;
     }
+    warn_unused_settings(&specs());
     // Least privilege: the IAM API's service account may administer this realm only.
     let sa = ensure_service_account(conn, realm, "lokoon-iam-management-api").await?;
     let roles: Vec<(Option<&str>, &str)> = IAM_API_ADMIN_ROLES

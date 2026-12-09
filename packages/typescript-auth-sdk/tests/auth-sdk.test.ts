@@ -11,8 +11,6 @@ import {
   createAuthenticatedFetch,
   createIdpRealmConfig,
   createRouteGuard,
-  generateCodeChallenge,
-  generateCodeVerifier,
   hasAllPermissions,
   hasAllRoles,
   hasAllScopes,
@@ -22,6 +20,7 @@ import {
   hasRole,
   hasScope,
   isTokenExpired,
+  PASSKEY_GRANT,
 } from "../src/index.js";
 
 function makeJwt(claims: Record<string, unknown>): string {
@@ -50,23 +49,7 @@ function makeAccessClaims(overrides: Record<string, unknown> = {}): Record<strin
   };
 }
 
-describe("PKCE & JWT utilities", () => {
-  it("generates RFC 7636 S256 code verifier and challenge", async () => {
-    const verifier = generateCodeVerifier();
-    expect(verifier.length).toBeGreaterThanOrEqual(43);
-    expect(verifier).toMatch(/^[A-Za-z0-9_-]+$/);
-
-    const challenge = await generateCodeChallenge(verifier);
-    expect(challenge).toMatch(/^[A-Za-z0-9_-]+$/);
-    expect(challenge).not.toBe(verifier);
-
-    // Deterministic SHA-256 vector from RFC 7636 Appendix B
-    const knownChallenge = await generateCodeChallenge(
-      "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-    );
-    expect(knownChallenge).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
-  });
-
+describe("JWT utilities", () => {
   it("checks token expiration with skew", () => {
     const now = 1_000_000;
     expect(isTokenExpired(now + 20_000, 30, now)).toBe(true);
@@ -74,22 +57,11 @@ describe("PKCE & JWT utilities", () => {
   });
 });
 
-describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
+describe("LokoonAuthClient: the app's own sign-in form", () => {
   const issuer = "https://auth.lokoon.local/realms/lokoon";
 
   function createMockClient(customFetch?: typeof fetch) {
-    const innerStorage = new MemoryAuthStorage();
-    let expectedNonce: string | undefined;
-    const storage = {
-      getItem: (k: string) => innerStorage.getItem(k),
-      setItem: (k: string, v: string) => {
-        if (k === "pkce_state") {
-          expectedNonce = (JSON.parse(v) as { nonce: string }).nonce;
-        }
-        innerStorage.setItem(k, v);
-      },
-      removeItem: (k: string) => innerStorage.removeItem(k),
-    };
+    const storage = new MemoryAuthStorage();
     const fetchMock =
       customFetch ??
       vi.fn<typeof fetch>(async (input, init) => {
@@ -98,7 +70,6 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
           return new Response(
             JSON.stringify({
               issuer,
-              authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
               token_endpoint: `${issuer}/protocol/openid-connect/token`,
               end_session_endpoint: `${issuer}/protocol/openid-connect/logout`,
               revocation_endpoint: `${issuer}/protocol/openid-connect/revoke`,
@@ -109,18 +80,6 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
         if (url.endsWith("/token")) {
           const body = String(init?.body ?? "");
           const params = new URLSearchParams(body);
-          if (params.get("grant_type") === "authorization_code") {
-            return new Response(
-              JSON.stringify({
-                access_token: makeJwt(makeAccessClaims()),
-                refresh_token: "rt-1",
-                id_token: makeJwt({ sub: "user-123", iss: issuer, nonce: expectedNonce, exp: Math.floor(Date.now() / 1000) + 300 }),
-                token_type: "Bearer",
-                expires_in: 300,
-              }),
-              { status: 200, headers: { "content-type": "application/json" } }
-            );
-          }
           if (params.get("grant_type") === "password") {
             if (!params.get("otp")) {
               return new Response(JSON.stringify({ error: "mfa_required", error_description: "Enter the code" }), {
@@ -157,102 +116,25 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
     const client = new LokoonAuthClient({
       issuer,
       clientId: "lokoon-places-web",
-      redirectUri: "https://places.lokoon.local/auth/callback",
-      postLogoutRedirectUri: "https://places.lokoon.local/",
       storage,
       fetchFn: fetchMock,
     });
     return { client, fetchMock };
   }
 
-  it("builds login URL with PKCE S256 and handles code exchange callback", async () => {
-    const { client } = createMockClient();
-    const { url, state } = await client.buildLoginUrl({
-      scopes: ["openid", "profile", "places:read"],
-      returnTo: "/dashboard",
-    });
-
-    const authUrl = new URL(url);
-    expect(authUrl.searchParams.get("response_type")).toBe("code");
-    expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(authUrl.searchParams.get("code_challenge")).toBeTruthy();
-    expect(authUrl.searchParams.get("state")).toBe(state);
-
-    const { session, returnTo } = await client.handleCallback(
-      `https://places.lokoon.local/auth/callback?code=auth-code-1&state=${encodeURIComponent(state)}`
-    );
-    expect(returnTo).toBe("/dashboard");
-    expect(session.claims.sub).toBe("user-123");
-    expect(session.refreshToken).toBe("rt-1");
-    expect(client.isAuthenticated()).toBe(true);
-  });
-
-  it("rejects state mismatch (CSRF protection)", async () => {
-    const { client } = createMockClient();
-    await client.buildLoginUrl();
-    await expect(
-      client.handleCallback(
-        "https://places.lokoon.local/auth/callback?code=abc&state=tampered-state"
-      )
-    ).rejects.toMatchObject({ code: "state_mismatch" });
-  });
-
-  it("a forged callback does not cancel the pending login", async () => {
-    const { client } = createMockClient();
-    const { state } = await client.buildLoginUrl();
-    await expect(
-      client.handleCallback("https://places.lokoon.local/auth/callback?code=abc&state=forged")
-    ).rejects.toMatchObject({ code: "state_mismatch" });
-    const { session } = await client.handleCallback(
-      `https://places.lokoon.local/auth/callback?code=auth-code-1&state=${encodeURIComponent(state)}`
-    );
-    expect(session.claims.sub).toBe("user-123");
-  });
-
   it("rejects a discovery document naming another issuer (mix-up)", async () => {
     const { client } = createMockClient(async () =>
       new Response(
-        JSON.stringify({ issuer: "https://evil.example", authorization_endpoint: "https://evil.example/auth", token_endpoint: "https://evil.example/token" }),
+        JSON.stringify({ issuer: "https://evil.example", token_endpoint: "https://evil.example/token" }),
         { status: 200, headers: { "content-type": "application/json" } }
       )
     );
-    await expect(client.buildLoginUrl()).rejects.toMatchObject({ code: "discovery_invalid" });
-  });
-
-  it("rejects ID token missing nonce", async () => {
-    const { client } = createMockClient(async (input) => {
-      const url = String(input);
-      if (url.endsWith("/.well-known/openid-configuration")) {
-        return new Response(
-          JSON.stringify({
-            issuer,
-            authorization_endpoint: `${issuer}/auth`,
-            token_endpoint: `${issuer}/token`,
-          }),
-          { status: 200, headers: { "content-type": "application/json" } }
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          access_token: makeJwt(makeAccessClaims()),
-          id_token: makeJwt({ sub: "user-123", iss: issuer, exp: Math.floor(Date.now() / 1000) + 300 }),
-          token_type: "Bearer",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      );
-    });
-    const { state } = await client.buildLoginUrl();
-    await expect(
-      client.handleCallback(`https://places.lokoon.local/auth/callback?code=abc&state=${encodeURIComponent(state)}`)
-    ).rejects.toMatchObject({ code: "nonce_mismatch" });
+    await expect(client.signIn({ username: "a", password: "b" })).rejects.toMatchObject({ code: "discovery_invalid" });
   });
 
   it("coalesces concurrent silent refreshes and rotates refresh token", async () => {
     const { client, fetchMock } = createMockClient();
-    const { state } = await client.buildLoginUrl();
-    await client.handleCallback(
-      `https://places.lokoon.local/auth/callback?code=c1&state=${encodeURIComponent(state)}`
-    );
+    await client.signIn({ username: "ada", password: "pw", otp: "123456" });
 
     const [s1, s2, s3] = await Promise.all([
       client.silentRefresh(),
@@ -311,7 +193,6 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
       if (url.endsWith("/.well-known/openid-configuration")) {
         return json({
           issuer,
-          authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
           token_endpoint: `${issuer}/protocol/openid-connect/token`,
           end_session_endpoint: `${issuer}/protocol/openid-connect/logout`,
         });
@@ -348,22 +229,64 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
     expect((err as SignInError).code).toBe("account_exists");
   });
 
-  it("revokes token and clears session on logout", async () => {
+  it("revokes token and ends the server session on logout, without redirecting", async () => {
     const { client, fetchMock } = createMockClient();
     const events: string[] = [];
     client.subscribe((ev) => events.push(ev.type));
+    await client.signIn({ username: "ada", password: "pw", otp: "123456" });
 
-    const { state } = await client.buildLoginUrl();
-    await client.handleCallback(
-      `https://places.lokoon.local/auth/callback?code=c1&state=${encodeURIComponent(state)}`
-    );
-
-    const logoutUrl = await client.logout();
-    expect(logoutUrl).toContain("id_token_hint=");
-    expect(logoutUrl).toContain("post_logout_redirect_uri=");
+    expect(await client.logout()).toBeUndefined();
     expect(client.getSession()).toBeNull();
     expect(events).toContain("logged_out");
     expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/revoke"))).toBe(true);
+    const ended = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/logout"));
+    expect(String(ended?.[1]?.body)).not.toContain("post_logout_redirect_uri");
+  });
+
+  it("signs in with a passkey: options, the browser's prompt, then the passkey grant", async () => {
+    const forms: URLSearchParams[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return json({ issuer, token_endpoint: `${issuer}/protocol/openid-connect/token` });
+      }
+      if (url.endsWith("/login-actions/passkey")) {
+        return json({ options: { publicKey: { challenge: "Y2hhbGxlbmdl", rpId: "lokoon.com" } }, passkey_state: "st" });
+      }
+      forms.push(new URLSearchParams(String(init?.body)));
+      return json({ access_token: makeJwt(makeAccessClaims({ amr: ["hwk"] })), token_type: "Bearer", expires_in: 300 });
+    });
+    const assertion = { id: "cred", type: "public-key", response: {} };
+    const get = vi.fn(async () => ({ toJSON: () => assertion }));
+    vi.stubGlobal("PublicKeyCredential", {
+      parseCreationOptionsFromJSON: (o: unknown) => o,
+      parseRequestOptionsFromJSON: (o: unknown) => ({ parsed: o }),
+    });
+    vi.stubGlobal("navigator", { credentials: { get, create: vi.fn() } });
+    try {
+      const { client } = createMockClient(fetchMock);
+      const session = await client.signInWithPasskey();
+      expect(session.claims.amr).toEqual(["hwk"]);
+      expect(get).toHaveBeenCalledWith({ publicKey: { parsed: { challenge: "Y2hhbGxlbmdl", rpId: "lokoon.com" } } });
+      expect(forms[0].get("grant_type")).toBe(PASSKEY_GRANT);
+      expect(forms[0].get("passkey_state")).toBe("st");
+      expect(JSON.parse(forms[0].get("passkey_credential")!)).toEqual(assertion);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports a passkey offered as second factor or required by an admin", () => {
+    const offered = new SignInError("mfa_required", "x", 400, { passkey_available: true });
+    expect(offered.passkeyAvailable).toBe(true);
+    const required = new SignInError("action_required", "x", 400, {
+      required_actions: ["webauthn-register-passwordless"],
+      passkey_options: { publicKey: { challenge: "c" } },
+      passkey_state: "s",
+    });
+    expect(required.passkey).toEqual({ options: { publicKey: { challenge: "c" } }, state: "s" });
   });
 });
 
@@ -372,11 +295,7 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
     const client = new LokoonAuthClient({
       issuer: "https://auth.lokoon.local/realms/lokoon",
       clientId: "lokoon-places-web",
-      redirectUri: "https://places.lokoon.local/cb",
-      endpoints: {
-        authorizationEndpoint: "https://auth.lokoon.local/auth",
-        tokenEndpoint: "https://auth.lokoon.local/token",
-      },
+      endpoints: { tokenEndpoint: "https://auth.lokoon.local/token" },
     });
 
     const guard = createRouteGuard(client, {
@@ -385,10 +304,9 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
       scopes: ["places:read"],
     });
 
-    const unauth = await guard({ currentPath: "/places/new" });
+    const unauth = await guard();
     expect(unauth.allowed).toBe(false);
     expect(unauth.reason).toBe("unauthenticated");
-    expect(unauth.loginUrl).toContain("https://auth.lokoon.local/auth");
 
     const claims = makeAccessClaims();
     client.saveSession({
@@ -468,11 +386,7 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
     const client = new LokoonAuthClient({
       issuer: "https://auth.lokoon.local/realms/lokoon",
       clientId: "lokoon-places-web",
-      redirectUri: "https://places.lokoon.local/cb",
-      endpoints: {
-        authorizationEndpoint: "https://auth.lokoon.local/auth",
-        tokenEndpoint: "https://auth.lokoon.local/token",
-      },
+      endpoints: { tokenEndpoint: "https://auth.lokoon.local/token" },
       fetchFn: fetchMock,
     });
     const oldToken = makeJwt(makeAccessClaims({ jti: "old-access" }));
@@ -511,11 +425,7 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
     const client = new LokoonAuthClient({
       issuer: "https://auth.lokoon.local/realms/lokoon",
       clientId: "lokoon-places-web",
-      redirectUri: "https://places.lokoon.local/cb",
-      endpoints: {
-        authorizationEndpoint: "https://auth.lokoon.local/auth",
-        tokenEndpoint: "https://auth.lokoon.local/token",
-      },
+      endpoints: { tokenEndpoint: "https://auth.lokoon.local/token" },
     });
     const authedFetch = createAuthenticatedFetch(client);
     await expect(authedFetch("https://api.lokoon.local/me")).rejects.toBeInstanceOf(AuthSdkError);
@@ -526,14 +436,13 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
       baseUrl: "http://localhost:8005/",
       realm: "partner-booking",
       clientId: "partner-booking-web",
-      redirectUri: "http://localhost:3200/auth/callback",
     });
     expect(cfg.issuer).toBe("http://localhost:8005/realms/partner-booking");
     expect(cfg.endpoints?.jwksUri).toBe(
       "http://localhost:8005/realms/partner-booking/protocol/openid-connect/certs"
     );
-    expect(cfg.endpoints?.authorizationEndpoint).toBe(
-      "http://localhost:8005/realms/partner-booking/protocol/openid-connect/auth"
+    expect(cfg.endpoints?.tokenEndpoint).toBe(
+      "http://localhost:8005/realms/partner-booking/protocol/openid-connect/token"
     );
   });
 });
@@ -557,8 +466,7 @@ describe("401 retry and refresh resilience", () => {
     const client = new LokoonAuthClient({
       issuer: "https://auth.lokoon.local/realms/lokoon",
       clientId: "lokoon-places-web",
-      redirectUri: "https://places.lokoon.local/cb",
-      endpoints: { authorizationEndpoint: "https://auth.lokoon.local/auth", tokenEndpoint: tokenUrl },
+      endpoints: { tokenEndpoint: tokenUrl },
       fetchFn,
     });
     client.saveSession({

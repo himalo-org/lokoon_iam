@@ -2,7 +2,8 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { KeyRound, Link2, Trash2 } from "lucide-react";
+import { KeyRound, Trash2 } from "lucide-react";
+import { createPasskey } from "@himalo-org/auth-sdk";
 import { useAccountAuth } from "@/components/providers";
 import { extractErrorMessage, formatDateTime } from "@/lib/utils";
 
@@ -15,11 +16,6 @@ export default function SecurityPage() {
     queryFn: () => api.getIdpCredentials(),
   });
 
-  const linkedQuery = useQuery({
-    queryKey: ["account", "linked-accounts"],
-    queryFn: () => api.getLinkedAccounts(),
-  });
-
   const appsQuery = useQuery({
     queryKey: ["account", "applications"],
     queryFn: () => api.getConnectedApplications(),
@@ -28,11 +24,6 @@ export default function SecurityPage() {
   const deleteCredentialMutation = useMutation({
     mutationFn: (credentialId: string) => api.deleteIdpCredential(credentialId),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["account", "credentials"] }),
-  });
-
-  const unlinkMutation = useMutation({
-    mutationFn: (alias: string) => api.unlinkSocialAccount(alias),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["account", "linked-accounts"] }),
   });
 
   const revokeConsentMutation = useMutation({
@@ -46,7 +37,7 @@ export default function SecurityPage() {
         <div>
           <h1 className="text-lg font-semibold text-slate-900">Security, MFA &amp; Passkeys</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Manage passwords, TOTP authenticators, WebAuthn passkeys, and social logins.
+            Manage your password, authenticator app, passkeys and phone number.
           </p>
         </div>
       </div>
@@ -121,43 +112,6 @@ export default function SecurityPage() {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex items-center gap-2">
-          <Link2 className="h-5 w-5 text-indigo-600" />
-          <h2 className="text-base font-semibold text-slate-900">Linked Social Logins</h2>
-        </div>
-
-        {linkedQuery.isError ? (
-          <p className="mt-3 text-sm text-amber-700">
-            Unable to load linked accounts ({extractErrorMessage(linkedQuery.error)}).
-          </p>
-        ) : (linkedQuery.data ?? []).length === 0 ? (
-          <p className="mt-3 text-sm text-slate-500">No external identity providers configured.</p>
-        ) : (
-          <div className="mt-4 divide-y divide-slate-100">
-            {(linkedQuery.data ?? []).map((acc) => (
-              <div key={acc.providerAlias} className="flex items-center justify-between py-3 text-sm">
-                <div>
-                  <div className="font-medium text-slate-900">{acc.displayName}</div>
-                  <div className="text-xs text-slate-500">
-                    {acc.connected ? `Connected as ${acc.linkedUsername ?? acc.providerAlias}` : "Not connected"}
-                  </div>
-                </div>
-                {acc.connected && (
-                  <button
-                    type="button"
-                    onClick={() => unlinkMutation.mutate(acc.providerAlias)}
-                    className="rounded-lg border border-rose-200 px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
-                  >
-                    Unlink
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <h2 className="text-base font-semibold text-slate-900">Connected Applications</h2>
         {appsQuery.isError ? (
           <p className="mt-3 text-sm text-amber-700">
@@ -199,7 +153,15 @@ const field =
 const button =
   "rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60";
 
-/** Password, authenticator app and recovery codes, all in the portal. */
+/** A readable default name for a new passkey, e.g. "Chrome on Windows". */
+function passkeyLabel(): string {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
+  const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Mac OS/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
+}
+
+/** Password, authenticator app, recovery codes and passkeys, all in the portal. */
 function SignInMethods() {
   const { api } = useAccountAuth();
   const queryClient = useQueryClient();
@@ -212,7 +174,7 @@ function SignInMethods() {
   const [error, setError] = useState<string | null>(null);
 
   const run = useMutation({
-    mutationFn: async (action: "password" | "totp-start" | "totp-finish" | "recovery") => {
+    mutationFn: async (action: "password" | "totp-start" | "totp-finish" | "recovery" | "passkey") => {
       setError(null);
       setNotice(null);
       if (action === "password") {
@@ -229,6 +191,12 @@ function SignInMethods() {
         setNotice("Authenticator app added.");
       } else if (action === "recovery") {
         setCodes((await api.newRecoveryCodes(current)).recovery_codes);
+      } else if (action === "passkey") {
+        // The browser's prompt runs on this page: its origin is in auth-service's WEBAUTHN_ORIGINS.
+        const start = await api.startPasskeySetup(current);
+        const credential = await createPasskey(start.options);
+        await api.finishPasskeySetup(start.passkey_state, credential, passkeyLabel());
+        setNotice("Passkey added. You can now sign in with it, without a password.");
       }
       void queryClient.invalidateQueries({ queryKey: ["account", "credentials"] });
     },
@@ -285,6 +253,10 @@ function SignInMethods() {
           <button type="button" className={button} disabled={run.isPending || !current}
             onClick={() => run.mutate("recovery")}>
             New recovery codes
+          </button>
+          <button type="button" className={button} disabled={run.isPending || !current}
+            onClick={() => run.mutate("passkey")}>
+            Add a passkey
           </button>
         </div>
       )}

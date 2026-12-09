@@ -19,9 +19,10 @@ client URLs).
 | `AUTH_PLATFORM_ADMIN_SECRET` | dev value; unset in production | Master-realm `lokoon-platform-admin` client (cross-realm admin) |
 | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` | – | First platform admin, created once |
 | `AUTH_CLIENT_<NAME>_SECRET` | dev values | Secrets of the seeded confidential clients |
-| `AUTH_LOKOON_<CLIENT>_ORIGINS` | localhost dev origins | Browser origins allowed to call the sign-in API (JSON list, comma or `##` separated; the older `_WEB_ORIGINS` name still works). The built-in apps (`ACCOUNT_PORTAL`, `ADMIN_WEB`, `PLACES_WEB`, `EVENTS_WEB`, `MOBILE`) sign in with their own forms: they have no redirect or post-logout URLs, and `_REDIRECT_URIS` / `_POST_LOGOUT_URIS` are ignored (a warning is logged) |
+| `AUTH_LOKOON_<CLIENT>_ORIGINS` | localhost dev origins | Browser origins allowed to call the sign-in API (JSON list, comma or `##` separated; the older `_WEB_ORIGINS` name still works). Only the built-in apps (`ACCOUNT_PORTAL`, `ADMIN_WEB`); products are registered by an admin in the admin console. No app has redirect or post-logout URLs (ADR 0007); leftover `_REDIRECT_URIS` / `_POST_LOGOUT_URIS` and the old `PLACES_WEB` / `EVENTS_WEB` / `MOBILE` settings are ignored with a warning |
 | `ACCOUNT_PORTAL_URL` | – | Link target in emails and pages |
-| `WEBAUTHN_EXTRA_ORIGINS` | – | Additional passkey origins (comma separated) |
+| `WEBAUTHN_RP_ID` | `AUTH_PUBLIC_URL`'s host | Domain passkeys belong to; set the parent domain (e.g. `lokoon.com`) so apps on its subdomains can use them. Must be `AUTH_PUBLIC_URL`'s host or a parent of it |
+| `WEBAUTHN_ORIGINS` | – (Compose: `http://localhost:3101`) | App origins (comma separated) whose own sign-in forms create and use passkeys. The older `WEBAUTHN_EXTRA_ORIGINS` still works |
 
 ## Tokens and sessions (seconds)
 
@@ -30,7 +31,6 @@ client URLs).
 | `ACCESS_TOKEN_TTL` | `300` | Realm default; a client can override it (see below) |
 | `SSO_IDLE_TTL` / `SSO_MAX_TTL` | `1800` / `28800` | Browser session idle / absolute lifetime |
 | `OFFLINE_IDLE_TTL` | `2592000` | Offline (refresh) token idle lifetime |
-| `AUTH_CODE_TTL` | `60` | Authorization code |
 | `ACTION_TOKEN_TTL` | `43200` | Email links (verify, reset, magic link) |
 | `RECENT_AUTH_SECONDS` | `600` | Credential changes in the account console need a login at most this old |
 | `SIGNING_KEY_ROTATION_DAYS` | `90` | New signing key after N days (0 = never). The old key stays in JWKS for another N days, then is deleted. Replicas pick up new keys within 60 s |

@@ -1,37 +1,58 @@
-//! Passkeys (WebAuthn, webauthn-rs): passwordless first factor, second factor, and registration.
-//! Ceremony state is sealed (HMAC) into the form action URL; nothing is stored until it succeeds.
+//! Passkeys (WebAuthn, webauthn-rs) from apps' own forms. A passkey is bound to the relying-party
+//! id (WEBAUTHN_RP_ID, e.g. lokoon.com), so every app on that domain or its subdomains that is
+//! listed in WEBAUTHN_ORIGINS can create and use it. Ceremony state is sealed (HMAC) and handed to
+//! the app, which sends it back with the authenticator's answer; nothing is stored until then.
+//!
+//! - Sign in: `POST /realms/{r}/login-actions/passkey` gives the options, then the token endpoint's
+//!   passkey grant (`flow::passkey_login`) checks the answer.
+//! - Add one: the account API (`POST /realms/{r}/account/passkey`), or the password grant when an
+//!   admin requires a passkey.
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Form, Router};
-use axum_extra::extract::cookie::CookieJar;
+use axum::extract::{Path, State};
+use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::{Json, Router};
 use serde_json::{json, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    DiscoverableAuthentication, DiscoverableKey, Passkey, PasskeyAuthentication,
-    PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
+    DiscoverableAuthentication, DiscoverableKey, Passkey, PasskeyRegistration, PublicKeyCredential,
+    RegisterPublicKeyCredential,
 };
 
 use crate::crypto;
-use crate::flow::{advance, flow_url, open_flow, Flow, REGISTER_PASSKEY};
-use crate::oidc::{p, AppState, Params, St, R};
-use crate::pages::{message, render, WEBAUTHN_JS};
+use crate::flow::REGISTER_PASSKEY;
+use crate::oidc::{no_store, not_found, AppState, St, R};
 use crate::store::{self, User, PASSKEY};
 
 const STATE_TTL: i64 = 300;
 
-fn seal<T: serde::Serialize>(st: &AppState, v: &T) -> String {
-    crypto::seal(json!({ "v": v }), &st.cfg.secret_key, "webauthn", STATE_TTL)
+/// `owner`: the user a registration is for ("" for sign-in, where the passkey says whose it is).
+fn seal<T: serde::Serialize>(st: &AppState, v: &T, owner: &str) -> String {
+    let body = json!({ "v": v, "u": owner });
+    crypto::seal(body, &st.cfg.secret_key, "webauthn", STATE_TTL)
 }
 
-fn unseal<T: serde::de::DeserializeOwned>(st: &AppState, s: &str) -> Option<T> {
+fn unseal<T: serde::de::DeserializeOwned>(st: &AppState, s: &str, owner: &str) -> Option<T> {
     crypto::open(s, &st.cfg.secret_key, "webauthn")
+        .filter(|v| v["u"] == owner)
         .and_then(|v| serde_json::from_value(v["v"].clone()).ok())
+}
+
+/// A sign-in challenge answers once: many passkeys don't count signatures, so without this a
+/// captured (state, answer) pair would sign in again until the state expires.
+async fn use_once(conn: &mut PgConnection, sealed: &str) -> anyhow::Result<bool> {
+    let r = sqlx::query(
+        "INSERT INTO used_action_tokens (jti, expires_at) VALUES ($1, now() + make_interval(secs => $2))
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(format!("webauthn:{}", crypto::sha256_hex(sealed)))
+    .bind(STATE_TTL as f64)
+    .execute(conn)
+    .await?;
+    Ok(r.rows_affected() == 1)
 }
 
 pub async fn passkeys(
@@ -48,35 +69,6 @@ pub async fn passkeys(
                 .map(|k| (c.id, k))
         })
         .collect())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn page(
-    mode: &str,
-    heading: &str,
-    text: &str,
-    options: &Value,
-    action: &str,
-    csrf: Option<&str>,
-    back_url: Option<&str>,
-    error: &str,
-) -> Response {
-    let button = if mode == "register" {
-        "Create passkey"
-    } else {
-        "Use passkey"
-    };
-    // JSON inside <script type="application/json">: neutralise "</" so it can't close the tag.
-    let options = options.to_string().replace("</", "<\\/");
-    render(
-        "passkey.html",
-        if error.is_empty() {
-            StatusCode::OK
-        } else {
-            StatusCode::BAD_REQUEST
-        },
-        minijinja::context! { title => heading, heading, text, options, action, csrf, back_url, mode, button, error },
-    )
 }
 
 /// Registration options + sealed state.
@@ -107,7 +99,7 @@ pub async fn reg_start(
         sel["residentKey"] = "required".into();
         sel["requireResidentKey"] = true.into();
     }
-    Ok((options, seal(st, &state)))
+    Ok((options, seal(st, &state, &user.id.to_string())))
 }
 
 /// Verifies the authenticator's answer and stores the passkey. Err(msg) for user-facing failures.
@@ -119,7 +111,8 @@ pub async fn reg_finish(
     credential: &str,
     label: &str,
 ) -> anyhow::Result<Result<(), &'static str>> {
-    let Some(state) = unseal::<PasskeyRegistration>(st, sealed) else {
+    let owner = user.id.to_string();
+    let Some(state) = unseal::<PasskeyRegistration>(st, sealed, &owner) else {
         return Ok(Err("The passkey request expired. Try again."));
     };
     let Ok(reg) = serde_json::from_str::<RegisterPublicKeyCredential>(credential) else {
@@ -150,193 +143,59 @@ async fn save_counter(conn: &mut PgConnection, id: Uuid, key: &Passkey) -> anyho
     Ok(())
 }
 
-/// Required action `webauthn-register-passwordless` inside the login flow.
-pub async fn register_in_flow(
-    st: &AppState,
-    conn: &mut PgConnection,
-    jar: CookieJar,
-    headers: &HeaderMap,
-    mut flow: Flow,
-    user: &User,
-    form: Option<Params>,
-) -> R {
-    let text = "Your account requires a passkey. Use your device's screen lock, fingerprint or security key.";
-    let show = |st: &AppState, opts: &Value, state: &str, flow: &Flow, err: &str| {
-        let action = flow_url(
-            &st.cfg,
-            flow,
-            "required-action",
-            &[("execution", Some(REGISTER_PASSKEY)), ("w", Some(state))],
-        );
-        page(
-            "register",
-            "Create a passkey",
-            text,
-            opts,
-            &action,
-            None,
-            None,
-            err,
-        )
-    };
-    if let Some(f) = form {
-        let w = f.get("w").cloned().unwrap_or_default();
-        match reg_finish(st, conn, user, &w, p(&f, "credential"), p(&f, "userLabel")).await? {
-            Ok(()) => {
-                flow.done.push(REGISTER_PASSKEY.into());
-                flow.amr.push("hwk".into());
-                return advance(st, conn, jar, headers, flow).await;
-            }
-            Err(msg) => {
-                let (opts, state) = reg_start(st, conn, user).await?;
-                return Ok(show(st, &opts, &state, &flow, msg));
-            }
-        }
+/// Options for "Sign in with a passkey" (no username: the passkey says whose it is).
+async fn sign_in_options(State(st): St, Path(realm): Path<String>) -> R {
+    if !crate::oidc::realm_exists(&st, &realm).await? {
+        return Ok(not_found());
     }
-    let (opts, state) = reg_start(st, conn, user).await?;
-    Ok(show(st, &opts, &state, &flow, ""))
-}
-
-// ---------- sign-in with a passkey (first or second factor) ----------
-
-async fn login_get(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-) -> R {
-    let flow = match open_flow(&st.cfg, &realm, &jar, p(&q, "s")) {
-        Ok(f) => f,
-        Err(r) => return Ok(r),
-    };
-    let mut conn = st.pool.acquire().await?;
-    let (opts, state) = match flow.uid {
-        Some(uid) => {
-            let keys: Vec<Passkey> = passkeys(&mut conn, uid)
-                .await?
-                .into_iter()
-                .map(|(_, k)| k)
-                .collect();
-            if keys.is_empty() {
-                return Ok(message(
-                    "We are sorry...",
-                    "No passkey is registered for this account.",
-                    StatusCode::BAD_REQUEST,
-                ));
-            }
-            let (rcr, s) = st.webauthn.start_passkey_authentication(&keys)?;
-            (serde_json::to_value(rcr)?, seal(&st, &s))
-        }
-        None => {
-            let (rcr, s) = st.webauthn.start_discoverable_authentication()?;
-            (serde_json::to_value(rcr)?, seal(&st, &s))
-        }
-    };
-    let action = flow_url(&st.cfg, &flow, "passkey", &[("w", Some(&state))]);
-    let back = flow_url(
-        &st.cfg,
-        &flow,
-        if flow.uid.is_some() {
-            "otp"
-        } else {
-            "authenticate"
-        },
-        &[],
-    );
-    Ok(page(
-        "authenticate",
-        "Sign in with a passkey",
-        "Use the passkey saved on this device or your security key.",
-        &opts,
-        &action,
-        None,
-        Some(&back),
-        "",
+    let (options, state) = st.webauthn.start_discoverable_authentication()?;
+    Ok(no_store(
+        Json(json!({ "options": options, "passkey_state": seal(&st, &state, "") })).into_response(),
     ))
 }
 
-async fn login_post(
-    State(st): St,
-    Path(realm): Path<String>,
-    Query(q): Query<Params>,
-    jar: CookieJar,
-    headers: HeaderMap,
-    Form(f): Form<Params>,
-) -> R {
-    let mut flow = match open_flow(&st.cfg, &realm, &jar, p(&q, "s")) {
-        Ok(fl) => fl,
-        Err(r) => return Ok(r),
+/// The passkey grant's check: the user whose passkey answered, or None.
+pub async fn verify_sign_in(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &str,
+    sealed: &str,
+    credential: &str,
+) -> anyhow::Result<Option<User>> {
+    let (Some(state), Ok(cred)) = (
+        unseal::<DiscoverableAuthentication>(st, sealed, ""),
+        serde_json::from_str::<PublicKeyCredential>(credential),
+    ) else {
+        return Ok(None);
     };
-    let fail = || {
-        message(
-            "We are sorry...",
-            "The passkey could not be verified. Go back and try again.",
-            StatusCode::UNAUTHORIZED,
-        )
+    let Ok((uid, _)) = st.webauthn.identify_discoverable_authentication(&cred) else {
+        return Ok(None);
     };
-    let Ok(cred) = serde_json::from_str::<PublicKeyCredential>(p(&f, "credential")) else {
-        return Ok(fail());
+    let keys = passkeys(conn, uid).await?;
+    let dk: Vec<DiscoverableKey> = keys.iter().map(|(_, k)| k.into()).collect();
+    let Ok(result) = st
+        .webauthn
+        .finish_discoverable_authentication(&cred, state, &dk)
+    else {
+        return Ok(None);
     };
-    let mut conn = st.pool.acquire().await?;
-    let w = p(&q, "w");
-    let (uid, result) = match flow.uid {
-        Some(uid) => {
-            let Some(state) = unseal::<PasskeyAuthentication>(&st, w) else {
-                return Ok(fail());
-            };
-            (
-                uid,
-                st.webauthn.finish_passkey_authentication(&cred, &state),
-            )
-        }
-        None => {
-            let Some(state) = unseal::<DiscoverableAuthentication>(&st, w) else {
-                return Ok(fail());
-            };
-            let Ok((uid, _)) = st.webauthn.identify_discoverable_authentication(&cred) else {
-                return Ok(fail());
-            };
-            let keys = passkeys(&mut conn, uid).await?;
-            let dk: Vec<DiscoverableKey> = keys.iter().map(|(_, k)| k.into()).collect();
-            (
-                uid,
-                st.webauthn
-                    .finish_discoverable_authentication(&cred, state, &dk),
-            )
-        }
+    if !use_once(conn, sealed).await? {
+        return Ok(None);
+    }
+    let Some(user) = store::get_user(conn, realm, uid).await? else {
+        return Ok(None);
     };
-    let user = store::get_user(&mut conn, &realm, uid)
-        .await?
-        .filter(|u| u.enabled);
-    let (Ok(result), Some(user)) = (result, user) else {
-        return Ok(fail());
-    };
-    for (id, mut key) in passkeys(&mut conn, user.id).await? {
+    for (id, mut key) in keys {
         if key.update_credential(&result).is_some() {
-            save_counter(&mut conn, id, &key).await?;
+            save_counter(conn, id, &key).await?;
         }
     }
-    flow.uid = Some(user.id);
-    flow.amr.push("hwk".into());
-    advance(&st, &mut conn, jar, &headers, flow).await
-}
-
-async fn script() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "application/javascript"),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
-        ],
-        WEBAUTHN_JS,
-    )
-        .into_response()
+    Ok(Some(user))
 }
 
 pub fn router() -> Router<Arc<AppState>> {
-    Router::new()
-        .route(
-            "/realms/{realm}/login-actions/passkey",
-            get(login_get).post(login_post),
-        )
-        .route("/resources/webauthn.js", get(script))
+    Router::new().route(
+        "/realms/{realm}/login-actions/passkey",
+        post(sign_in_options),
+    )
 }

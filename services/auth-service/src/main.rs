@@ -1,9 +1,8 @@
-//! Lokoon auth-service: the identity provider (OIDC/OAuth2, MFA, passkeys, brokering, admin and
-//! account APIs), ADR 0006.
+//! Lokoon auth-service: the identity provider (OIDC/OAuth2 token endpoint for apps' own sign-in
+//! forms, MFA, passkeys, admin and account APIs), ADR 0006 and ADR 0007.
 
 mod account;
 mod admin;
-mod broker;
 mod catalog;
 mod claims;
 mod config;
@@ -47,6 +46,7 @@ const CORS_SUFFIXES: &[&str] = &[
     "/login-actions/phone-code",
     "/login-actions/sign-in-options",
     "/login-actions/register",
+    "/login-actions/passkey",
 ];
 
 /// Records the caller's address in `oidc::CLIENT_IP` (overwriting anything the client sent): the TCP
@@ -256,13 +256,26 @@ async fn healthcheck(port: u16) -> Result<()> {
 fn webauthn(cfg: &Config) -> Result<webauthn_rs::Webauthn> {
     let origin = url::Url::parse(&cfg.public_url)?;
     let rp_id = cfg.rp_id();
-    let mut b = webauthn_rs::WebauthnBuilder::new(&rp_id, &origin)?.rp_name("Lokoon");
-    for extra in std::env::var("WEBAUTHN_EXTRA_ORIGINS")
-        .unwrap_or_default()
-        .split(',')
-        .filter(|s| !s.trim().is_empty())
-    {
-        b = b.append_allowed_origin(&url::Url::parse(extra.trim())?);
+    let mut b = webauthn_rs::WebauthnBuilder::new(&rp_id, &origin)
+        .with_context(|| {
+            format!(
+                "WEBAUTHN_RP_ID {rp_id} must be AUTH_PUBLIC_URL's host or a parent domain of it"
+            )
+        })?
+        .rp_name("Lokoon");
+    // The apps whose own forms create and use passkeys (WEBAUTHN_EXTRA_ORIGINS: the old name).
+    for var in ["WEBAUTHN_ORIGINS", "WEBAUTHN_EXTRA_ORIGINS"] {
+        for o in std::env::var(var)
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+        {
+            if !o.is_empty() {
+                b = b.append_allowed_origin(
+                    &url::Url::parse(o).with_context(|| format!("{var}: {o}"))?,
+                );
+            }
+        }
     }
     Ok(b.build()?)
 }
@@ -324,9 +337,6 @@ async fn main() -> Result<()> {
     catalog::seed(&mut tx, &cfg)
         .await
         .context("seeding realms, clients and roles")?;
-    broker::seed(&mut tx, &cfg)
-        .await
-        .context("seeding identity providers")?;
     let keys = KeyRing::load(&mut tx, &cfg.secret_key, cfg.key_rotation_days)
         .await
         .context("loading signing keys")?;
@@ -387,7 +397,6 @@ async fn main() -> Result<()> {
         .merge(flow::router())
         .merge(passkey::router())
         .merge(account::router())
-        .merge(broker::router())
         .merge(usernames::router())
         .merge(admin::router())
         .layer(middleware::from_fn_with_state(state.clone(), cors))
@@ -413,15 +422,14 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Hourly (first run at start) delete of expired codes, tokens and sessions. Safe on every
+/// Hourly (first run at start) delete of expired action tokens, refresh tokens and sessions. Safe on every
 /// replica: plain DELETEs. A session is kept while a live refresh token (offline) still uses it.
 async fn purge_expired(pool: sqlx::PgPool, retention_days: i64) {
     let events = format!(
         "DELETE FROM auth_events WHERE delivered_at IS NOT NULL AND created_at < now() - interval '{retention_days} days'"
     );
-    let sql: [&str; 5] = [
+    let sql: [&str; 4] = [
         &events,
-        "DELETE FROM auth_codes WHERE expires_at < now()",
         "DELETE FROM used_action_tokens WHERE expires_at < now()",
         "DELETE FROM refresh_tokens WHERE expires_at < now()",
         "DELETE FROM sessions s WHERE (s.expires_at < now() OR s.revoked)
