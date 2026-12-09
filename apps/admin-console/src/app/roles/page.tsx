@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { adminFetch } from "@/lib/api-client";
+import { UserPicker } from "@/components/user-picker";
 
 interface RoleRow {
   id: string;
@@ -13,10 +14,13 @@ interface RoleRow {
 
 interface PermissionRow {
   id: string;
-  code: string;
-  service_scope?: string;
+  key: string;
+  category?: string;
   description?: string | null;
 }
+
+const field = "w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm";
+const labelCls = "block space-y-1 text-xs font-medium text-slate-600";
 
 export default function RolesPage() {
   const queryClient = useQueryClient();
@@ -28,6 +32,7 @@ export default function RolesPage() {
   const [assignRoleId, setAssignRoleId] = useState("");
   const [assignScopeType, setAssignScopeType] = useState<"platform" | "organization">("platform");
   const [assignScopeId, setAssignScopeId] = useState("");
+  const [openRoleId, setOpenRoleId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,6 +44,15 @@ export default function RolesPage() {
   const permissionsQuery = useQuery({
     queryKey: ["admin", "permissions"],
     queryFn: () => adminFetch<PermissionRow[]>("/iam/permissions"),
+  });
+
+  const rolePermsQuery = useQuery({
+    queryKey: ["admin", "roles", openRoleId, "permissions"],
+    enabled: Boolean(openRoleId),
+    queryFn: () =>
+      adminFetch<{ permissions: Array<{ key: string; effect: string }>; built_in?: string[] }>(
+        `/iam/roles/${encodeURIComponent(openRoleId!)}/permissions`
+      ),
   });
 
   const createRoleMutation = useMutation({
@@ -74,7 +88,6 @@ export default function RolesPage() {
         }),
       }),
     onSuccess: () => {
-      setAssignUserId("");
       setAssignScopeId("");
       setError(null);
       setMessage("Scoped role assignment created.");
@@ -97,32 +110,36 @@ export default function RolesPage() {
             e.preventDefault();
             createRoleMutation.mutate();
           }}
-          className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4"
+          className="mt-4 grid grid-cols-1 items-end gap-3 sm:grid-cols-4"
         >
-          <input
-            required
-            placeholder="Role name (e.g. events.curator)"
-            value={roleName}
-            onChange={(e) => setRoleName(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-          />
-          <select
-            value={roleScope}
-            onChange={(e) =>
-              setRoleScope(e.target.value as "platform" | "application" | "organization")
-            }
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-          >
-            <option value="platform">platform</option>
-            <option value="application">application</option>
-            <option value="organization">organization</option>
-          </select>
-          <input
-            placeholder="Description (optional)"
-            value={roleDesc}
-            onChange={(e) => setRoleDesc(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-          />
+          <label className={labelCls}>
+            <span>New role name</span>
+            <input
+              required
+              placeholder="e.g. events.curator"
+              value={roleName}
+              onChange={(e) => setRoleName(e.target.value)}
+              className={field}
+            />
+          </label>
+          <label className={labelCls}>
+            <span>Scope</span>
+            <select
+              value={roleScope}
+              onChange={(e) =>
+                setRoleScope(e.target.value as "platform" | "application" | "organization")
+              }
+              className={field}
+            >
+              <option value="platform">platform</option>
+              <option value="application">application</option>
+              <option value="organization">organization</option>
+            </select>
+          </label>
+          <label className={labelCls}>
+            <span>Description (optional)</span>
+            <input value={roleDesc} onChange={(e) => setRoleDesc(e.target.value)} className={field} />
+          </label>
           <button
             type="submit"
             disabled={createRoleMutation.isPending}
@@ -137,45 +154,47 @@ export default function RolesPage() {
             e.preventDefault();
             assignRoleMutation.mutate();
           }}
-          className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-5"
+          className="mt-4 grid grid-cols-1 items-end gap-3 border-t border-slate-100 pt-4 sm:grid-cols-5"
         >
-          <input
-            required
-            placeholder="Target User UUID"
-            value={assignUserId}
-            onChange={(e) => setAssignUserId(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono"
-          />
-          <select
-            required
-            value={assignRoleId}
-            onChange={(e) => setAssignRoleId(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-          >
-            <option value="">Select Role...</option>
-            {roles.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-          <select
-            value={assignScopeType}
-            onChange={(e) => setAssignScopeType(e.target.value as "platform" | "organization")}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-          >
-            <option value="platform">platform</option>
-            <option value="organization">organization</option>
-          </select>
-          <input
-            placeholder="Scope ID (optional org UUID)"
-            value={assignScopeId}
-            onChange={(e) => setAssignScopeId(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono"
-          />
+          <UserPicker label="Assign to user" value={assignUserId} onChange={setAssignUserId} />
+          <label className={labelCls}>
+            <span>Role</span>
+            <select
+              required
+              value={assignRoleId}
+              onChange={(e) => setAssignRoleId(e.target.value)}
+              className={field}
+            >
+              <option value="">Select role…</option>
+              {roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={labelCls}>
+            <span>Scope</span>
+            <select
+              value={assignScopeType}
+              onChange={(e) => setAssignScopeType(e.target.value as "platform" | "organization")}
+              className={field}
+            >
+              <option value="platform">platform</option>
+              <option value="organization">organization</option>
+            </select>
+          </label>
+          <label className={labelCls}>
+            <span>Organization ID (organization scope)</span>
+            <input
+              value={assignScopeId}
+              onChange={(e) => setAssignScopeId(e.target.value)}
+              className={`${field} font-mono`}
+            />
+          </label>
           <button
             type="submit"
-            disabled={assignRoleMutation.isPending}
+            disabled={assignRoleMutation.isPending || !assignUserId}
             className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
           >
             Assign Role
@@ -201,7 +220,14 @@ export default function RolesPage() {
             {roles.map((role) => (
               <div key={role.id} className="py-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono font-medium text-slate-900">{role.name}</span>
+                  <button
+                    type="button"
+                    aria-expanded={openRoleId === role.id}
+                    onClick={() => setOpenRoleId(openRoleId === role.id ? null : role.id)}
+                    className="font-mono font-medium text-slate-900 hover:underline"
+                  >
+                    {openRoleId === role.id ? "▾" : "▸"} {role.name}
+                  </button>
                   {role.scope_type && (
                     <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
                       {role.scope_type}
@@ -210,6 +236,36 @@ export default function RolesPage() {
                 </div>
                 {role.description && (
                   <p className="mt-0.5 text-xs text-slate-500">{role.description}</p>
+                )}
+                {openRoleId === role.id && (
+                  <div className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                    {rolePermsQuery.isLoading ? (
+                      "Loading permissions…"
+                    ) : rolePermsQuery.isError ? (
+                      "Couldn't load this role's permissions."
+                    ) : (
+                      <>
+                        {(rolePermsQuery.data?.built_in ?? []).includes("*") ? (
+                          <div className="font-medium">Built in: every permission</div>
+                        ) : (
+                          (rolePermsQuery.data?.built_in ?? []).map((k) => (
+                            <div key={`b-${k}`} className="font-mono">
+                              {k} <span className="text-slate-400">(built in)</span>
+                            </div>
+                          ))
+                        )}
+                        {(rolePermsQuery.data?.permissions ?? []).map((p) => (
+                          <div key={p.key} className="font-mono">
+                            {p.effect === "deny" ? "deny " : ""}
+                            {p.key}
+                          </div>
+                        ))}
+                        {(rolePermsQuery.data?.built_in ?? []).length === 0 &&
+                          (rolePermsQuery.data?.permissions ?? []).length === 0 &&
+                          "No permissions of its own (it may inherit from a parent role)."}
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
             ))}
@@ -224,10 +280,10 @@ export default function RolesPage() {
             {(permissionsQuery.data ?? []).map((perm) => (
               <div key={perm.id} className="py-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono font-medium text-slate-900">{perm.code}</span>
-                  {perm.service_scope && (
+                  <span className="font-mono font-medium text-slate-900">{perm.key}</span>
+                  {perm.category && (
                     <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
-                      {perm.service_scope}
+                      {perm.category}
                     </span>
                   )}
                 </div>

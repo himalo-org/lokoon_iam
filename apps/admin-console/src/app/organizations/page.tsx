@@ -185,12 +185,14 @@ export default function OrganizationsPage() {
               <input
                 required
                 type="email"
+                aria-label="Member email"
                 placeholder="member@lokoon.com"
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
                 className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
               />
               <select
+                aria-label="Member role"
                 value={inviteRole}
                 onChange={(e) => setInviteRole(e.target.value)}
                 className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"

@@ -175,13 +175,16 @@ export function createConfidentialClientFetch(
   config: AdminServerConfig,
   endpoints: OidcEndpoints,
   baseFetch: typeof fetch = globalThis.fetch.bind(globalThis),
-  clientIp?: string
+  clientIp?: string,
+  userAgent?: string
 ): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (clientIp) {
-      // auth-service rate-limits per client IP; it trusts X-Real-IP from private peers (us).
+    if (clientIp || userAgent) {
+      // auth-service rate-limits per client IP (it trusts X-Real-IP from private peers, us) and
+      // records IP + browser on the session it creates.
       const headers = new Headers(init?.headers);
-      headers.set("X-Real-IP", clientIp);
+      if (clientIp) headers.set("X-Real-IP", clientIp);
+      if (userAgent) headers.set("User-Agent", userAgent);
       init = { ...init, headers };
     }
     const targetUrl = typeof input === "string" ? input : input.toString();
@@ -208,7 +211,8 @@ export function createConfidentialClientFetch(
 export function createServerBffAuth(
   cookieStore?: ReadonlyRequestCookies,
   configOverride?: AdminServerConfig,
-  clientIp?: string
+  clientIp?: string,
+  userAgent?: string
 ) {
   const config = configOverride ?? getServerConfig();
   const storage = new CookieBackedBffStorage(config, cookieStore);
@@ -219,7 +223,7 @@ export function createServerBffAuth(
     scopes: ["openid", "profile", "email"],
     endpoints,
     storage,
-    fetchFn: createConfidentialClientFetch(config, endpoints, undefined, clientIp),
+    fetchFn: createConfidentialClientFetch(config, endpoints, undefined, clientIp, userAgent),
     refreshSkewSeconds: 30,
   });
 

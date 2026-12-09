@@ -4,14 +4,23 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { adminFetch } from "@/lib/api-client";
+import type { IdpUser } from "@/components/user-picker";
 
-interface AdminUserRow {
+type AdminUserRow = IdpUser; // auth-service user representation; enabled=false means suspended
+
+interface SessionRow {
   id: string;
-  email?: string | null;
-  username?: string | null;
-  full_name?: string | null;
-  enabled?: boolean; // auth-service user representation; false = suspended
+  ipAddress?: string;
+  start?: number;
+  lastAccess?: number;
+  browser?: string;
+  amr?: string[];
+  clients?: Record<string, string>;
 }
+
+const when = (ms?: number) => (ms ? new Date(ms).toLocaleString() : "—");
+const field = "w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm";
+const labelCls = "block space-y-1 text-xs font-medium text-slate-600";
 
 export default function UsersPage() {
   const queryClient = useQueryClient();
@@ -23,12 +32,15 @@ export default function UsersPage() {
     "activate" | "suspend" | "revoke_sessions" | null
   >(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [newUser, setNewUser] = useState({ email: "", firstName: "", lastName: "", sendLink: true });
 
   const usersQuery = useQuery({
     queryKey: ["admin", "users", search],
     queryFn: () =>
       adminFetch<AdminUserRow[]>(
-        `/iam/users${search.trim() ? `?q=${encodeURIComponent(search.trim())}` : ""}`
+        `/iam/users${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`
       ),
   });
 
@@ -36,7 +48,7 @@ export default function UsersPage() {
     queryKey: ["admin", "users", selectedUserId, "sessions"],
     enabled: Boolean(selectedUserId),
     queryFn: () =>
-      adminFetch<Array<{ id: string; ipAddress?: string; lastAccess?: number }>>(
+      adminFetch<SessionRow[]>(
         `/iam/users/${encodeURIComponent(selectedUserId!)}/sessions`
       ),
   });
@@ -48,6 +60,40 @@ export default function UsersPage() {
       adminFetch<Array<{ id: string; type?: string; userLabel?: string }>>(
         `/iam/users/${encodeURIComponent(selectedUserId!)}/mfa-credentials`
       ),
+  });
+
+  const createUserMutation = useMutation({
+    mutationFn: async () => {
+      const email = newUser.email.trim();
+      const created = await adminFetch<{ idp_user_id: string }>("/iam/users", {
+        method: "POST",
+        body: JSON.stringify({
+          username: email,
+          email,
+          first_name: newUser.firstName.trim() || undefined,
+          last_name: newUser.lastName.trim() || undefined,
+        }),
+      });
+      if (!newUser.sendLink) return `${email} created. They have no password yet: they can use "Forgot password?".`;
+      try {
+        await adminFetch(`/iam/users/${encodeURIComponent(created.idp_user_id)}/required-actions`, {
+          method: "POST",
+          body: JSON.stringify({ actions: ["UPDATE_PASSWORD", "VERIFY_EMAIL"] }),
+        });
+        return `${email} created and emailed a link to set their password.`;
+      } catch (err) {
+        const why = err instanceof Error ? err.message : "unknown error";
+        return `${email} created, but the set-password email failed (${why}). They can use "Forgot password?" once email works.`;
+      }
+    },
+    onSuccess: (msg) => {
+      setError(null);
+      setNotice(msg);
+      setShowCreate(false);
+      setNewUser({ email: "", firstName: "", lastName: "", sendLink: true });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : "Failed to create user"),
   });
 
   const suspendMutation = useMutation({
@@ -108,14 +154,77 @@ export default function UsersPage() {
             Search accounts, inspect sessions/MFA credentials, and execute bulk governance actions.
           </p>
         </div>
-        <input
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filter by email or username..."
-          className="w-64 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
+        <div className="flex items-center gap-2">
+          <input
+            type="search"
+            aria-label="Search users"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by email, username or name"
+            className="w-64 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+          <button
+            type="button"
+            onClick={() => setShowCreate((v) => !v)}
+            className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          >
+            {showCreate ? "Cancel" : "Create User"}
+          </button>
+        </div>
       </div>
+
+      {showCreate && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setNotice(null);
+            createUserMutation.mutate();
+          }}
+          className="grid grid-cols-1 items-end gap-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-4"
+        >
+          <label className={labelCls}>
+            <span>Email (also their username)</span>
+            <input
+              required
+              type="email"
+              value={newUser.email}
+              onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
+              className={field}
+            />
+          </label>
+          <label className={labelCls}>
+            <span>First name</span>
+            <input value={newUser.firstName} onChange={(e) => setNewUser({ ...newUser, firstName: e.target.value })} className={field} />
+          </label>
+          <label className={labelCls}>
+            <span>Last name</span>
+            <input value={newUser.lastName} onChange={(e) => setNewUser({ ...newUser, lastName: e.target.value })} className={field} />
+          </label>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={newUser.sendLink}
+                onChange={(e) => setNewUser({ ...newUser, sendLink: e.target.checked })}
+              />
+              Email them a set-password link
+            </label>
+            <button
+              type="submit"
+              disabled={createUserMutation.isPending}
+              className="w-full rounded-lg bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {createUserMutation.isPending ? "Creating…" : "Create"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {notice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
 
       {checkedIds.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm shadow-sm">
@@ -188,7 +297,7 @@ export default function UsersPage() {
                     />
                   </td>
                   <td className="px-4 py-3 font-medium text-slate-900">
-                    {u.full_name || u.username || u.id}
+                    {[u.firstName, u.lastName].filter(Boolean).join(" ") || u.username || u.id}
                   </td>
                   <td className="px-4 py-3 text-slate-600">{u.email ?? "—"}</td>
                   <td className="px-4 py-3">
@@ -246,8 +355,17 @@ export default function UsersPage() {
               {(sessionsQuery.data ?? []).length === 0
                 ? "No active sessions."
                 : (sessionsQuery.data ?? []).map((s) => (
-                    <div key={s.id} className="border-t border-slate-100 py-1.5">
-                      Session {s.id} &middot; IP {s.ipAddress ?? "—"}
+                    <div key={s.id} className="space-y-0.5 border-t border-slate-100 py-2">
+                      <div className="font-medium text-slate-800">
+                        {s.browser || "Unknown device"} &middot; IP {s.ipAddress || "—"}
+                      </div>
+                      <div>
+                        Signed in {when(s.start)} &middot; last active {when(s.lastAccess)}
+                        {s.amr?.length ? ` · ${s.amr.join(" + ")}` : ""}
+                      </div>
+                      {s.clients && Object.keys(s.clients).length > 0 && (
+                        <div>Apps: {Object.values(s.clients).join(", ")}</div>
+                      )}
                     </div>
                   ))}
             </div>

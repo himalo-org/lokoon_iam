@@ -105,12 +105,14 @@ export default function PoliciesPage() {
         >
           <input
             required
+            aria-label="Policy name"
             placeholder="Policy name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
           />
           <select
+            aria-label="Effect"
             value={effect}
             onChange={(e) => setEffect(e.target.value as "allow" | "deny")}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
@@ -120,6 +122,7 @@ export default function PoliciesPage() {
           </select>
           <input
             required
+            aria-label="Resource pattern"
             placeholder="Resource pattern"
             value={resourcePattern}
             onChange={(e) => setResourcePattern(e.target.value)}
@@ -127,6 +130,7 @@ export default function PoliciesPage() {
           />
           <input
             required
+            aria-label="Action pattern"
             placeholder="Action pattern"
             value={actionPattern}
             onChange={(e) => setActionPattern(e.target.value)}
@@ -170,18 +174,21 @@ export default function PoliciesPage() {
           <input
             value={simResource}
             onChange={(e) => setSimResource(e.target.value)}
+            aria-label="Resource to test"
             placeholder="Resource (e.g. events:ticket)"
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
           />
           <input
             value={simAction}
             onChange={(e) => setSimAction(e.target.value)}
+            aria-label="Action to test"
             placeholder="Action (e.g. read)"
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
           />
           <input
             value={simRoles}
             onChange={(e) => setSimRoles(e.target.value)}
+            aria-label="Roles to test (comma-separated)"
             placeholder="Comma-separated roles"
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
           />

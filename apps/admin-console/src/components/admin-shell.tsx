@@ -130,12 +130,15 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[240px_1fr]">
-        <aside className="space-y-1">
+      <div
+        className={`mx-auto grid grid-cols-1 gap-6 px-4 py-6 sm:px-6 ${
+          authenticated ? "max-w-7xl lg:grid-cols-[240px_1fr]" : "max-w-xl"
+        }`}
+      >
+        {/* Signed out: only the sign-in form, no links to pages that need a session. */}
+        {authenticated && <aside className="space-y-1">
           <nav aria-label="Admin navigation" className="space-y-1">
-            {NAV_ITEMS.filter(
-              (item) => !authenticated || !item.perm || hasAdminPermission(session, item.perm)
-            ).map((item) => {
+            {NAV_ITEMS.filter((item) => !item.perm || hasAdminPermission(session, item.perm)).map((item) => {
               const Icon = item.icon;
               const active = pathname === item.href;
               return (
@@ -154,7 +157,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               );
             })}
           </nav>
-        </aside>
+        </aside>}
 
         <main className="min-w-0">
           {isLoading ? (

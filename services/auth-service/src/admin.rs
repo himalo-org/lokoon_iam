@@ -722,7 +722,7 @@ async fn user_sessions(
     let out: Vec<Value> = sessions.iter().filter(|s| store::session_alive(&st.cfg, s)).map(|s| json!({
         "id": s.id, "username": u.username, "userId": u.id, "ipAddress": s.ip,
         "start": s.auth_time.timestamp_millis(), "lastAccess": s.last_seen.timestamp_millis(),
-        "rememberMe": false, "amr": s.amr,
+        "rememberMe": false, "amr": s.amr, "browser": crate::account::browser_label(&s.user_agent),
         "clients": s.clients.iter().filter_map(|c| ids.iter().find(|(_, cid)| cid == c)
             .map(|(uuid, cid)| (uuid.to_string(), json!(cid)))).collect::<Map<_, _>>(),
     })).collect();

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { adminFetch } from "@/lib/api-client";
+import { UserPicker } from "@/components/user-picker";
 
 interface GroupRow {
   id: string;
@@ -59,7 +60,6 @@ export default function GroupsPage() {
         body: JSON.stringify({ user_id: memberUserId }),
       }),
     onSuccess: () => {
-      setMemberUserId("");
       setError(null);
       setMessage("Member added to group.");
     },
@@ -183,16 +183,13 @@ export default function GroupsPage() {
             className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
           >
             <h2 className="text-sm font-semibold text-slate-900">Add Member to Group</h2>
-            <div className="mt-3 flex gap-2">
-              <input
-                required
-                placeholder="User UUID"
-                value={memberUserId}
-                onChange={(e) => setMemberUserId(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono"
-              />
+            <div className="mt-3 flex items-end gap-2">
+              <div className="flex-1">
+                <UserPicker label="User" value={memberUserId} onChange={setMemberUserId} />
+              </div>
               <button
                 type="submit"
+                disabled={!memberUserId}
                 className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
               >
                 Add Member
@@ -212,6 +209,7 @@ export default function GroupsPage() {
             <div className="mt-3 flex gap-2">
               <select
                 required
+                aria-label="Role to assign to this group"
                 value={groupRoleId}
                 onChange={(e) => setGroupRoleId(e.target.value)}
                 className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"

@@ -4,6 +4,16 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Admin console: the rest of the issues from testing the live site (2026-12-09)
+- Users: Create User (email, name; optionally emails a set-password link); search works (it sent `q`, the API takes `search`);
+  names show; sessions show browser, IP, sign-in and last-active time, sign-in methods and apps.
+- Roles, groups, access requests: pick users by email or name, not by UUID. Click a role to see its permissions
+  (built-in ones too, new `GET /api/v1/roles/{id}/permissions`). Permissions list shows the real key and category.
+- Access requests can be created (user, role, duration, reason).
+- Signed out, the console shows only the sign-in form (no navigation). Form fields have labels.
+- auth-service: admin session list includes `browser`; the console passes the visitor's browser on sign-in.
+- Gateway keeps auth-service's CORS headers on `/realms/*` (browser sign-in on account.lokoon.com was blocked).
+
 ### Admin console fixes from testing the live site (2026-12-09)
 - Apps can be edited (web origins, audiences, active/suspended); saving creates or links the app in auth-service.
   The list shows which apps aren't linked, so can't sign anyone in (Places, Events and mobile on production).

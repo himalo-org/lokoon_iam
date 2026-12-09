@@ -7,7 +7,9 @@ How to add Lokoon sign-in to an app and protect its API. Install instructions an
 - **Apps sign in from their own form.** There is no redirect to a Lokoon login page: your app shows
   the form, the SDK sends what the user typed, and you get tokens back (ADR 0007).
 - **Frontends** (web, mobile) use the TypeScript SDK or plain HTTP. **APIs** validate the access token
-  with the Python, Go, Rust or TypeScript SDK.
+  with the Python, Go or Rust SDK. The TypeScript SDK does not check token signatures (its JWT helpers
+  only decode), so a Node API must not trust a token on its strength: use a JWKS verifier such as
+  `jose` with the rules in section 3, or write the API in Python, Go or Rust.
 
 ## 1. Register your app (an admin does this once)
 
@@ -24,6 +26,14 @@ A backend that calls other APIs on its own (no user) gets a **service account** 
 id and secret are shown once; store the secret in your secret store.
 
 ## 2. Sign users in (TypeScript: web, React Native, Node)
+
+The package is on GitHub Packages, which needs a GitHub token even to install (any token with
+`read:packages`). In your project's `.npmrc`:
+
+```
+@himalo-org:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
 
 ```ts
 import { LokoonAuthClient, WebAuthStorage, SignInError } from "@himalo-org/auth-sdk";
@@ -132,7 +142,7 @@ Hiding UI is only convenience: **your API must check roles itself** (next sectio
 ## 3. Protect your API
 
 Every request carries `Authorization: Bearer <access token>`. Validate it with your API's name as the
-audience (the "token audience" from step 1). All SDKs enforce the same rules: signature from the
+audience (the "token audience" from step 1). The Python, Go and Rust SDKs enforce the same rules: signature from the
 issuer's published keys (cached, refreshed on key rotation, still working while the IdP is down),
 `iss`, `aud`, expiry with 30 s leeway, RS256/ES256 only, access tokens only (ID tokens are refused).
 

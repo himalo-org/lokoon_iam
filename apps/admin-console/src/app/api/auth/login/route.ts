@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
   }
 
   const cookieStore = await cookies();
-  const { client, storage } = createServerBffAuth(cookieStore, undefined, clientIp);
+  const { client, storage } = createServerBffAuth(cookieStore, undefined, clientIp, req.headers.get("user-agent") ?? undefined);
   try {
     const session = await client.signIn({
       // phoneCode: the phone sign-in code, or a texted second factor after a password.

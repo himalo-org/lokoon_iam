@@ -140,6 +140,10 @@ async def test_permission_dependency_conflict_and_effective_calculation(
         headers=headers,
     )
     assert ok_bind.status_code == 200
+    listed = await api_client.get(f"/api/v1/roles/{child_role['id']}/permissions", headers=headers)
+    assert listed.status_code == 200
+    assert listed.json()["permissions"] == [{"key": "finance:payout:approve", "effect": "allow"}]
+    assert listed.json()["built_in"] == []
 
     # Assign child_role to parent_group, add user to child_group
     pg = (await api_client.post("/api/v1/groups", json={"name": "finance-parent"}, headers=headers)).json()

@@ -223,6 +223,7 @@ export default function ApplicationsPage() {
         >
           <input
             required
+            aria-label="Client ID"
             placeholder="Client ID (e.g. partner-web)"
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
@@ -230,12 +231,14 @@ export default function ApplicationsPage() {
           />
           <input
             required
+            aria-label="Application name"
             placeholder="Application Name"
             value={appName}
             onChange={(e) => setAppName(e.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
           />
           <select
+            aria-label="Client type"
             value={clientType}
             onChange={(e) => setClientType(e.target.value as "public" | "confidential")}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
@@ -255,6 +258,7 @@ export default function ApplicationsPage() {
           </select>
           {authMode === "isolated_realm" ? (
             <input
+              aria-label="Realm slug"
               placeholder="Realm slug (auto if blank)"
               value={idpRealm}
               onChange={(e) => setIdpRealm(e.target.value)}
@@ -294,6 +298,7 @@ export default function ApplicationsPage() {
         >
           <select
             required
+            aria-label="Parent application"
             value={saAppId}
             onChange={(e) => setSaAppId(e.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
@@ -307,6 +312,7 @@ export default function ApplicationsPage() {
           </select>
           <input
             required
+            aria-label="Service account client ID"
             placeholder="SA Client ID"
             value={saClientId}
             onChange={(e) => setSaClientId(e.target.value)}
@@ -314,6 +320,7 @@ export default function ApplicationsPage() {
           />
           <input
             required
+            aria-label="Service account name"
             placeholder="Service Account Name"
             value={saName}
             onChange={(e) => setSaName(e.target.value)}

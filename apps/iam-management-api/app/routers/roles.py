@@ -20,6 +20,7 @@ from app.core.database import get_db
 from app.core.deps import assert_expected_version
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.security import (
+    ROLE_PERMISSIONS_MAP,
     enforce_org_resource_access,
     enforce_privilege_escalation_guard,
     enforce_scoped_role_assignment_boundary,
@@ -263,6 +264,32 @@ async def create_permission(
     await session.commit()
     await session.refresh(perm)
     return perm
+
+
+@router.get("/roles/{role_id}/permissions", response_model=dict)
+async def get_role_permissions(
+    role_id: uuid.UUID,
+    _principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:roles:read")),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    role = (await session.execute(select(Role).where(Role.id == role_id))).scalar_one_or_none()
+    if role is None:
+        raise NotFoundError(f"Role {role_id} not found")
+    rows = (
+        await session.execute(
+            select(Permission.key, RolePermission.effect)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .where(RolePermission.role_id == role.id)
+            .order_by(Permission.key)
+        )
+    ).all()
+    return {
+        "role_id": str(role.id),
+        "role_name": role.name,
+        "permissions": [{"key": k, "effect": e} for k, e in rows],
+        # Built-in roles also grant these from code, whatever the table holds ("*" = everything).
+        "built_in": sorted(ROLE_PERMISSIONS_MAP.get(role.name, frozenset())),
+    }
 
 
 @router.put("/roles/{role_id}/permissions", response_model=dict)
