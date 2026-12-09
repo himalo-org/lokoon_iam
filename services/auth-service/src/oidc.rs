@@ -459,7 +459,7 @@ async fn discovery(State(st): St, Path(realm): Path<String>) -> R {
         "id_token_signing_alg_values_supported": ["RS256"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
         "code_challenge_methods_supported": ["S256"],
-        "scopes_supported": ["openid", "profile", "email", "offline_access"],
+        "scopes_supported": ["openid", "profile", "email", "phone", "offline_access"],
         "acr_values_supported": ["1", "2", "mfa"],
         "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "acr", "amr", "sid", "mfa_at",
             "preferred_username", "name", "given_name", "family_name", "email", "email_verified"],

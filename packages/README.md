@@ -35,6 +35,12 @@ try {
     // as a QR code, then call signIn again with totpSecret + otp. Send everything collected each time.
   }
 }
+const opts = await auth.getSignInOptions();  // what the realm allows: phoneLogin, phoneRegistration, smsSecondFactor
+await auth.requestPhoneCode("+9779812345678");                    // texts a code (new numbers too, if phoneRegistration)
+await auth.signIn({ phone: "+9779812345678", phoneCode: "123456" }); // instead of username + password
+// Texted second factor: on mfa_required with e.smsAvailable (number shown as e.phoneHint):
+await auth.signIn({ username, password, sendPhoneCode: true });    // throws mfa_required: "We texted a code"
+await auth.signIn({ username, password, phoneCode: "654321" });
 await auth.forgotPassword(username);  // emails a reset link; same answer whether or not the account exists
 await auth.logout();                  // revokes the refresh token and ends the server session
 ```

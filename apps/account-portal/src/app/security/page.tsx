@@ -52,6 +52,7 @@ export default function SecurityPage() {
       </div>
 
       <SignInMethods />
+      <PhoneNumber />
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="flex items-center gap-2">
@@ -295,6 +296,91 @@ function SignInMethods() {
             {codes.map((c) => <li key={c}>{c}</li>)}
           </ul>
         </div>
+      )}
+      {notice && <p className="text-sm text-emerald-700">{notice}</p>}
+      {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+    </section>
+  );
+}
+
+/** A verified number can be used to sign in with a texted code. */
+function PhoneNumber() {
+  const { api } = useAccountAuth();
+  const queryClient = useQueryClient();
+  const profile = useQuery({ queryKey: ["account", "sign-in-profile"], queryFn: () => api.getSignInProfile() });
+  const [current, setCurrent] = useState("");
+  const [phone, setPhone] = useState("");
+  const [pending, setPending] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const saved = profile.data?.phoneVerified ? profile.data.phoneNumber : null;
+
+  const run = useMutation({
+    mutationFn: async (action: "send" | "verify" | "remove") => {
+      setError(null);
+      setNotice(null);
+      if (action === "send") {
+        setPending((await api.sendPhoneCode(current, phone)).phone);
+        setNotice("We texted you a code. It expires in 10 minutes.");
+      } else if (action === "verify" && pending) {
+        await api.verifyPhone(pending, code);
+        setPending(null);
+        setCode("");
+        setPhone("");
+        setNotice("Phone number verified. You can now sign in with a texted code.");
+      } else if (action === "remove") {
+        await api.removePhone(current);
+        setNotice("Phone number removed.");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["account", "sign-in-profile"] });
+    },
+    onError: (err) => setError(extractErrorMessage(err)),
+  });
+
+  return (
+    <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+      <h2 className="text-base font-semibold text-slate-900">Phone number</h2>
+      <p className="text-sm text-slate-600">
+        {saved ? <>Verified: <span className="font-mono">{saved}</span></> : "No verified phone number."}
+      </p>
+      {pending ? (
+        <div className="flex max-w-sm items-end gap-2">
+          <label className="block flex-1 text-sm font-medium text-slate-700">
+            Code sent to {pending}
+            <input className={field} inputMode="numeric" autoComplete="one-time-code" value={code}
+              onChange={(e) => setCode(e.target.value)} />
+          </label>
+          <button type="button" className={button} disabled={run.isPending || !code}
+            onClick={() => run.mutate("verify")}>
+            Verify
+          </button>
+        </div>
+      ) : (
+        <>
+          <label className="block max-w-sm text-sm font-medium text-slate-700">
+            Current password
+            <input className={field} type="password" autoComplete="current-password" value={current}
+              onChange={(e) => setCurrent(e.target.value)} />
+          </label>
+          <div className="flex max-w-sm items-end gap-2">
+            <label className="block flex-1 text-sm font-medium text-slate-700">
+              {saved ? "New phone number" : "Phone number"}
+              <input className={field} type="tel" autoComplete="tel" placeholder="+977 98XXXXXXXX" value={phone}
+                onChange={(e) => setPhone(e.target.value)} />
+            </label>
+            <button type="button" className={button} disabled={run.isPending || !current || !phone}
+              onClick={() => run.mutate("send")}>
+              Text me a code
+            </button>
+          </div>
+          {saved && (
+            <button type="button" className="text-sm font-medium text-rose-700 hover:text-rose-800 disabled:opacity-60"
+              disabled={run.isPending || !current} onClick={() => run.mutate("remove")}>
+              Remove phone number
+            </button>
+          )}
+        </>
       )}
       {notice && <p className="text-sm text-emerald-700">{notice}</p>}
       {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}

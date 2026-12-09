@@ -162,7 +162,7 @@ fn specs() -> Vec<Spec> {
         sa: false,
         secret_env,
         scopes,
-        optional,
+        optional: optional.into_iter().chain(["phone"]).collect(),
         dev: Some(d),
     };
     let service = |id: &'static str, secret: &'static str, scopes: &[&'static str]| Spec {

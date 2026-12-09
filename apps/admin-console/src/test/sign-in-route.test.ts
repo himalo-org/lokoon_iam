@@ -55,4 +55,25 @@ describe("BFF sign-in route", () => {
     expect(fetchSpy.mock.calls.some(([u]) => String(u).endsWith("/logout"))).toBe(true);
     fetchSpy.mockRestore();
   });
+  it("signs in with a phone code and passes a texted second-factor offer through", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      String(input).endsWith("/login-actions/phone-code")
+        ? new Response(null, { status: 202 })
+        : new Response(JSON.stringify({ error: "mfa_required", error_description: "Enter a code", sms_available: true, phone_hint: "•••• 78" }), {
+            status: 400, headers: { "Content-Type": "application/json" },
+          })
+    );
+    const sent = await post("http://localhost:3102", { requestPhoneCode: true, phone: "+9779812345678" });
+    expect(await sent.json()).toEqual({ ok: true });
+    expect(String(fetchSpy.mock.calls[0]![0])).toMatch(/\/login-actions\/phone-code$/);
+
+    const res = await post("http://localhost:3102", { phone: "+9779812345678", phoneCode: "123456", sendPhoneCode: true });
+    const body = await res.json();
+    expect([body.error, body.sms_available, body.phone_hint]).toEqual(["mfa_required", true, "•••• 78"]);
+    const grant = fetchSpy.mock.calls.find(([, init]) => String(init?.body ?? "").includes("grant_type=password"));
+    const form = new URLSearchParams(String(grant?.[1]?.body));
+    expect([form.get("phone"), form.get("phone_code"), form.get("send_phone_code"), form.get("password")])
+      .toEqual(["+9779812345678", "123456", "true", ""]);
+    fetchSpy.mockRestore();
+  });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { LogIn } from "lucide-react";
 import { useAdminSession } from "@/components/providers";
 
@@ -22,13 +22,58 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // Phone sign-in and a texted second factor, where the realm allows them (its developer chooses).
+  const [phoneLogin, setPhoneLogin] = useState(false);
+  const [byPhone, setByPhone] = useState(false);
+  const [phone, setPhone] = useState("");
+  const [phoneCode, setPhoneCode] = useState("");
+  const [codeSent, setCodeSent] = useState(false);
+  const [phoneHint, setPhoneHint] = useState<string | null>(null);
+  const [smsMode, setSmsMode] = useState(false);
+
+  useEffect(() => {
+    if (stepUp) return;
+    fetch("/api/auth/login", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((o: { phoneLogin?: boolean } | null) => setPhoneLogin(o?.phoneLogin === true))
+      .catch(() => setPhoneLogin(false));
+  }, [stepUp]);
+
+  function credentials(): Record<string, unknown> {
+    return byPhone ? { phone, phoneCode, stepUp } : { username, password, stepUp };
+  }
+
+  async function requestPhoneCode() {
+    setBusy(true);
+    setError(null);
+    const r = await signIn({ requestPhoneCode: true, phone }).finally(() => setBusy(false));
+    if (r.ok) {
+      setCodeSent(true);
+      setNotice("If that number belongs to an account, we've texted it a code.");
+    } else setError(r.error_description ?? "Couldn't send the code. Try again in a moment.");
+  }
+
+  async function textSecondFactor() {
+    setBusy(true);
+    setError(null);
+    const body: Record<string, unknown> = { ...credentials(), sendPhoneCode: true };
+    if (newPassword) body.newPassword = newPassword;
+    const r = await signIn(body).finally(() => setBusy(false));
+    if (r.error === "mfa_required") {
+      setSmsMode(true);
+      setUseRecovery(false);
+      setStep("code");
+      setNotice(r.error_description ?? "We texted a code to your phone.");
+    } else setError(r.error_description ?? "Couldn't send the code. Try again in a moment.");
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (byPhone && !codeSent) return requestPhoneCode();
     setBusy(true);
     setError(null);
-    const body: Record<string, unknown> = { username, password, stepUp };
-    if (step === "code") body[useRecovery ? "recoveryCode" : "otp"] = code;
+    const body: Record<string, unknown> = credentials();
+    if (step === "code") body[smsMode ? "phoneCode" : useRecovery ? "recoveryCode" : "otp"] = code;
     if (step === "enroll" && enrollment) Object.assign(body, { totpSecret: enrollment.secret, otp: code });
     if (newPassword) body.newPassword = newPassword; // applied only after the second factor
     try {
@@ -38,6 +83,7 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
         return;
       }
       const actions = r.required_actions ?? [];
+      if (r.sms_available) setPhoneHint(r.phone_hint ?? "");
       if (r.error === "mfa_required") setStep("code");
       else if (r.error === "action_required" && r.totp) {
         setEnrollment(r.totp);
@@ -50,7 +96,9 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
       } else if (r.error === "insufficient_admin_role") {
         setStep("credentials");
         setError("This account has no admin role. Sign in with an administrator account, or ask a super admin to grant one.");
-      } else if (r.error === "invalid_grant" && step === "credentials") setError("Invalid username or password.");
+      } else if (r.error === "invalid_grant" && step === "credentials") {
+        setError(byPhone ? "That code is wrong or has expired." : "Invalid username or password.");
+      }
       else setError(r.error_description ?? "Sign-in is unavailable right now. Try again in a moment.");
       setCode("");
     } finally {
@@ -88,7 +136,23 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
       <h1 className="text-xl font-semibold text-slate-900">
         {stepUp ? "Confirm it's you" : "Sign in to Lokoon IAM Admin Console"}
       </h1>
-      {step === "credentials" && (
+      {step === "credentials" && byPhone && (
+        <>
+          <label className="block text-sm font-medium text-slate-700">
+            Phone number
+            <input className={input} type="tel" autoComplete="tel" required placeholder="+977 98XXXXXXXX"
+              value={phone} disabled={codeSent} onChange={(e) => setPhone(e.target.value)} />
+          </label>
+          {codeSent && (
+            <label className="block text-sm font-medium text-slate-700">
+              Code from the text message
+              <input className={input} autoComplete="one-time-code" inputMode="numeric" required autoFocus
+                value={phoneCode} onChange={(e) => setPhoneCode(e.target.value)} />
+            </label>
+          )}
+        </>
+      )}
+      {step === "credentials" && !byPhone && (
         <>
           <label className="block text-sm font-medium text-slate-700">
             Username or email
@@ -114,12 +178,18 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
       )}
       {(step === "code" || step === "enroll") && (
         <label className="block text-sm font-medium text-slate-700">
-          {useRecovery ? "Recovery code" : "Authenticator code"}
+          {smsMode ? "Code from the text message" : useRecovery ? "Recovery code" : "Authenticator code"}
           <input className={input} autoComplete="one-time-code" inputMode={useRecovery ? "text" : "numeric"}
             required autoFocus value={code} onChange={(e) => setCode(e.target.value)} />
         </label>
       )}
-      {step === "code" && (
+      {(step === "code" || step === "enroll") && phoneHint !== null && !smsMode && (
+        <button type="button" disabled={busy} onClick={() => void textSecondFactor()}
+          className="block text-sm font-medium text-slate-900 underline">
+          Text a code to my phone {phoneHint}
+        </button>
+      )}
+      {step === "code" && !smsMode && (
         <button type="button" onClick={() => setUseRecovery(!useRecovery)} className="text-sm font-medium text-slate-900 underline">
           {useRecovery ? "Use authenticator code" : "Use a recovery code"}
         </button>
@@ -131,7 +201,14 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
             value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
         </label>
       )}
-      {step === "credentials" && !stepUp && (
+      {step === "credentials" && !stepUp && phoneLogin && (
+        <button type="button" disabled={busy}
+          onClick={() => { setByPhone(!byPhone); setCodeSent(false); setPhoneCode(""); setError(null); setNotice(null); }}
+          className="block text-sm font-medium text-slate-900 underline">
+          {byPhone ? "Use username and password" : "Use phone number"}
+        </button>
+      )}
+      {step === "credentials" && !stepUp && !byPhone && (
         <button type="button" onClick={() => void forgot()} disabled={busy} className="block text-sm font-medium text-slate-900 underline">
           Forgot password?
         </button>
@@ -143,7 +220,7 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
       <button type="submit" disabled={busy}
         className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60">
         <LogIn className="h-4 w-4" />
-        {busy ? "Signing in..." : step === "credentials" ? "Sign in" : "Continue"}
+        {busy ? "Signing in..." : byPhone && !codeSent ? "Text me a code" : step === "credentials" ? "Sign in" : "Continue"}
       </button>
     </form>
   );

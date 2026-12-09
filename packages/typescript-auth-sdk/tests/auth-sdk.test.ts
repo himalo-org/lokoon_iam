@@ -5,6 +5,7 @@ import {
   LokoonApiClient,
   LokoonAuthClient,
   MemoryAuthStorage,
+  SignInError,
   base64UrlEncode,
   checkRouteAccess,
   createAuthenticatedFetch,
@@ -286,6 +287,51 @@ describe("LokoonAuthClient OIDC PKCE lifecycle", () => {
     await client.forgotPassword("ada");
     const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/login-actions/forgot-password"));
     expect(JSON.parse(String(call?.[1]?.body))).toEqual({ username: "ada" });
+  });
+
+  it("signs in with a texted code instead of a password", async () => {
+    const { client, fetchMock } = createMockClient();
+    await client.requestPhoneCode("+9779812345678");
+    const sent = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/login-actions/phone-code"));
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ phone: "+9779812345678" });
+    await client.signIn({ phone: "+9779812345678", phoneCode: "123456" }).catch(() => undefined);
+    const grant = fetchMock.mock.calls.find(([, init]) => String(init?.body ?? "").includes("grant_type=password"));
+    const form = new URLSearchParams(String(grant?.[1]?.body));
+    expect(form.get("phone")).toBe("+9779812345678");
+    expect(form.get("phone_code")).toBe("123456");
+    expect(form.get("password")).toBe("");
+  });
+
+  it("offers a texted code as the second factor and reads the realm's options", async () => {
+    const forms: URLSearchParams[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return json({
+          issuer,
+          authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
+          token_endpoint: `${issuer}/protocol/openid-connect/token`,
+          end_session_endpoint: `${issuer}/protocol/openid-connect/logout`,
+        });
+      }
+      if (url.endsWith("/login-actions/sign-in-options")) {
+        return json({ registrationAllowed: true, resetPasswordAllowed: true, phoneLogin: true, phoneRegistration: false, smsSecondFactor: true });
+      }
+      forms.push(new URLSearchParams(String(init?.body)));
+      return json({ error: "mfa_required", error_description: "Enter a code.", sms_available: true, phone_hint: "•••• 78" }, 400);
+    });
+    const { client } = createMockClient(fetchMock);
+    expect((await client.getSignInOptions()).smsSecondFactor).toBe(true);
+    const err = await client.signIn({ username: "u", password: "p", sendPhoneCode: true }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SignInError);
+    expect((err as SignInError).smsAvailable).toBe(true);
+    expect((err as SignInError).phoneHint).toBe("•••• 78");
+    expect(forms[0].get("send_phone_code")).toBe("true");
+    await client.signIn({ username: "u", password: "p", phoneCode: "123456" }).catch(() => undefined);
+    expect(forms[1].get("phone_code")).toBe("123456");
+    expect(forms[1].get("send_phone_code")).toBeNull();
   });
 
   it("revokes token and clears session on logout", async () => {

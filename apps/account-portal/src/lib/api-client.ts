@@ -210,6 +210,25 @@ export class AccountPortalApi {
     return this.api.post("/account-api/totp", { current_password: currentPassword, secret, code });
   }
 
+  getSignInProfile(): Promise<{ phoneNumber?: string | null; phoneVerified?: boolean }> {
+    return this.api.get("/account-api");
+  }
+
+  sendPhoneCode(currentPassword: string, phone: string): Promise<{ phone: string; expires_in: number }> {
+    return this.api.post("/account-api/phone", { current_password: currentPassword, phone });
+  }
+
+  verifyPhone(phone: string, code: string): Promise<void> {
+    return this.api.post<void>("/account-api/phone/verify", { phone, code });
+  }
+
+  removePhone(currentPassword: string): Promise<void> {
+    return this.api.delete<void>("/account-api/phone", {
+      body: JSON.stringify({ current_password: currentPassword }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   newRecoveryCodes(currentPassword: string): Promise<{ recovery_codes: string[] }> {
     return this.api.post("/account-api/recovery-codes", { current_password: currentPassword });
   }

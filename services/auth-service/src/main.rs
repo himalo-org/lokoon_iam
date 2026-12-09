@@ -14,6 +14,7 @@ mod mail;
 mod oidc;
 mod pages;
 mod passkey;
+mod phone;
 mod store;
 mod usernames;
 
@@ -43,6 +44,8 @@ const CORS_SUFFIXES: &[&str] = &[
     "/protocol/openid-connect/certs",
     "/.well-known/openid-configuration",
     "/login-actions/forgot-password",
+    "/login-actions/phone-code",
+    "/login-actions/sign-in-options",
 ];
 
 /// Records the caller's address in `oidc::CLIENT_IP` (overwriting anything the client sent): the TCP
@@ -84,6 +87,8 @@ pub const BUCKET_INTERACTIVE: u8 = 0;
 pub const BUCKET_TOKEN: u8 = 1;
 /// Password sign-ins on the token endpoint: the login page's budget, not the token budget.
 pub const BUCKET_PASSWORD: u8 = 2;
+/// Sign-in code requests per phone number (keyed by the number, not the IP).
+pub const BUCKET_PHONE: u8 = 3;
 
 /// Fixed one-minute window per (client IP, bucket). Some(seconds to wait) when over `limit`.
 // ponytail: per-replica memory, so the effective limit is N x replicas; move to Redis/Postgres

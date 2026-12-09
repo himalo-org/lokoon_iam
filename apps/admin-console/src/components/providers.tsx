@@ -19,6 +19,8 @@ export interface SignInResult {
   error_description?: string;
   required_actions?: string[];
   totp?: { secret: string; qrSvg: string };
+  sms_available?: boolean;
+  phone_hint?: string;
 }
 
 const AdminSessionContext = createContext<AdminSessionContextValue | null>(null);

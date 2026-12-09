@@ -631,6 +631,7 @@ async fn profile(st: &AppState, realm: &str, headers: &HeaderMap) -> R {
         Json(json!({
             "id": u.id, "username": u.username, "email": u.email, "firstName": u.first_name,
             "lastName": u.last_name, "emailVerified": u.email_verified, "attributes": u.attributes,
+            "phoneNumber": u.phone_number.as_ref().filter(|_| u.phone_verified), "phoneVerified": u.phone_verified,
         }))
         .into_response(),
     ))
@@ -985,6 +986,105 @@ async fn api_totp(
     ))
 }
 
+/// Sends a code to a new number (current password needed). The number is saved by `phone/verify`.
+async fn api_phone(
+    State(st): St,
+    Path(realm): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &u, &body);
+    let Some(phone) = crate::phone::normalize(&st.cfg, body["phone"].as_str().unwrap_or("")) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_phone",
+            "Enter the number in international format, starting with + and the country code.",
+        );
+    };
+    let Some(code) =
+        crate::phone::issue(&mut conn, &st.cfg, &realm, &phone, "verify", Some(u.id)).await?
+    else {
+        return api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "A code was sent recently. Wait a minute before asking again.",
+        );
+    };
+    drop(conn);
+    let text = crate::phone::code_text(&code);
+    if let Err(e) = crate::phone::send(&st.cfg, &st.pool, &st.http, &phone, &text).await {
+        tracing::error!("verification SMS not sent: {e:#}");
+        return api_error(
+            StatusCode::BAD_GATEWAY,
+            "sms_unavailable",
+            "We couldn't send a text message right now. Try again later.",
+        );
+    }
+    Ok(no_store(
+        Json(json!({ "phone": phone, "expires_in": crate::phone::CODE_TTL_MINUTES * 60 }))
+            .into_response(),
+    ))
+}
+
+/// The code from `phone`: saves the number as verified (then usable for sign-in).
+async fn api_phone_verify(
+    State(st): St,
+    Path(realm): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    let phone =
+        crate::phone::normalize(&st.cfg, body["phone"].as_str().unwrap_or("")).unwrap_or_default();
+    let code = body["code"].as_str().unwrap_or("");
+    let checked = crate::phone::check(&mut conn, &st.cfg, &realm, &phone, "verify", code).await?;
+    let used = match checked {
+        Some((id, Some(uid), true)) if uid == u.id => crate::phone::consume(&mut conn, id).await?,
+        _ => false,
+    };
+    if !used {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_code",
+            "That code is wrong or has expired.",
+        );
+    }
+    let saved =
+        sqlx::query("UPDATE users SET phone_number = $2, phone_verified = TRUE WHERE id = $1")
+            .bind(u.id)
+            .bind(&phone)
+            .execute(&mut *conn)
+            .await;
+    match saved {
+        Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => api_error(
+            StatusCode::CONFLICT,
+            "phone_in_use",
+            "This number belongs to another account.",
+        ),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn api_phone_delete(
+    State(st): St,
+    Path(realm): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    reauth!(&st, &mut conn, &u, &body);
+    sqlx::query("UPDATE users SET phone_number = NULL, phone_verified = FALSE WHERE id = $1")
+        .bind(u.id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 async fn api_recovery_codes(
     State(st): St,
     Path(realm): Path<String>,
@@ -1041,6 +1141,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(&format!("{a}/password"), post(api_password))
         .route(&format!("{a}/totp"), post(api_totp))
         .route(&format!("{a}/recovery-codes"), post(api_recovery_codes))
+        .route(
+            &format!("{a}/phone"),
+            post(api_phone).delete(api_phone_delete),
+        )
+        .route(&format!("{a}/phone/verify"), post(api_phone_verify))
         .route(&format!("{a}/applications"), get(api_applications))
         .route(
             &format!("{a}/applications/{{client}}/consent"),

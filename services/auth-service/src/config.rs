@@ -63,6 +63,10 @@ pub struct Config {
     pub password_breach_check: bool,
     /// New signing key after this many days (old keys stay in JWKS until retired); 0: never.
     pub key_rotation_days: i64,
+    /// Tried in order for SMS codes (`SMS_PROVIDERS`); empty: logged in dev, refused in production.
+    pub sms_providers: Vec<crate::phone::SmsProvider>,
+    /// Phone numbers must start with one of these (`SMS_ALLOWED_PREFIXES`, e.g. "+977,+1"); empty: any.
+    pub sms_allowed_prefixes: Vec<String>,
 }
 
 /// "10.0.0.0/8,192.168.1.5" -> [(ip, prefix)]; a bare IP is a /32 (/128).
@@ -209,6 +213,12 @@ impl Config {
             password_min_length: num("PASSWORD_MIN_LENGTH", 12),
             password_breach_check: flag("PASSWORD_BREACH_CHECK", false),
             key_rotation_days: num("SIGNING_KEY_ROTATION_DAYS", 90),
+            sms_providers: crate::phone::providers_from_env()?,
+            sms_allowed_prefixes: var("SMS_ALLOWED_PREFIXES", "")
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
         };
         if !cfg.webhook_urls.is_empty() && cfg.webhook_secret.len() < 32 {
             bail!("EVENT_WEBHOOK_SECRET (32+ chars) is required when EVENT_WEBHOOK_URLS is set");

@@ -4,8 +4,38 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Phone options each realm chooses; monthly SMS limits (2026-12-09)
+Phone features are now per-realm switches, all off until the realm's developer turns them on (Admin API
+`phoneLoginAllowed`, `phoneRegistrationAllowed`, `smsSecondFactorAllowed`; apps read
+`/login-actions/sign-in-options`). Migration `0006_phone_options.sql`.
+- **Sign-up with only a phone number:** a texted code to a number without an account creates one (verified number,
+  default roles, username `user-…`). Claiming the code and verifying the number happen in one transaction, so two
+  requests can't make two accounts.
+- **Texted code as the second factor:** offered with the `mfa_required` / `action_required` answer
+  (`sms_available`, masked `phone_hint`); the app asks for the text with `send_phone_code=true` after the password
+  is checked, so nobody can make the service send texts without the password. amr `pwd sms mfa`.
+- **Admin console:** phone sign-in and the texted second factor, when the console's realm allows them.
+- **Monthly limits:** `SMS_<NAME>_MONTHLY_LIMIT`, checked with the daily one under a per-provider lock.
+- **TS SDK:** `getSignInOptions()`, `signIn({ sendPhoneCode })`, `SignInError.smsAvailable` / `.phoneHint`.
+- **Tests:** conformance 76/76 (4 new), SDK 21, portal 8, admin console 12; both apps build.
+
+### Phone numbers: verification and sign-in by SMS code (2026-12-09)
+Users add and verify a phone number in the account portal (Security page) or any app, and can then sign in with a
+texted code instead of a password ("Use phone number" on the portal's sign-in form). The account's MFA rules still
+apply. SMS goes through an ordered list of providers (Twilio, Vonage, Textbelt, or any HTTP SMS API such as an
+Android SMS-gateway app). A provider that fails, times out or reaches its daily limit (counted across replicas)
+hands the message to the next one, so free tiers can go first. Setup: `docs/auth-service-config.md`.
+- **Security:** codes are 6 digits, live 10 minutes, allow 5 tries, and are stored hashed. Limits are one code per
+  number a minute and 5 per number or account an hour. Sign-in codes go only to verified numbers, and the answer is
+  the same, in the same time, for unknown numbers, so no account discovery and no texts to random numbers.
+  `SMS_ALLOWED_PREFIXES` limits countries. Wrong codes count toward the account lockout. A verified number belongs
+  to one account. Verifying it emits `iam.user.verified` (channel `phone`).
+- **TS SDK:** `requestPhoneCode()`, `signIn({ phone, phoneCode })`.
+- **Tests:** conformance 72/72 (5 new, against a fake provider that checks fallback and daily limits), unit 23,
+  SDK 20, portal 7, and the browser journey (add a number, verify it, sign out, sign in with a texted code).
+
 ### SDK release 0.3.0 (2026-12-09) — sign-in from the app's own form
-TS SDK: `signIn()`, `SignInError`, `forgotPassword()`, `logout()` ends the server session, `redirectUri` optional.
+TS SDK: `signIn()` (password or texted phone code), `SignInError`, `forgotPassword()`, `requestPhoneCode()`, `logout()` ends the server session, `redirectUri` optional.
 Other SDKs: version bump only (they validate tokens; sign-in is the plain HTTP API in `packages/README.md`).
 
 ### Sign-in without redirects (2026-12-09) — apps use their own forms
