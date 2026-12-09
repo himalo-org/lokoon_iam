@@ -4,7 +4,7 @@ Validate Lokoon IAM access tokens and fetch service-to-service tokens. Same rule
 (`lokoon-auth-sdk`) and TypeScript (`@himalo-org/auth-sdk`) SDKs.
 
 ```toml
-lokoon-auth = { git = "https://github.com/himalo-org/lokoon_iam", tag = "sdk-v0.2.2", package = "lokoon-auth" }
+lokoon-auth = { git = "https://github.com/himalo-org/lokoon_iam", tag = "sdk-v0.4.1", package = "lokoon-auth" }
 ```
 
 ```rust

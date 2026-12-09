@@ -4,7 +4,7 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
-### Social sign-in is back, without redirecting the app (2026-12-09)
+### Social sign-in is back, without redirecting the app (2026-12-09, SDKs 0.4.1)
 Google, Apple, Microsoft and GitHub (ADR 0007, amended). The provider's popup or native sheet gives the app an
 ID token (GitHub: a code); the app sends it on `grant_type=urn:lokoon:params:oauth:grant-type:social` with the
 single-use `social_state` from `POST /login-actions/social`. Signature, audience, issuer and nonce are checked;

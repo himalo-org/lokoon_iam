@@ -14,11 +14,11 @@ Centralized Identity, Authentication, Authorization, User Directory, Organizatio
 - **IAM Management API (`services/iam-management-api`):** Fine-grained platform, product, and organization roles/permissions, organization & membership management, service accounts / OAuth client governance, and delegation/step-up policy enforcement.
 - **Immutable Audit & Security Logging (`services/audit-service`):** Hash-chained, append-only security and administrative audit trail with correlation IDs and compliance export.
 - **Notification Service (`services/notification-service`):** Transactional identity emails/alerts (verification, password reset, security alerts, MFA changes) driven by domain events via RabbitMQ (`iam.events`) and SMTP. Also stores users' push device tokens (FCM/APNs/Web Push) for other services to send pushes; it does not send pushes itself ([API](services/notification-service/PUSH_DEVICES.md)).
-- **Reusable Auth SDKs & Contracts (`packages/`):**
+- **Reusable Auth SDKs & Contracts (`packages/`):** how to use them: [developer guide](docs/developer-guide.md); install and release: [packages/README.md](packages/README.md).
   - `packages/proto`: Versioned gRPC/Protobuf contracts (`lokoon.iam.user.v1`).
   - `packages/event-contracts`: Versioned Pydantic v2 event schemas & RabbitMQ publisher/consumer helpers with DLQ/retry and idempotency.
   - `packages/python-auth-sdk` (`lokoon-auth-sdk`): JWKS caching & rotation, strict JWT validation, FastAPI auth dependencies, M2M token provider, gRPC interceptors.
-  - `packages/typescript-auth-sdk` (`@himalo-org/auth-sdk`): OIDC PKCE client, session/silent-refresh helpers, role/permission guards, authenticated fetch client.
+  - `packages/typescript-auth-sdk` (`@himalo-org/auth-sdk`): sign-in from the app's own form (password, MFA, phone, passkeys, Google/Apple/Microsoft/GitHub), session/silent-refresh helpers, role/permission guards, authenticated fetch client.
 - **Portals (`apps/`):**
   - `apps/admin-portal`: Enterprise IAM administration console (Next.js, TypeScript, Tailwind, shadcn/ui, TanStack Query, RHF + Zod).
   - `apps/account-portal`: Self-service user account, security, passkey/MFA, session, and privacy portal.
@@ -52,7 +52,7 @@ D:\lokoon_iam\
 │   ├── go-auth-sdk/            # Go token validation, net/http middleware & M2M (stdlib only)
 │   ├── python-auth-sdk/        # Shared Python FastAPI/gRPC auth & JWKS SDK
 │   ├── rust-auth-sdk/          # Rust token validation & M2M (`lokoon-auth` crate)
-│   └── typescript-auth-sdk/    # Shared TypeScript OIDC PKCE & RBAC SDK
+│   └── typescript-auth-sdk/    # Shared TypeScript sign-in, session & RBAC SDK
 ├── services/
 │   ├── auth-service/           # Rust OIDC provider (ADR 0006) + conformance suite
 │   ├── audit-service/          # Append-only hash-chained security audit service

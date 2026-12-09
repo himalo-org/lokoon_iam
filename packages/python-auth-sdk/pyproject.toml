@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lokoon-auth-sdk"
-version = "0.4.0"
+version = "0.4.1"
 description = "Enterprise IAM authentication, JWT/JWKS validation, FastAPI, M2M, and gRPC SDK for Lokoon services."
 requires-python = ">=3.11"
 license = "MIT"
