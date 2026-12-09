@@ -72,7 +72,7 @@ Signed-in users change sign-in methods with their access token plus `current_pas
 Wheels are attached to the GitHub Release. Download both, then install:
 
 ```sh
-gh release download sdk-v0.3.0 -R himalo-org/lokoon_iam -p '*.whl' -D wheels
+gh release download sdk-v0.4.0 -R himalo-org/lokoon_iam -p '*.whl' -D wheels
 pip install wheels/lokoon_auth_sdk-*.whl wheels/lokoon_iam_proto-*.whl
 pip install wheels/lokoon_event_contracts-*.whl   # only for the revocation feed below
 ```
@@ -99,7 +99,7 @@ Tokens issued before a revocation are rejected (~0.5 s after it, measured); a ne
 Served by the public Go module proxy:
 
 ```sh
-go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v0.3.0
+go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v0.4.0
 ```
 
 ## Rust: crate `lokoon-auth`
@@ -107,7 +107,7 @@ go get github.com/himalo-org/lokoon_iam/packages/go-auth-sdk@v0.3.0
 Not on crates.io yet. Depend on the release tag:
 
 ```toml
-lokoon-auth = { git = "https://github.com/himalo-org/lokoon_iam", tag = "sdk-v0.3.0", features = ["axum"] }
+lokoon-auth = { git = "https://github.com/himalo-org/lokoon_iam", tag = "sdk-v0.4.0", features = ["axum"] }
 ```
 
 ## Releasing a new version

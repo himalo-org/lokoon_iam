@@ -44,7 +44,7 @@ client URLs).
 | `PASSWORD_HISTORY` | `5` | The last N passwords can't be reused |
 | `PASSWORD_BREACH_CHECK` | `false` | Reject passwords found in Have I Been Pwned. k-anonymity: only 5 hex chars of the SHA-1 leave the service. Fails open |
 | `MFA_REQUIRED_ROLES` | `mfa_required,super_admin,…` | Users with any of these realm roles must enrol and use MFA |
-| `RATE_LIMIT_INTERACTIVE_PER_MINUTE` | `30` | Per client IP: login, registration, reset and magic-link POSTs. 0 = off. 429 + `Retry-After` |
+| `RATE_LIMIT_INTERACTIVE_PER_MINUTE` | `30` | Per client IP: sign-up, reset and other `/login-actions/` POSTs. Sign-ins (password and passkey grants) count per account from each IP, with a per-IP cap of 10x, so a server-side app's users sharing one IP don't block each other. 0 = off. 429 + `Retry-After` |
 | `RATE_LIMIT_TOKEN_PER_MINUTE` | `600` | Per client IP: token, introspection and revocation endpoints |
 | `TRUSTED_PROXIES` | private + loopback ranges | CIDRs whose `X-Real-IP` is believed (e.g. `10.0.0.0/8,192.168.1.5`). Everything else is keyed on the TCP peer |
 
