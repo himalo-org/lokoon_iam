@@ -4,6 +4,10 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### SDKs 0.4.3 (2026-12-09)
+- TypeScript: Google popup sign-in fix; `LokoonApiClient` keeps the token on its own origin.
+- Python: `SignInClient` (backend sign-in, sign-up, forgot password, refresh, logout).
+
 ### CI fixed (it failed on every commit)
 - `aquasecurity/trivy-action@0.28.0` no longer exists (the action's tags were renamed `v*`): pinned to the v0.36.0
   commit. This failed the secret scan and every image build at "Set up job".
