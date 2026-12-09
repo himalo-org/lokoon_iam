@@ -45,6 +45,12 @@ await auth.signIn({ username, password, sendPhoneCode: true });    // throws mfa
 await auth.signIn({ username, password, phoneCode: "654321" });
 await auth.forgotPassword(username);  // emails a reset link; same answer whether or not the account exists
 await auth.signInWithPasskey();       // "Sign in with a passkey": no username or password, counts as MFA
+// Google / Apple / Microsoft / GitHub from a click handler: the provider's popup, never a page redirect.
+// redirectUri: your page that only calls completeSocialPopup(); register it at the provider.
+// Apple: load Apple's appleid.auth.js first. Native apps: use the provider's SDK with the nonce from
+// startSocialSignIn(), then signIn({ social: { provider, state, idToken } }).
+await auth.signInWithSocial("google", { redirectUri: `${location.origin}/social-callback` });
+// mfa_required / action_required: resend with the same social sign-in: signIn({ social: e.social, otp })
 // mfa_required with e.passkeyAvailable: offer signInWithPasskey() instead of a code.
 // action_required with e.passkey (an admin requires one): create it, then sign in again with it:
 //   await auth.signIn({ username, password, passkeyState: e.passkey.state,

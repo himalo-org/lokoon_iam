@@ -150,7 +150,8 @@ async def test_account_rest_api(client):
     assert {c["type"] for c in creds} >= {"password", "otp", "webauthn-passwordless"}
     apps = (await client.get(f"{acct}/applications", headers=bearer)).json()
     assert [a["clientId"] for a in apps] == [PORTAL] and apps[0]["inUse"]
-    assert (await client.get(f"{acct}/linked-accounts", headers=bearer)).status_code == 404
+    linked = (await client.get(f"{acct}/linked-accounts", headers=bearer)).json()
+    assert linked and not any(link["connected"] for link in linked)
 
     # A second device: ending "all other sessions" keeps the current one.
     async with httpx.AsyncClient(base_url=BASE, timeout=30) as phone:

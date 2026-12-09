@@ -229,6 +229,13 @@ services:
       SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
       SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Lokoon Identity}
+      # Social sign-in from the apps' own pages (popup or native sheet, no redirect of the app).
+      # Each provider is off until its client id(s) are set.
+      SOCIAL_GOOGLE_CLIENT_IDS: ${SOCIAL_GOOGLE_CLIENT_IDS:-}
+      SOCIAL_APPLE_CLIENT_IDS: ${SOCIAL_APPLE_CLIENT_IDS:-}
+      SOCIAL_MICROSOFT_CLIENT_IDS: ${SOCIAL_MICROSOFT_CLIENT_IDS:-}
+      SOCIAL_GITHUB_CLIENT_ID: ${SOCIAL_GITHUB_CLIENT_ID:-}
+      SOCIAL_GITHUB_CLIENT_SECRET: ${SOCIAL_GITHUB_CLIENT_SECRET:-}
       LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
       SMS_PROVIDERS: ${SMS_PROVIDERS:-}
       SMS_ALLOWED_PREFIXES: ${SMS_ALLOWED_PREFIXES:-}
@@ -342,6 +349,8 @@ services:
       auth-service:
         condition: service_healthy
     environment:
+      # Encrypts stored webhook signing secrets; production refuses the dev default.
+      WEBHOOK_SIGNING_MASTER_KEY: ${WEBHOOK_SIGNING_MASTER_KEY:-dev-notification-webhook-key-change-in-production}
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+asyncpg://${NOTIF_DB_USER:-lokoon_notifications_user}:${NOTIF_DB_PASSWORD:-dev_notif_db_pass_change_me}@postgres:5432/${NOTIF_DB_NAME:-lokoon_notifications}
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lokoon_mq}:${RABBITMQ_DEFAULT_PASS:-dev_rabbitmq_pass_change_me}@rabbitmq:5672/%2Flokoon

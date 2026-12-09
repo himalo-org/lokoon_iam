@@ -3,7 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
-import { type AuthSession, LokoonAuthClient, type SignInOptions, WebAuthStorage } from "@himalo-org/auth-sdk";
+import { type AuthSession, LokoonAuthClient, type SignInOptions, WebAuthStorage , type SocialProvider } from "@himalo-org/auth-sdk";
 import { AccountPortalApi } from "@/lib/api-client";
 import { buildOidcClientConfig } from "@/lib/auth-config";
 
@@ -15,6 +15,7 @@ interface AccountAuthContextValue {
   authenticated: boolean;
   signIn: (options: SignInOptions) => Promise<void>;
   signInWithPasskey: () => Promise<void>;
+  signInWithSocial: (provider: SocialProvider) => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<AuthSession | null>;
 }
@@ -73,6 +74,15 @@ export function Providers({ children }: { children: React.ReactNode }) {
     setSession(await authClient.signInWithPasskey());
   }, [authClient]);
 
+  // The provider's popup comes back to /social-callback (register it at each provider).
+  const signInWithSocial = useCallback(
+    async (provider: SocialProvider) => {
+      const redirectUri = `${window.location.origin}/social-callback`;
+      setSession(await authClient.signInWithSocial(provider, { redirectUri }));
+    },
+    [authClient]
+  );
+
   const logout = useCallback(async () => {
     await authClient.logout();
     queryClient.clear();
@@ -98,10 +108,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
       authenticated: Boolean(session && authClient.isAuthenticated()),
       signIn,
       signInWithPasskey,
+      signInWithSocial,
       logout,
       refreshSession,
     }),
-    [authClient, api, session, ready, signIn, signInWithPasskey, logout, refreshSession]
+    [authClient, api, session, ready, signIn, signInWithPasskey, signInWithSocial, logout, refreshSession]
   );
 
   return (

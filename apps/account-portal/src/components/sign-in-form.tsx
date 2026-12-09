@@ -8,6 +8,8 @@ import {
   SignInError,
   type SignInFormOptions,
   type SignInOptions,
+  type SocialProvider,
+  type SocialSignIn,
 } from "@himalo-org/auth-sdk";
 import { useAccountAuth } from "@/components/providers";
 
@@ -18,12 +20,21 @@ type Step =
   | { kind: "new-password" }
   | { kind: "verify-email" };
 
+const PROVIDERS: Record<SocialProvider, string> = {
+  google: "Google",
+  apple: "Apple",
+  microsoft: "Microsoft",
+  github: "GitHub",
+};
+
 const input =
   "mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500";
 
 /** The portal's own sign-in: password, then whatever the account still needs. No redirect. */
 export function SignInForm() {
-  const { signIn, signInWithPasskey, client } = useAccountAuth();
+  const { signIn, signInWithPasskey, signInWithSocial, client } = useAccountAuth();
+  // Signed in with a provider that still needs a second factor or setup: sent again with each step.
+  const [social, setSocial] = useState<SocialSignIn | null>(null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -57,6 +68,27 @@ export function SignInForm() {
       if (err instanceof AuthSdkError && err.code === "passkey_cancelled") setError(null);
       else if (err instanceof SignInError) setError("That passkey wasn't accepted. Try another way to sign in.");
       else setError("Passkey sign-in didn't work here. Use your password instead.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startSocial(provider: SocialProvider) {
+    setBusy(true);
+    setError(null);
+    try {
+      await signInWithSocial(provider);
+    } catch (err) {
+      if (err instanceof SignInError && err.social) {
+        setSocial(err.social);
+        await handleError(err, { social: err.social });
+      } else if (err instanceof AuthSdkError && err.code === "social_cancelled") {
+        setError(null);
+      } else if (err instanceof SignInError) {
+        setError(err.message);
+      } else {
+        setError(`${PROVIDERS[provider]} sign-in didn't work here. Try another way to sign in.`);
+      }
     } finally {
       setBusy(false);
     }
@@ -108,7 +140,7 @@ export function SignInForm() {
     setBusy(true);
     setError(null);
     // The texted code is sent again with each later step; it's used up only when sign-in completes.
-    const opts: SignInOptions = byPhone ? { phone, phoneCode } : { username, password };
+    const opts: SignInOptions = social ? { social } : byPhone ? { phone, phoneCode } : { username, password };
     if (step.kind === "code") {
       Object.assign(opts, smsMode ? { phoneCode: code } : useRecovery ? { recoveryCode: code } : { otp: code });
     }
@@ -118,6 +150,15 @@ export function SignInForm() {
     try {
       await signIn(opts);
     } catch (err) {
+      await handleError(err, opts);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** What the account still needs after a sign-in attempt (password, texted code or provider). */
+  async function handleError(err: unknown, opts: SignInOptions) {
+    {
       if (!(err instanceof SignInError)) {
         setError("Sign-in is unavailable right now. Try again in a moment.");
       } else if (err.code === "action_required" && err.passkey) {
@@ -142,14 +183,12 @@ export function SignInForm() {
       } else if (err.code === "password_rejected") {
         setStep({ kind: "new-password" });
         setError(err.message);
-      } else if (err.code === "invalid_grant" && step.kind === "credentials") {
+      } else if (err.code === "invalid_grant" && step.kind === "credentials" && !opts.social) {
         setError(byPhone ? "That code is wrong or has expired." : "Invalid username or password.");
       } else {
         setError(err.message);
       }
       setCode("");
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -259,6 +298,18 @@ export function SignInForm() {
           <input className={input} type="password" autoComplete="new-password" required autoFocus
             value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
         </label>
+      )}
+      {step.kind === "credentials" && options && Object.keys(options.socialProviders ?? {}).length > 0 && (
+        <div className="flex flex-wrap gap-2" aria-label="Sign in with another account">
+          {(Object.keys(PROVIDERS) as SocialProvider[])
+            .filter((p) => options.socialProviders?.[p])
+            .map((p) => (
+              <button key={p} type="button" disabled={busy} onClick={() => void startSocial(p)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60">
+                Continue with {PROVIDERS[p]}
+              </button>
+            ))}
+        </div>
       )}
       {step.kind === "credentials" && canUsePasskeys && (
         <button type="button" onClick={() => void usePasskey()} disabled={busy}

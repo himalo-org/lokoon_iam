@@ -158,9 +158,10 @@ async def test_password_sign_in_gets_the_interactive_budget(client):
     if time.time() % 60 > 45:
         await asyncio.sleep(61 - time.time() % 60)
     tokens = (await password_grant(client, username)).json()
-    statuses = [(await password_grant(client, "nobody", "x")).status_code for _ in range(INTERACTIVE_LIMIT)]
-    assert statuses.count(429) >= 1, "password guessing must not get the token endpoint's large budget"
-    assert (await password_grant(client, username)).status_code == 429
+    statuses = [(await password_grant(client, "nobody", "x")).status_code for _ in range(INTERACTIVE_LIMIT + 1)]
+    assert statuses[-1] == 429, "password guessing must not get the token endpoint's large budget"
+    # Counted per account: everyone else signing in from this IP isn't blocked.
+    assert (await password_grant(client, username)).status_code == 200
     # Token refreshes from the same IP keep their own budget.
     assert "access_token" in await refresh(client, tokens["refresh_token"], PORTAL)
 

@@ -284,7 +284,7 @@ async fn discovery(State(st): St, Path(realm): Path<String>) -> R {
         "introspection_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
         "jwks_uri": format!("{base}/certs"),
         "response_types_supported": [],
-        "grant_types_supported": ["password", PASSKEY_GRANT, "refresh_token", "client_credentials"],
+        "grant_types_supported": ["password", PASSKEY_GRANT, crate::social::SOCIAL_GRANT, "refresh_token", "client_credentials"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": ["RS256"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
@@ -574,7 +574,7 @@ async fn token(
             .await
         }
         // The app's own sign-in form; interactive (standard-flow) clients only.
-        grant @ ("password" | PASSKEY_GRANT) => {
+        grant @ ("password" | PASSKEY_GRANT | crate::social::SOCIAL_GRANT) => {
             if !client.standard_flow {
                 return Ok(oauth_error(
                     "unauthorized_client",
@@ -600,10 +600,15 @@ async fn token(
                 return Ok(not_found());
             };
             let (realm_row, id) = (&realm_row, client.client_id.as_str());
-            let outcome = if grant == PASSKEY_GRANT {
-                crate::flow::passkey_login(&st, &mut conn, realm_row, id, &headers, &f).await?
-            } else {
-                crate::flow::password_login(&st, &mut conn, realm_row, id, &headers, &f).await?
+            let outcome = match grant {
+                PASSKEY_GRANT => {
+                    crate::flow::passkey_login(&st, &mut conn, realm_row, id, &headers, &f).await?
+                }
+                "password" => {
+                    crate::flow::password_login(&st, &mut conn, realm_row, id, &headers, &f, None)
+                        .await?
+                }
+                _ => crate::flow::social_login(&st, &mut conn, realm_row, id, &headers, &f).await?,
             };
             let (user, amr) = match outcome {
                 Ok(ok) => ok,

@@ -178,6 +178,15 @@ export class AccountPortalApi {
     return this.api.delete<void>(`/account-api/credentials/${encodeURIComponent(credentialId)}`);
   }
 
+  /** Google, Apple, Microsoft, GitHub: set up here, and whether this account is linked. */
+  getLinkedAccounts(): Promise<Array<{ provider: string; connected: boolean; linkedAs?: string | null }>> {
+    return this.api.get("/account-api/linked-accounts");
+  }
+
+  unlinkAccount(provider: string): Promise<void> {
+    return this.api.delete<void>(`/account-api/linked-accounts/${encodeURIComponent(provider)}`);
+  }
+
   /** Passkey options for navigator.credentials.create() (via the SDK's createPasskey). */
   startPasskeySetup(currentPassword: string): Promise<{ options: PasskeyOptions; passkey_state: string }> {
     return this.api.post("/account-api/passkey", { current_password: currentPassword });

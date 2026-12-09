@@ -4,6 +4,20 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Social sign-in is back, without redirecting the app (2026-12-09)
+Google, Apple, Microsoft and GitHub (ADR 0007, amended). The provider's popup or native sheet gives the app an
+ID token (GitHub: a code); the app sends it on `grant_type=urn:lokoon:params:oauth:grant-type:social` with the
+single-use `social_state` from `POST /login-actions/social`. Signature, audience, issuer and nonce are checked;
+a verified email links the existing account (Microsoft work accounts' emails don't count), else an account is
+created where sign-up is allowed. MFA and required actions apply as for passwords (amr `fed`).
+- Config: `SOCIAL_{GOOGLE,APPLE,MICROSOFT}_CLIENT_IDS`, `SOCIAL_GITHUB_CLIENT_ID` / `_SECRET`; sign-in options
+  list them as `socialProviders`. Account API: `GET /account/linked-accounts`, `DELETE …/{provider}` (409 if it's
+  the only way to sign in).
+- TS SDK: `startSocialSignIn()`, `signIn({ social })`, `signInWithSocial(provider, { redirectUri })`,
+  `socialPopup()`, `completeSocialPopup()`, `SignInError.social`. Closing the passkey prompt is now
+  `passkey_cancelled`; `npm pack` builds first.
+- Account portal: "Continue with …" buttons (shown when configured), `/social-callback`, linked accounts.
+
 ### No redirects at all; products registered by admins; passkeys in apps' forms (2026-12-09)
 Owner decision (ADR 0007): every app signs in from its own form, and products are registered by an admin
 instead of being hard-coded in auth-service.

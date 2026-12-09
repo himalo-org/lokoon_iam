@@ -21,6 +21,9 @@ client URLs).
 | `AUTH_CLIENT_<NAME>_SECRET` | dev values | Secrets of the seeded confidential clients |
 | `AUTH_LOKOON_<CLIENT>_ORIGINS` | localhost dev origins | Browser origins allowed to call the sign-in API (JSON list, comma or `##` separated; the older `_WEB_ORIGINS` name still works). Only the built-in apps (`ACCOUNT_PORTAL`, `ADMIN_WEB`); products are registered by an admin in the admin console. No app has redirect or post-logout URLs (ADR 0007); leftover `_REDIRECT_URIS` / `_POST_LOGOUT_URIS` and the old `PLACES_WEB` / `EVENTS_WEB` / `MOBILE` settings are ignored with a warning |
 | `ACCOUNT_PORTAL_URL` | – | Link target in emails and pages |
+| `SOCIAL_GOOGLE_CLIENT_IDS` / `SOCIAL_APPLE_CLIENT_IDS` / `SOCIAL_MICROSOFT_CLIENT_IDS` | – (off) | Our client id(s) at the provider, comma separated (web, iOS, Android). An ID token's `aud` must be one of them. Set: the provider's button shows in apps (`socialProviders` in sign-in options) |
+| `SOCIAL_GITHUB_CLIENT_ID` / `SOCIAL_GITHUB_CLIENT_SECRET` | – (off) | GitHub OAuth app; the secret is needed to trade the popup's code |
+| `SOCIAL_<P>_JWKS_URL`, `SOCIAL_<P>_ISSUER`, `SOCIAL_GITHUB_OAUTH_URL`, `SOCIAL_GITHUB_API_URL` | provider's own | Test overrides only; refused in production |
 | `WEBAUTHN_RP_ID` | `AUTH_PUBLIC_URL`'s host | Domain passkeys belong to; set the parent domain (e.g. `lokoon.com`) so apps on its subdomains can use them. Must be `AUTH_PUBLIC_URL`'s host or a parent of it |
 | `WEBAUTHN_ORIGINS` | – (Compose: `http://localhost:3101`) | App origins (comma separated) whose own sign-in forms create and use passkeys. The older `WEBAUTHN_EXTRA_ORIGINS` still works |
 

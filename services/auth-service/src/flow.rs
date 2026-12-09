@@ -214,16 +214,21 @@ pub async fn password_login(
     client_id: &str,
     headers: &HeaderMap,
     f: &Params,
+    social: Option<User>,
 ) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
     use crate::oidc::oauth_error;
     // First factor: the password, or a code texted to the account's verified phone number
-    // (or, where the realm allows it, to a new number: that creates the account).
-    let by_phone = !p(f, "phone").is_empty();
+    // (or, where the realm allows it, to a new number: that creates the account), or a provider's
+    // verified sign-in (`social`, checked by the caller).
+    let fed = social.is_some();
+    let by_phone = !fed && !p(f, "phone").is_empty();
     if by_phone && !(realm.phone_sign_in() && crate::phone::ready(&st.cfg)) {
         return Ok(Err(phone_disabled()));
     }
     let mut phone_code_id = None;
-    let (user, ok) = if by_phone {
+    let (user, ok) = if let Some(u) = social {
+        (Some(u), true)
+    } else if by_phone {
         let phone = crate::phone::normalize(&st.cfg, p(f, "phone")).unwrap_or_default();
         let code = p(f, "phone_code");
         match crate::phone::check(conn, &st.cfg, &realm.name, &phone, "login", None, code).await? {
@@ -265,8 +270,8 @@ pub async fn password_login(
             "invalid_credentials",
             "Invalid user credentials",
             // Wrong texted codes don't lock the account: anyone who knows the number could, and
-            // the code itself already allows only 5 tries.
-            !by_phone,
+            // the code itself already allows only 5 tries. A provider's sign-in can't be wrong here.
+            !by_phone && !fed,
         )
         .await;
     };
@@ -279,7 +284,7 @@ pub async fn password_login(
     }
     let refused =
         |error: &str, desc: &str| Ok(Err(oauth_error(error, desc, StatusCode::BAD_REQUEST)));
-    if !by_phone && crypto::needs_rehash(u.password_hash.as_deref().unwrap_or("")) {
+    if !by_phone && !fed && crypto::needs_rehash(u.password_hash.as_deref().unwrap_or("")) {
         sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
             .bind(u.id)
             .bind(crypto::hash_password_async(p(f, "password")).await)
@@ -310,7 +315,12 @@ pub async fn password_login(
         return Ok(Err(action_required(&[VERIFY_EMAIL], None)));
     }
 
-    let mut amr = vec![if by_phone { "sms" } else { "pwd" }.to_string()];
+    let first = match (fed, by_phone) {
+        (true, _) => "fed",
+        (_, true) => "sms",
+        _ => "pwd",
+    };
+    let mut amr = vec![first.to_string()];
     let creds = store::credentials(conn, u.id).await?;
     let has_factor = store::has_second_factor(&creds);
     let wants_mfa = p(f, "acr_values")
@@ -441,6 +451,33 @@ pub async fn password_login(
         }
     }
     signed_in(conn, &realm.name, client_id, headers, u, amr).await
+}
+
+/// The social grant (Google, Apple, Microsoft, GitHub; see `social`): the provider's verified
+/// identity replaces the password, then the password grant's steps run (second factor, required
+/// actions). The state is used up only when the sign-in succeeds, so the app can answer a
+/// second-factor request by sending everything again.
+pub async fn social_login(
+    st: &AppState,
+    conn: &mut PgConnection,
+    realm: &Realm,
+    client_id: &str,
+    headers: &HeaderMap,
+    f: &Params,
+) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
+    let user = match crate::social::account(st, conn, realm, f).await? {
+        Ok(u) => u,
+        Err(resp) => return Ok(Err(resp)),
+    };
+    let done = password_login(st, conn, realm, client_id, headers, f, Some(user)).await?;
+    if done.is_ok() && !crate::social::use_state(conn, p(f, "social_state")).await? {
+        return Ok(Err(crate::oidc::oauth_error(
+            "invalid_grant",
+            "This sign-in expired. Try again.",
+            StatusCode::BAD_REQUEST,
+        )));
+    }
+    Ok(done)
 }
 
 /// Every check passed: reset the failure counter, count and record the sign-in.
@@ -1177,6 +1214,8 @@ async fn sign_in_options(State(st): St, Path(realm_name): Path<String>) -> R {
         "phoneLogin": sms && r.phone_sign_in(),
         "phoneRegistration": sms && r.phone_registration,
         "smsSecondFactor": sms && r.sms_mfa,
+        // provider -> our client id there; an app shows these buttons.
+        "socialProviders": st.cfg.social.public(),
     }))
     .into_response())
 }

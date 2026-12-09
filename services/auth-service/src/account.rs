@@ -630,6 +630,63 @@ async fn api_passkey(
     }
 }
 
+/// Google, Apple, Microsoft and GitHub: which are set up here, and which this account is linked to
+/// (signing in with one whose verified email is the account's links it).
+async fn api_linked(State(st): St, Path(realm): Path<String>, headers: HeaderMap) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    let linked: Vec<(String, String)> = sqlx::query_as(
+        "SELECT provider, provider_username FROM federated_identities WHERE user_id = $1",
+    )
+    .bind(u.id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let configured = st.cfg.social.public();
+    let out: Vec<Value> = ["google", "apple", "microsoft", "github"]
+        .iter()
+        .filter(|p| configured.get(**p).is_some() || linked.iter().any(|(l, _)| l == *p))
+        .map(|p| {
+            let l = linked.iter().find(|(a, _)| a == p);
+            json!({ "provider": p, "connected": l.is_some(), "linkedAs": l.map(|x| &x.1) })
+        })
+        .collect();
+    Ok(no_store(Json(out).into_response()))
+}
+
+/// Unlinks a provider, unless it's the account's only way to sign in.
+async fn api_unlink(
+    State(st): St,
+    Path((realm, provider)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> R {
+    let mut conn = st.pool.acquire().await?;
+    let (_, u) = api_auth!(&st, &mut conn, &realm, &headers);
+    let others: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM federated_identities WHERE user_id = $1 AND provider <> $2",
+    )
+    .bind(u.id)
+    .bind(&provider)
+    .fetch_one(&mut *conn)
+    .await?;
+    let has_passkey = store::credentials(&mut conn, u.id)
+        .await?
+        .iter()
+        .any(|c| c.kind == PASSKEY);
+    if !(u.password_hash.is_some() || u.phone_verified || has_passkey || others > 0) {
+        return api_error(
+            StatusCode::CONFLICT,
+            "only_sign_in_method",
+            "Add a password or a passkey before unlinking your only way to sign in.",
+        );
+    }
+    sqlx::query("DELETE FROM federated_identities WHERE user_id = $1 AND provider = $2")
+        .bind(u.id)
+        .bind(&provider)
+        .execute(&mut *conn)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 pub fn router() -> Router<Arc<AppState>> {
     let a = "/realms/{realm}/account";
     Router::new()
@@ -648,6 +705,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(&format!("{a}/password"), post(api_password))
         .route(&format!("{a}/totp"), post(api_totp))
         .route(&format!("{a}/passkey"), post(api_passkey))
+        .route(&format!("{a}/linked-accounts"), get(api_linked))
+        .route(
+            &format!("{a}/linked-accounts/{{provider}}"),
+            delete(api_unlink),
+        )
         .route(&format!("{a}/recovery-codes"), post(api_recovery_codes))
         .route(
             &format!("{a}/phone"),

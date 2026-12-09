@@ -21,6 +21,15 @@ export default function SecurityPage() {
     queryFn: () => api.getConnectedApplications(),
   });
 
+  const linkedQuery = useQuery({
+    queryKey: ["account", "linked-accounts"],
+    queryFn: () => api.getLinkedAccounts(),
+  });
+  const unlinkMutation = useMutation({
+    mutationFn: (provider: string) => api.unlinkAccount(provider),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["account", "linked-accounts"] }),
+  });
+
   const deleteCredentialMutation = useMutation({
     mutationFn: (credentialId: string) => api.deleteIdpCredential(credentialId),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["account", "credentials"] }),
@@ -110,6 +119,37 @@ export default function SecurityPage() {
           </div>
         )}
       </section>
+
+      {(linkedQuery.data ?? []).length > 0 && (
+        <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h2 className="text-base font-semibold text-slate-900">Linked accounts</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Signing in with one of these whose verified email is yours links it to this account.
+          </p>
+          <ul className="mt-4 divide-y divide-slate-100">
+            {(linkedQuery.data ?? []).map((l) => (
+              <li key={l.provider} className="flex items-center justify-between py-3 text-sm">
+                <span className="font-medium capitalize text-slate-800">
+                  {l.provider === "github" ? "GitHub" : l.provider}
+                  <span className="ml-2 font-normal text-slate-500">
+                    {l.connected ? (l.linkedAs ?? "Linked") : "Not linked"}
+                  </span>
+                </span>
+                {l.connected && (
+                  <button type="button" disabled={unlinkMutation.isPending}
+                    onClick={() => unlinkMutation.mutate(l.provider)}
+                    className="text-sm font-medium text-rose-600 hover:text-rose-700">
+                    Unlink
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {unlinkMutation.isError && (
+            <p role="alert" className="mt-2 text-sm text-rose-700">{extractErrorMessage(unlinkMutation.error)}</p>
+          )}
+        </section>
+      )}
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <h2 className="text-base font-semibold text-slate-900">Connected Applications</h2>

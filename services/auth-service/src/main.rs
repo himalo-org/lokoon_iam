@@ -14,6 +14,7 @@ mod oidc;
 mod pages;
 mod passkey;
 mod phone;
+mod social;
 mod store;
 mod usernames;
 
@@ -47,6 +48,7 @@ const CORS_SUFFIXES: &[&str] = &[
     "/login-actions/sign-in-options",
     "/login-actions/register",
     "/login-actions/passkey",
+    "/login-actions/social",
 ];
 
 /// Records the caller's address in `oidc::CLIENT_IP` (overwriting anything the client sent): the TCP
@@ -396,6 +398,7 @@ async fn main() -> Result<()> {
         .merge(oidc::router())
         .merge(flow::router())
         .merge(passkey::router())
+        .merge(social::router())
         .merge(account::router())
         .merge(usernames::router())
         .merge(admin::router())

@@ -1,4 +1,5 @@
 import { buildSessionFromTokens, isTokenExpired } from "./jwt.js";
+import { socialPopup, type SocialProvider } from "./social.js";
 import { MemoryAuthStorage } from "./storage.js";
 import {
   AuthEvent,
@@ -14,6 +15,7 @@ import {
 const DEFAULT_SCOPES = ["openid", "profile", "email"];
 const SESSION_KEY = "session";
 export const PASSKEY_GRANT = "urn:lokoon:params:oauth:grant-type:passkey";
+export const SOCIAL_GRANT = "urn:lokoon:params:oauth:grant-type:social";
 
 interface LockManagerLike {
   request<T>(name: string, callback: () => Promise<T>): Promise<T>;
@@ -48,6 +50,8 @@ export interface SignInOptions {
   passkeyState?: string;
   passkeyCredential?: unknown;
   passkeyLabel?: string;
+  /** Sign in with Google, Apple, Microsoft or GitHub instead of a password. */
+  social?: SocialSignIn;
   scopes?: string[];
   /** "2" (or "mfa") demands a second factor even if the user's policy doesn't. */
   acrValues?: string;
@@ -72,6 +76,23 @@ export interface SignInFormOptions {
   phoneRegistration: boolean;
   /** A texted code can be the second factor. */
   smsSecondFactor: boolean;
+  /** Social sign-in set up here: provider ("google", "apple", "microsoft", "github") -> our client id there. */
+  socialProviders: Record<string, string>;
+}
+
+/** A provider's sign-in from the app's own page: see `startSocialSignIn()`. */
+export interface SocialSignIn {
+  provider: SocialProvider;
+  /** `social_state` from startSocialSignIn(). */
+  state: string;
+  /** Google, Apple, Microsoft: the ID token the provider's popup or native sheet returned. */
+  idToken?: string;
+  /** GitHub: the popup's `code`, and the callback URL the popup used. */
+  code?: string;
+  redirectUri?: string;
+  /** Apple gives the name only to the app, the first time. */
+  firstName?: string;
+  lastName?: string;
 }
 
 /** A refused signIn(). `code`: invalid_grant | mfa_required | action_required | password_rejected. */
@@ -88,6 +109,8 @@ export class SignInError extends AuthSdkError {
   readonly passkeyAvailable: boolean;
   /** action_required (webauthn-register-passwordless): create one, then signIn with passkeyState/passkeyCredential. */
   readonly passkey?: { options: PasskeyOptions; state: string };
+  /** Set when a social sign-in needs more (mfa_required, action_required): resend it with the answer. */
+  social?: SocialSignIn;
 
   constructor(code: string, message: string, status: number, body: Record<string, unknown>) {
     super(code, message, status);
@@ -128,7 +151,16 @@ function webAuthn(): { api: PublicKeyCredentialJsonApi; credentials: Credentials
   return { api: pkc, credentials };
 }
 
-function credentialJson(cred: Credential | null): unknown {
+/** Runs a browser prompt; closing it (or a timeout) is `passkey_cancelled`, not a failure. */
+async function credentialJson(prompt: Promise<Credential | null>): Promise<unknown> {
+  let cred: Credential | null;
+  try {
+    cred = await prompt;
+  } catch (err) {
+    const name = (err as { name?: string })?.name;
+    if (name === "NotAllowedError" || name === "AbortError") cred = null;
+    else throw err;
+  }
   if (!cred) throw new AuthSdkError("passkey_cancelled", "No passkey was used");
   return (cred as Credential & { toJSON(): unknown }).toJSON();
 }
@@ -140,13 +172,13 @@ function credentialJson(cred: Credential | null): unknown {
  */
 export async function createPasskey(options: PasskeyOptions): Promise<unknown> {
   const { api, credentials } = webAuthn();
-  return credentialJson(await credentials.create({ publicKey: api.parseCreationOptionsFromJSON(options.publicKey) }));
+  return credentialJson(credentials.create({ publicKey: api.parseCreationOptionsFromJSON(options.publicKey) }));
 }
 
 /** Runs the browser's "use a passkey" prompt for sign-in options and returns the answer. */
 export async function getPasskey(options: PasskeyOptions): Promise<unknown> {
   const { api, credentials } = webAuthn();
-  return credentialJson(await credentials.get({ publicKey: api.parseRequestOptionsFromJSON(options.publicKey) }));
+  return credentialJson(credentials.get({ publicKey: api.parseRequestOptionsFromJSON(options.publicKey) }));
 }
 
 export class LokoonAuthClient {
@@ -242,10 +274,25 @@ export class LokoonAuthClient {
    * credentials or locked), `mfa_required` (call again with `otp` or `recoveryCode`),
    * `action_required` (see `requiredActions` / `totp`), `password_rejected` (new password refused).
    */
+  /**
+   * Step 1 of social sign-in: pass `nonce` to the provider (GitHub: as `state`), then call
+   * `signIn({ social: { provider, state, idToken | code + redirectUri } })`. On mfa_required or
+   * action_required, call signIn again with the same `social` plus the answer.
+   */
+  async startSocialSignIn(): Promise<{ nonce: string; state: string }> {
+    const res = await this.fetchFn(`${this.config.issuer.replace(/\/+$/, "")}/login-actions/social`, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) throw new AuthSdkError("social_unavailable", `Social sign-in unavailable (${res.status})`, res.status);
+    const body = (await res.json()) as { nonce: string; social_state: string };
+    return { nonce: body.nonce, state: body.social_state };
+  }
+
   async signIn(options: SignInOptions): Promise<AuthSession> {
     const endpoints = await this.getEndpoints();
     const form = new URLSearchParams({
-      grant_type: "password",
+      grant_type: options.social ? SOCIAL_GRANT : "password",
       client_id: this.config.clientId,
       username: options.username ?? "",
       password: options.password ?? "",
@@ -262,7 +309,44 @@ export class LokoonAuthClient {
     if (options.passkeyState) form.set("passkey_state", options.passkeyState);
     if (options.passkeyCredential) form.set("passkey_credential", JSON.stringify(options.passkeyCredential));
     if (options.passkeyLabel) form.set("passkey_label", options.passkeyLabel);
+    if (options.social) {
+      const so = options.social;
+      form.delete("username");
+      form.delete("password");
+      form.set("provider", so.provider);
+      form.set("social_state", so.state);
+      if (so.idToken) form.set("id_token", so.idToken);
+      if (so.code) form.set("code", so.code);
+      if (so.redirectUri) form.set("redirect_uri", so.redirectUri);
+      if (so.firstName) form.set("first_name", so.firstName);
+      if (so.lastName) form.set("last_name", so.lastName);
+      try {
+        return await this.tokenGrant(endpoints.tokenEndpoint, form);
+      } catch (err) {
+        if (err instanceof SignInError) err.social = so;
+        throw err;
+      }
+    }
     return this.tokenGrant(endpoints.tokenEndpoint, form);
+  }
+
+  /**
+   * "Sign in with Google / Apple / Microsoft / GitHub" from a click handler: the provider's popup,
+   * then the social grant. `redirectUri` is this app's page that calls `completeSocialPopup()`.
+   * On SignInError mfa_required / action_required, resend with `signIn({ social: err.social, otp })`.
+   */
+  async signInWithSocial(
+    provider: SocialProvider,
+    options: { redirectUri: string; tenant?: string; scopes?: string[] }
+  ): Promise<AuthSession> {
+    const clientId = (await this.getSignInOptions()).socialProviders?.[provider];
+    if (!clientId) throw new AuthSdkError("unsupported_provider", `${provider} sign-in isn't set up here`);
+    const { nonce, state } = await this.startSocialSignIn();
+    const got = await socialPopup(provider, { clientId, redirectUri: options.redirectUri, nonce, tenant: options.tenant });
+    const social: SocialSignIn = {
+      provider, state, ...got, redirectUri: provider === "github" ? options.redirectUri : undefined,
+    };
+    return this.signIn({ social, scopes: options.scopes });
   }
 
   /**

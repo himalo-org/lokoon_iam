@@ -69,6 +69,8 @@ pub struct Config {
     /// Sign-up codes per realm and hour that nobody has used yet (`SMS_SIGNUP_PER_HOUR`); 0: no cap.
     /// Anyone can ask for one, so this bounds what SMS pumping can cost.
     pub sms_signup_per_hour: i64,
+    /// Google / Apple / Microsoft / GitHub sign-in from the apps' own pages (`SOCIAL_*`).
+    pub social: crate::social::Providers,
 }
 
 /// "10.0.0.0/8,192.168.1.5" -> [(ip, prefix)]; a bare IP is a /32 (/128).
@@ -221,6 +223,7 @@ impl Config {
                 .filter(|s| !s.is_empty())
                 .collect(),
             sms_signup_per_hour: num("SMS_SIGNUP_PER_HOUR", 50),
+            social: crate::social::from_env(production)?,
         };
         if !cfg.webhook_urls.is_empty() && cfg.webhook_secret.len() < 32 {
             bail!("EVENT_WEBHOOK_SECRET (32+ chars) is required when EVENT_WEBHOOK_URLS is set");

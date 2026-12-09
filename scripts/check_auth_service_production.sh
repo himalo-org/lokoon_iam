@@ -55,6 +55,8 @@ expect_refusal "AUTH_PLATFORM_ADMIN_SECRET" -e AUTH_PLATFORM_ADMIN_SECRET=dev_pl
 expect_refusal "not allowed in production" -e "AUTH_LOKOON_ADMIN_WEB_ORIGINS=http://localhost:3102"
 expect_refusal "AUTH_CLIENT_USER_SERVICE_SECRET is required" -e AUTH_CLIENT_USER_SERVICE_SECRET=
 expect_refusal "AUTH_CLIENT_ADMIN_WEB_SECRET is a dev placeholder" -e AUTH_CLIENT_ADMIN_WEB_SECRET=dev_admin_web_secret_change_me
+expect_refusal "SOCIAL_GOOGLE_JWKS_URL is for tests only" -e SOCIAL_GOOGLE_CLIENT_IDS=x -e SOCIAL_GOOGLE_JWKS_URL=https://keys.example.org
+expect_refusal "SOCIAL_GITHUB_CLIENT_SECRET is required" -e SOCIAL_GITHUB_CLIENT_ID=x
 expect_refusal "SMS_GW_URL must be https" -e SMS_PROVIDERS=gw -e SMS_GW_TYPE=http -e SMS_GW_URL=http://sms.example.com/send
 
 docker run -d --name "$NAME" "${HARDEN[@]}" "${GOOD[@]}" "$IMAGE" >/dev/null
@@ -69,8 +71,8 @@ if [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME" 2>/dev/null)" = hea
   [ "$issuer" = "\"issuer\":\"$PUB/realms/lokoon\"" ] && echo "ok   $issuer" || { echo "FAIL issuer: $issuer"; fail=1; }
   dev=$(psql_su -d auth_prod_check -tAc "SELECT count(*) FROM clients WHERE web_origins::text LIKE '%localhost%'")
   [ "$dev" = 0 ] && echo "ok   no localhost client origins seeded" || { echo "FAIL $dev clients with localhost origins"; fail=1; }
-  redir=$(psql_su -d auth_prod_check -tAc "SELECT count(*) FROM clients WHERE managed AND client_id <> 'account-console' AND (cardinality(redirect_uris) > 0 OR cardinality(post_logout_uris) > 0)")
-  [ "$redir" = 0 ] && echo "ok   built-in apps have no redirect or logout URLs" || { echo "FAIL $redir built-in clients with redirects"; fail=1; }
+  redir=$(psql_su -d auth_prod_check -tAc "SELECT count(*) FROM information_schema.columns WHERE table_name = 'clients' AND column_name IN ('redirect_uris', 'post_logout_uris')")
+  [ "$redir" = 0 ] && echo "ok   no client can hold redirect or logout URLs" || { echo "FAIL clients still have redirect columns"; fail=1; }
   pa=$(psql_su -d auth_prod_check -tAc "SELECT enabled FROM clients WHERE realm='master' AND client_id='lokoon-platform-admin'")
   [ "$pa" != t ] && echo "ok   platform-admin client disabled (got '${pa:-absent}')" || { echo "FAIL platform-admin enabled"; fail=1; }
   psql_su -d auth_prod_check -c "UPDATE realms SET phone_login = TRUE, phone_registration = TRUE, sms_mfa = TRUE" >/dev/null

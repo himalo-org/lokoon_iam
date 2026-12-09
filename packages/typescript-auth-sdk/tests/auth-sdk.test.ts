@@ -21,6 +21,8 @@ import {
   hasScope,
   isTokenExpired,
   PASSKEY_GRANT,
+  SOCIAL_GRANT,
+  socialAuthorizeUrl,
 } from "../src/index.js";
 
 function makeJwt(claims: Record<string, unknown>): string {
@@ -273,6 +275,57 @@ describe("LokoonAuthClient: the app's own sign-in form", () => {
       expect(forms[0].get("grant_type")).toBe(PASSKEY_GRANT);
       expect(forms[0].get("passkey_state")).toBe("st");
       expect(JSON.parse(forms[0].get("passkey_credential")!)).toEqual(assertion);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("signs in with a social provider and resends it for the second factor", async () => {
+    const forms: URLSearchParams[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+      if (url.endsWith("/.well-known/openid-configuration")) return json({ issuer, token_endpoint: `${issuer}/token` });
+      if (url.endsWith("/login-actions/social")) return json({ nonce: "n1", social_state: "s1" });
+      const form = new URLSearchParams(String(init?.body));
+      forms.push(form);
+      return form.get("otp")
+        ? json({ access_token: makeJwt(makeAccessClaims({ amr: ["fed", "otp"] })), token_type: "Bearer", expires_in: 300 })
+        : json({ error: "mfa_required", error_description: "Enter a code" }, 400);
+    });
+    const { client } = createMockClient(fetchMock);
+    const { nonce, state } = await client.startSocialSignIn();
+    expect(nonce).toBe("n1");
+    const err = (await client
+      .signIn({ social: { provider: "google", state, idToken: "tok" } })
+      .catch((e: unknown) => e)) as SignInError;
+    expect(err.code).toBe("mfa_required");
+    expect(forms[0].get("grant_type")).toBe(SOCIAL_GRANT);
+    expect([forms[0].get("provider"), forms[0].get("social_state"), forms[0].get("id_token")]).toEqual(["google", "s1", "tok"]);
+    expect(forms[0].get("username")).toBeNull();
+    const session = await client.signIn({ social: err.social, otp: "123456" });
+    expect(session.claims.amr).toEqual(["fed", "otp"]);
+    expect(forms[1].get("id_token")).toBe("tok");
+  });
+
+  it("builds provider popup URLs with the nonce and the popup's own state", () => {
+    const o = { clientId: "cid", redirectUri: "https://app.example/cb", nonce: "n" };
+    const g = new URL(socialAuthorizeUrl("google", o, "st"));
+    expect([g.host, g.searchParams.get("response_type"), g.searchParams.get("nonce"), g.searchParams.get("state")])
+      .toEqual(["accounts.google.com", "id_token", "n", "st"]);
+    const m = new URL(socialAuthorizeUrl("microsoft", { ...o, tenant: "consumers" }, "st"));
+    expect(m.pathname).toBe("/consumers/oauth2/v2.0/authorize");
+    const gh = new URL(socialAuthorizeUrl("github", o, "st"));
+    expect([gh.host, gh.searchParams.get("redirect_uri")]).toEqual(["github.com", "https://app.example/cb"]);
+  });
+
+  it("reports a closed passkey prompt as passkey_cancelled", async () => {
+    vi.stubGlobal("PublicKeyCredential", { parseCreationOptionsFromJSON: (o: unknown) => o, parseRequestOptionsFromJSON: (o: unknown) => o });
+    vi.stubGlobal("navigator", { credentials: { create: async () => { throw new DOMException("closed", "NotAllowedError"); } } });
+    try {
+      const { createPasskey } = await import("../src/index.js");
+      await expect(createPasskey({ publicKey: {} })).rejects.toMatchObject({ code: "passkey_cancelled" });
     } finally {
       vi.unstubAllGlobals();
     }

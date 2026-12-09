@@ -16,9 +16,9 @@ This document tracks architectural constraints, legacy migration caveats, and de
 
 ---
 
-## 2. No social login, no redirect sign-in
+## 2. No redirect sign-in; social sign-in through popups
 
-- Every app signs in from its own form (ADR 0007), so there is no "Sign in with Google/Microsoft/Apple/GitHub" (it needs a redirect to the provider) and no "Sign in with Lokoon" for third-party sites. Passkeys work only for apps on `WEBAUTHN_RP_ID`'s domain whose origins are in `WEBAUTHN_ORIGINS`; native apps also need the domain-association files.
+- Every app signs in from its own form (ADR 0007): no "Sign in with Lokoon" for third-party sites. Google, Apple, Microsoft and GitHub sign-in work through the provider's popup or native sheet; they are tested against fake providers only until real client ids are configured. GitHub's popup redirects inside itself to the app's callback page. Passkeys work only for apps on `WEBAUTHN_RP_ID`'s domain whose origins are in `WEBAUTHN_ORIGINS`; native apps also need the domain-association files.
 
 ---
 

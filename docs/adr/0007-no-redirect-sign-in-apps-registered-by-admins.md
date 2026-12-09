@@ -1,6 +1,6 @@
 # ADR 0007: No redirect sign-in; apps are registered by admins
 
-- Status: Accepted and implemented (2026-12-09, owner decisions: "No redirects at all",
+- Status: Accepted and implemented; amended for social sign-in (2026-12-09, owner decisions: "No redirects at all",
   "Keep as registered", "Passkeys in apps' forms")
 - Amends: ADR 0006 (drops the `/auth` endpoint and the redirect parts of the compatibility contract)
 
@@ -19,8 +19,17 @@ and secrets in auth-service's env, so adding a product meant redeploying the IdP
   `post_logout_redirect_uri` is refused.
 - No redirect URIs anywhere: auth-service's admin API and the IAM API refuse them; both columns
   are dropped.
-- No social login and no "Sign in with Lokoon" for third parties: both need redirects. Old
-  identity-provider data stays in the database, unused.
+- No "Sign in with Lokoon" for third-party sites: that needs a redirect.
+- **Social sign-in without redirecting the app** (amended 2026-12-09, owner: "we need this
+  feature"; all four providers, automatic linking): Google, Apple and Microsoft open their own
+  popup or native sheet and give the app an ID token; GitHub's popup returns a code (the popup
+  redirects inside itself to the app's callback page; the app's page stays). The app sends it on
+  the social grant (`urn:lokoon:params:oauth:grant-type:social`) with a single-use
+  `social_state` whose nonce the provider echoed. auth-service checks signature (provider JWKS),
+  audience (`SOCIAL_<P>_CLIENT_IDS`), issuer and nonce. A new identity whose email the provider
+  verified links the account with that email (Microsoft work-account emails don't count as
+  verified); otherwise a new account is created where the realm allows sign-up. MFA and required
+  actions apply as for a password (amr `fed`).
 - The catalog seeds only the built-in apps (account portal, admin console, user-service, IAM
   API). Products are **registered by an admin** in the admin console: web origins, scopes, token
   audiences (`attributes.audiences`, added to `aud`) and roles. The existing Places/Events/mobile
