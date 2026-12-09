@@ -4,6 +4,12 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Images: no fixable HIGH/CRITICAL vulnerabilities (2026-12-09)
+- All images install their base OS's security updates (`apt-get upgrade` / `apk upgrade`).
+- Node images drop npm and corepack from the runtime layer (build tools; most of the findings, e.g. `tar`, `cross-spawn`).
+- Python images uninstall `uv` after installing dependencies (0.5.14 had a critical advisory; containers start from `.venv`).
+- Trivy: 0 fixable HIGH/CRITICAL in all 7 images (was 16-40 each), which CI's scan step requires.
+
 ### SDKs 0.4.3 (2026-12-09)
 - TypeScript: Google popup sign-in fix; `LokoonApiClient` keeps the token on its own origin.
 - Python: `SignInClient` (backend sign-in, sign-up, forgot password, refresh, logout).

@@ -5,7 +5,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir uv==0.5.14 && \
+# Security fixes from Debian; uv is only for installing, it leaves the image below.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* && \
+    pip install --no-cache-dir uv==0.5.14 && \
     groupadd --gid 10001 lokoon && \
     useradd --uid 10001 --gid lokoon --shell /bin/false --create-home lokoon
 
@@ -16,7 +18,8 @@ COPY services/user-service /app/services/user-service
 
 WORKDIR /app/services/user-service
 RUN uv sync --no-dev --frozen || uv sync --no-dev && \
-    chown -R lokoon:lokoon /app
+    chown -R lokoon:lokoon /app && \
+    pip uninstall -y -q uv
 
 USER lokoon
 EXPOSE 8002 50052

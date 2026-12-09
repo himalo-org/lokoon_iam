@@ -16,7 +16,11 @@ RUN if [ -n "$PUBLIC_ENV" ]; then printf '%s\n' "$PUBLIC_ENV" > .env.production.
 RUN pnpm install --frozen-lockfile || pnpm install && pnpm build
 
 FROM node:22-alpine AS runtime
-RUN addgroup -g 10001 -S lokoon && adduser -S lokoon -u 10001 -G lokoon
+# Security fixes from Alpine; npm/corepack are build tools (and most of the image's CVEs): server.js needs neither.
+RUN apk upgrade --no-cache && \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack && \
+    addgroup -g 10001 -S lokoon && adduser -S lokoon -u 10001 -G lokoon
 WORKDIR /app
 ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0 \
