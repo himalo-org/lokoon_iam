@@ -7,11 +7,12 @@ vi.mock("next/headers", () => ({
 
 describe("BFF sign-in route", () => {
   const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  const post = async (origin: string | null, body: object) => {
+  const post = async (origin: string | null, body: object, extra: Record<string, string> = {}) => {
     const { POST } = await import("@/app/api/auth/login/route");
     const { NextRequest } = await import("next/server");
     const headers: Record<string, string> = { "content-type": "application/json", "x-real-ip": "203.0.113.9" };
     if (origin) headers.origin = origin;
+    Object.assign(headers, extra);
     return POST(new NextRequest("http://localhost:3102/api/auth/login", { method: "POST", headers, body: JSON.stringify(body) }));
   };
 
@@ -35,6 +36,16 @@ describe("BFF sign-in route", () => {
     const [, init] = fetchSpy.mock.calls[0]!;
     expect(new Headers(init?.headers).get("X-Real-IP")).toBe("203.0.113.9");
     expect(String(init?.body)).toContain("grant_type=password");
+    fetchSpy.mockRestore();
+  });
+
+  it("forwards the visitor's address from the Cloudflare tunnel, not the proxy's", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400, headers: { "Content-Type": "application/json" } })
+    );
+    await post("http://localhost:3102", { username: "a", password: "b" }, { "cf-connecting-ip": "198.51.100.7" });
+    const [, init] = fetchSpy.mock.calls[0]!;
+    expect(new Headers(init?.headers).get("X-Real-IP")).toBe("198.51.100.7");
     fetchSpy.mockRestore();
   });
 

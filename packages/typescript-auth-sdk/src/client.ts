@@ -100,7 +100,8 @@ export class SignInError extends AuthSdkError {
   /** action_required: what the account still needs (CONFIGURE_TOTP, UPDATE_PASSWORD, VERIFY_EMAIL, ...). */
   readonly requiredActions: string[];
   /** CONFIGURE_TOTP: show `qrSvg` (or `uri`), then signIn again with `totpSecret: secret` and `otp`. */
-  readonly totp?: { secret: string; uri: string; qrSvg: string };
+  /** `key` is what a person types into an authenticator app (grouped base32); `secret` goes back to signIn. */
+  readonly totp?: { secret: string; uri: string; qrSvg: string; key: string };
   /** The realm accepts a texted code as the second factor: signIn again with `sendPhoneCode`, then `phoneCode`. */
   readonly smsAvailable: boolean;
   /** The end of the number the code goes to, e.g. "•••• 78". */
@@ -123,13 +124,19 @@ export class SignInError extends AuthSdkError {
     }
     if (typeof body.phone_hint === "string") this.phoneHint = body.phone_hint;
     if (typeof body.totp_secret === "string") {
-      this.totp = {
-        secret: body.totp_secret,
-        uri: String(body.totp_uri ?? ""),
-        qrSvg: String(body.totp_qr_svg ?? ""),
-      };
+      const uri = String(body.totp_uri ?? "");
+      this.totp = { secret: body.totp_secret, uri, qrSvg: String(body.totp_qr_svg ?? ""), key: totpKey(uri) };
     }
   }
+}
+
+/**
+ * The key to type into an authenticator app, from an `otpauth://` link, in groups of 4
+ * ("JBSW Y3DP ..."). Not the `secret` field: that is the server's own form of it.
+ */
+export function totpKey(uri: string): string {
+  const m = /[?&]secret=([A-Z2-7]+)/i.exec(uri);
+  return m?.[1] ? m[1].toUpperCase().replace(/(.{4})(?=.)/g, "$1 ") : "";
 }
 
 /** WebAuthn options as auth-service sends them: `{ publicKey: ... }` in the JSON (base64url) form. */

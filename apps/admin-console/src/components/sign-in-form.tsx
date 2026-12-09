@@ -17,7 +17,7 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
   const [code, setCode] = useState("");
   const [useRecovery, setUseRecovery] = useState(false);
   const [newPassword, setNewPassword] = useState("");
-  const [enrollment, setEnrollment] = useState<{ secret: string; qrSvg: string } | null>(null);
+  const [enrollment, setEnrollment] = useState<{ secret: string; qrSvg: string; key: string } | null>(null);
   const [step, setStep] = useState<Step>("credentials");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -173,7 +173,7 @@ export function AdminSignInForm({ stepUp = false, onDone }: { stepUp?: boolean; 
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img alt="Authenticator setup QR code" width={180} height={180}
             src={`data:image/svg+xml;utf8,${encodeURIComponent(enrollment.qrSvg)}`} />
-          <p className="break-all font-mono text-xs">Key: {enrollment.secret}</p>
+          <p className="break-all font-mono text-xs">Key: {enrollment.key}</p>
         </div>
       )}
       {(step === "code" || step === "enroll") && (

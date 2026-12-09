@@ -62,6 +62,9 @@ Deploy with one command from the repo on the server: `scripts/deploy.sh`. It ref
 profile, which a plain `docker compose up -d` skips), backs up the databases to `backups/`, runs each service's
 migrations, starts everything and waits until healthy (on failure it prints the failing containers' logs).
 
+- **Visitors' real IP** (rate limits, sessions, audit): behind the Cloudflare tunnel container set
+  `GW_TRUSTED_PROXY_CIDR=172.16.0.0/12` in `.env`, so the gateway believes the tunnel's `X-Forwarded-For`.
+  The admin console reads Cloudflare's `CF-Connecting-IP` itself.
 - **Nightly backups** (`crontab -e` on the server), kept 14 days. Also copy `backups/` off the server
   (another machine or object storage): a backup on the same disk doesn't survive losing the server.
   `30 2 * * * cd ~/lokoon_iam && python3 scripts/backup_restore.py backup --out-dir backups >/dev/null && find backups -mtime +14 -delete`

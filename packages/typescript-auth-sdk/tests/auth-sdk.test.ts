@@ -23,6 +23,7 @@ import {
   PASSKEY_GRANT,
   SOCIAL_GRANT,
   socialAuthorizeUrl,
+  totpKey,
 } from "../src/index.js";
 
 function makeJwt(claims: Record<string, unknown>): string {
@@ -318,6 +319,16 @@ describe("LokoonAuthClient: the app's own sign-in form", () => {
     expect(m.pathname).toBe("/consumers/oauth2/v2.0/authorize");
     const gh = new URL(socialAuthorizeUrl("github", o, "st"));
     expect([gh.host, gh.searchParams.get("redirect_uri")]).toEqual(["github.com", "https://app.example/cb"]);
+  });
+
+  it("gives the authenticator key people type, not the server's secret", () => {
+    expect(totpKey("otpauth://totp/Lokoon:ann?secret=JBSWY3DPEHPK3PXP&issuer=Lokoon")).toBe("JBSW Y3DP EHPK 3PXP");
+    expect(totpKey("")).toBe("");
+    const e = new SignInError("action_required", "x", 400, {
+      required_actions: ["CONFIGURE_TOTP"], totp_secret: "rawServerSecret1", totp_uri: "otpauth://totp/a?secret=MFRGG&x=1",
+    });
+    expect(e.totp?.key).toBe("MFRG G");
+    expect(e.totp?.secret).toBe("rawServerSecret1");
   });
 
   it("reports a closed passkey prompt as passkey_cancelled", async () => {

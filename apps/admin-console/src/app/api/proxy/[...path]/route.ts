@@ -35,6 +35,9 @@ function resolveUpstreamUrl(
       return `${config.userServiceUrl}/api/v1/users/${subPath}${search}`;
     case "audit":
       return `${config.auditServiceUrl}/api/v1/audit/${subPath}${search}`;
+    case "keys":
+      // The realm's public signing keys, fetched server-side (the browser can't reach the internal URL).
+      return rest.length === 0 ? `${config.kcInternalUrl}/realms/${config.kcRealm}/protocol/openid-connect/certs` : null;
     case "notifications":
       return `${config.notificationServiceUrl}/api/v1/notifications/${subPath}${search}`;
     default:

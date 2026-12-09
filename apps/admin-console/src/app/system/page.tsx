@@ -4,16 +4,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { adminFetch } from "@/lib/api-client";
 
 export default function SystemPage() {
-  const issuer =
-    process.env.NEXT_PUBLIC_AUTH_ISSUER ?? "http://localhost:8005/realms/lokoon";
-
   const jwksQuery = useQuery({
     queryKey: ["admin", "system", "jwks"],
-    queryFn: async () => {
-      const res = await fetch(`${issuer}/protocol/openid-connect/certs`);
-      if (!res.ok) throw new Error(`JWKS HTTP ${res.status}`);
-      return (await res.json()) as { keys: Array<{ kid: string; alg?: string; kty: string; use?: string }> };
-    },
+    queryFn: () => adminFetch<{ keys: Array<{ kid: string; alg?: string; kty: string; use?: string }> }>("/keys"),
   });
 
   const reconcileMutation = useMutation({
@@ -55,6 +48,11 @@ export default function SystemPage() {
         <div className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-900">
           Active OIDC Signing Keys (JWKS)
         </div>
+        {jwksQuery.isError && (
+          <p role="alert" className="px-4 py-3 text-sm text-rose-700">
+            Couldn&apos;t load the signing keys: {jwksQuery.error.message}
+          </p>
+        )}
         <table className="min-w-full divide-y divide-slate-200 text-sm">
           <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
             <tr>

@@ -3,7 +3,7 @@
 How to add Lokoon sign-in to an app and protect its API. Install instructions and versions are in
 [`packages/README.md`](../packages/README.md); this guide is about using the SDKs.
 
-- **Issuer** (production): `https://iam.lokoon.com/realms/lokoon`. Local stack: `http://localhost:8005/realms/lokoon`.
+- **Issuer** (production): `https://auth.lokoon.com/realms/lokoon`. Local stack: `http://localhost:8005/realms/lokoon`.
 - **Apps sign in from their own form.** There is no redirect to a Lokoon login page: your app shows
   the form, the SDK sends what the user typed, and you get tokens back (ADR 0007).
 - **Frontends** (web, mobile) use the TypeScript SDK or plain HTTP. **APIs** validate the access token
@@ -29,7 +29,7 @@ id and secret are shown once; store the secret in your secret store.
 import { LokoonAuthClient, WebAuthStorage, SignInError } from "@himalo-org/auth-sdk";
 
 export const auth = new LokoonAuthClient({
-  issuer: "https://iam.lokoon.com/realms/lokoon",
+  issuer: "https://auth.lokoon.com/realms/lokoon",
   clientId: "places-web",
   storage: new WebAuthStorage(),   // browser: survives reloads (sessionStorage; { useLocalStorage: true } to share tabs)
 });                                // default storage is in memory: signed out on reload
@@ -142,7 +142,7 @@ issuer's published keys (cached, refreshed on key rotation, still working while 
 from fastapi import Depends, FastAPI
 from lokoon_auth import AuthConfig, AuthenticatedPrincipal, JWTValidator, LokoonFastAPIAuth
 
-ISSUER = "https://iam.lokoon.com/realms/lokoon"
+ISSUER = "https://auth.lokoon.com/realms/lokoon"
 auth = LokoonFastAPIAuth(JWTValidator(AuthConfig(
     issuer=ISSUER,
     jwks_url=f"{ISSUER}/protocol/openid-connect/certs",
@@ -162,7 +162,7 @@ async def create(user=Depends(auth.require_roles("places.editor", client_id="pla
 **Go** (standard library only)
 
 ```go
-v := lokoonauth.NewValidator(lokoonauth.NewConfig("https://iam.lokoon.com/realms/lokoon", "places-api"))
+v := lokoonauth.NewValidator(lokoonauth.NewConfig("https://auth.lokoon.com/realms/lokoon", "places-api"))
 mux.Handle("/api/", v.Middleware(handler))   // 401 on a bad token
 p := lokoonauth.FromContext(r.Context())      // in the handler
 if !p.HasClientRole("places-web", "places.editor") { http.Error(w, "forbidden", 403); return }
@@ -171,7 +171,7 @@ if !p.HasClientRole("places-web", "places.editor") { http.Error(w, "forbidden", 
 **Rust** (`features = ["axum"]` for the extractor)
 
 ```rust
-let v = Validator::new(Config::new("https://iam.lokoon.com/realms/lokoon", "places-api"));
+let v = Validator::new(Config::new("https://auth.lokoon.com/realms/lokoon", "places-api"));
 let p = v.validate(auth_header).await?;
 if !p.has_client_role("places-web", "places.editor") { /* 403 */ }
 ```

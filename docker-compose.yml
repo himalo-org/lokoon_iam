@@ -104,7 +104,8 @@ services:
       NGINX_ENVSUBST_FILTER: "^GW_"
       GW_RESOLVER: 127.0.0.11
       GW_SVC_SUFFIX: ""
-      # Nothing proxies in front locally, so trust no one's X-Forwarded-For.
+      # Nothing proxies in front locally, so trust no one's X-Forwarded-For. Behind a Cloudflare tunnel
+      # container (production server): 172.16.0.0/12, the Docker networks it connects from.
       GW_TRUSTED_PROXY_CIDR: ${GW_TRUSTED_PROXY_CIDR:-127.0.0.1/32}
       GW_CORS_ORIGIN_REGEX: ${GW_CORS_ORIGIN_REGEX:-^http://localhost:(3000|3101|3102|3103|8080)$$}
       GW_EVENTS_UPSTREAM: ${GW_EVENTS_UPSTREAM:-host.docker.internal:8000}

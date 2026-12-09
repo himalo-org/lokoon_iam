@@ -4,6 +4,17 @@ All notable milestones and changes to `D:\lokoon_iam` are documented chronologic
 
 ## [Unreleased]
 
+### Admin console fixes from testing the live site (2026-12-09)
+- Apps can be edited (web origins, audiences, active/suspended); saving creates or links the app in auth-service.
+  The list shows which apps aren't linked, so can't sign anyone in (Places, Events and mobile on production).
+  Rotate Secret is hidden for built-in apps and unlinked ones.
+- Signing keys load through the console's server (the page fetched `http://localhost:8005` in the browser).
+- Audit log: shows the real event (`resource.action`), target and result (it read fields the API doesn't have);
+  a failed load on any page shows a banner instead of an empty list.
+- Authenticator setup shows the key to type (grouped base32, new SDK `totpKey()` / `SignInError.totp.key`),
+  not the server's raw secret, in the admin console, the portal sign-in and the portal settings.
+- Sessions get the visitor's IP: the admin console forwards `CF-Connecting-IP`; `GW_TRUSTED_PROXY_CIDR` documented.
+
 ### Social sign-in is back, without redirecting the app (2026-12-09, SDKs 0.4.1)
 Google, Apple, Microsoft and GitHub (ADR 0007, amended). The provider's popup or native sheet gives the app an
 ID token (GitHub: a code); the app sends it on `grant_type=urn:lokoon:params:oauth:grant-type:social` with the

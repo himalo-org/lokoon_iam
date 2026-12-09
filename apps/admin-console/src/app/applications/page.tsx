@@ -14,7 +14,28 @@ interface AppRow {
   client_type?: string;
   auth_mode?: AuthMode;
   idp_realm?: string | null;
-  enabled?: boolean;
+  status?: string;
+  allowed_origins?: string[];
+  audiences?: string[];
+  /** auth-service's id for this app; missing = the app can't sign anyone in yet. */
+  idp_client_uuid?: string | null;
+  version?: number;
+}
+
+// Built into the platform: their secrets come from the server's AUTH_CLIENT_*_SECRET settings.
+const BUILT_IN = new Set(["lokoon-admin-web", "lokoon-account-portal", "lokoon-iam-management-api", "lokoon-user-service"]);
+
+const splitList = (v: string) =>
+  v
+    .split(/[\s,]+/)
+    .map((x) => x.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+
+interface EditState {
+  app: AppRow;
+  origins: string;
+  audiences: string;
+  status: "active" | "suspended";
 }
 
 interface OidcConfigInfo {
@@ -57,6 +78,7 @@ export default function ApplicationsPage() {
   const [confirmRotateAppId, setConfirmRotateAppId] = useState<string | null>(null);
   const [confirmRevokeSaId, setConfirmRevokeSaId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<EditState | null>(null);
 
   const appsQuery = useQuery({
     queryKey: ["admin", "applications"],
@@ -147,6 +169,26 @@ export default function ApplicationsPage() {
       void queryClient.invalidateQueries({ queryKey: ["admin", "applications"] });
     },
     onError: (err) => setError(err instanceof Error ? err.message : "Failed to rotate secret"),
+  });
+
+  // Saving also creates the app in auth-service if it's missing there.
+  const updateAppMutation = useMutation({
+    mutationFn: (e: EditState) =>
+      adminFetch<AppRow>(`/iam/applications/${encodeURIComponent(e.app.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          version: e.app.version,
+          allowed_origins: splitList(e.origins),
+          audiences: splitList(e.audiences),
+          status: e.status,
+        }),
+      }),
+    onSuccess: () => {
+      setEditing(null);
+      setError(null);
+      void queryClient.invalidateQueries({ queryKey: ["admin", "applications"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : "Failed to save the app"),
   });
 
   const revokeSaMutation = useMutation({
@@ -326,6 +368,60 @@ export default function ApplicationsPage() {
         </div>
       )}
 
+      {editing && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateAppMutation.mutate(editing);
+          }}
+          className="space-y-3 rounded-xl border border-slate-300 bg-white p-4 text-sm shadow-sm"
+        >
+          <div className="flex items-center justify-between">
+            <strong className="font-semibold text-slate-900">Edit {editing.app.client_id}</strong>
+            <button type="button" onClick={() => setEditing(null)} className="text-xs text-slate-600 underline">
+              Cancel
+            </button>
+          </div>
+          <label className="block">
+            <span className="text-slate-700">Web origins (where its sign-in form runs; one per line or comma)</span>
+            <textarea
+              value={editing.origins}
+              onChange={(e) => setEditing({ ...editing, origins: e.target.value })}
+              rows={3}
+              placeholder="https://places.lokoon.com"
+              className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs"
+            />
+          </label>
+          <label className="block">
+            <span className="text-slate-700">Token audiences (APIs its tokens are for)</span>
+            <input
+              value={editing.audiences}
+              onChange={(e) => setEditing({ ...editing, audiences: e.target.value })}
+              placeholder="lokoon-places-api"
+              className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs"
+            />
+          </label>
+          <label className="block">
+            <span className="text-slate-700">Status</span>
+            <select
+              value={editing.status}
+              onChange={(e) => setEditing({ ...editing, status: e.target.value as "active" | "suspended" })}
+              className="mt-1 block rounded-lg border border-slate-300 px-3 py-1.5"
+            >
+              <option value="active">active (users can sign in)</option>
+              <option value="suspended">suspended (sign-in blocked)</option>
+            </select>
+          </label>
+          <button
+            type="submit"
+            disabled={updateAppMutation.isPending}
+            className="rounded-lg bg-slate-900 px-4 py-1.5 font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+          >
+            Save
+          </button>
+        </form>
+      )}
+
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-900">
           Registered Applications ({apps.length})
@@ -338,6 +434,7 @@ export default function ApplicationsPage() {
               <th className="px-4 py-3">Type</th>
               <th className="px-4 py-3">Auth Mode</th>
               <th className="px-4 py-3">Realm</th>
+              <th className="px-4 py-3">Sign-in</th>
               <th className="px-4 py-3 text-right">Actions</th>
             </tr>
           </thead>
@@ -355,6 +452,19 @@ export default function ApplicationsPage() {
                 <td className="px-4 py-3 font-mono text-xs text-slate-600">
                   {app.idp_realm ?? "none"}
                 </td>
+                <td className="px-4 py-3 text-xs">
+                  {app.auth_mode === "external_independent" ? (
+                    <span className="text-slate-500">external</span>
+                  ) : !app.idp_client_uuid && !BUILT_IN.has(app.client_id) ? (
+                    <span className="font-medium text-rose-700" title="Not linked to auth-service, so it may not be able to sign anyone in. Edit, check the web origins, Save: that creates or links it.">
+                      not linked: edit &amp; save
+                    </span>
+                  ) : app.status === "suspended" ? (
+                    <span className="font-medium text-amber-700">suspended</span>
+                  ) : (
+                    <span className="text-emerald-700">ready</span>
+                  )}
+                </td>
                 <td className="px-4 py-3 text-right space-x-2">
                   <button
                     type="button"
@@ -363,7 +473,23 @@ export default function ApplicationsPage() {
                   >
                     OIDC Config
                   </button>
-                  {app.client_type === "confidential" && app.auth_mode !== "external_independent" && (
+                  {!BUILT_IN.has(app.client_id) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditing({
+                          app,
+                          origins: (app.allowed_origins ?? []).join("\n"),
+                          audiences: (app.audiences ?? []).join(", "),
+                          status: app.status === "suspended" ? "suspended" : "active",
+                        })
+                      }
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Edit
+                    </button>
+                  )}
+                  {app.client_type === "confidential" && app.auth_mode !== "external_independent" && !BUILT_IN.has(app.client_id) && app.idp_client_uuid && (
                     <button
                       type="button"
                       onClick={() => setConfirmRotateAppId(app.id)}

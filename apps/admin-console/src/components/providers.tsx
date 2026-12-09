@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useMemo, useState } from "react";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryCache, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import type { AdminSessionView } from "@/lib/auth/rbac";
 
 interface AdminSessionContextValue {
@@ -18,7 +18,7 @@ export interface SignInResult {
   error?: string;
   error_description?: string;
   required_actions?: string[];
-  totp?: { secret: string; qrSvg: string };
+  totp?: { secret: string; qrSvg: string; key: string };
   sms_available?: boolean;
   phone_hint?: string;
 }
@@ -77,9 +77,17 @@ function SessionProviderInner({ children }: { children: React.ReactNode }) {
 }
 
 export function Providers({ children }: { children: React.ReactNode }) {
+  // Any page's data that fails to load shows here, instead of the page looking empty.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [queryClient] = useState(
     () =>
       new QueryClient({
+        queryCache: new QueryCache({
+          onError: (err, query) => {
+            if (query.queryKey[1] === "bff-session") return; // signed out: the sign-in form shows
+            setLoadError(err instanceof Error ? err.message : "Request failed");
+          },
+        }),
         defaultOptions: {
           queries: {
             retry: 1,
@@ -92,6 +100,14 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
+      {loadError && (
+        <div role="alert" className="flex items-start justify-between gap-4 border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800">
+          <span>Some data couldn&apos;t be loaded: {loadError}. What&apos;s shown may be incomplete.</span>
+          <button type="button" onClick={() => setLoadError(null)} className="font-medium underline">
+            Dismiss
+          </button>
+        </div>
+      )}
       <SessionProviderInner>{children}</SessionProviderInner>
     </QueryClientProvider>
   );

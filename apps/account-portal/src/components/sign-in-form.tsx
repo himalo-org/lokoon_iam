@@ -16,7 +16,7 @@ import { useAccountAuth } from "@/components/providers";
 type Step =
   | { kind: "credentials" }
   | { kind: "code" }
-  | { kind: "enroll"; secret: string; qrSvg: string }
+  | { kind: "enroll"; secret: string; qrSvg: string; key: string }
   | { kind: "new-password" }
   | { kind: "verify-email" };
 
@@ -175,7 +175,7 @@ export function SignInForm() {
         setStep({ kind: "code" });
       } else if (err.code === "action_required" && err.totp) {
         if (err.smsAvailable) setPhoneHint(err.phoneHint ?? "");
-        setStep({ kind: "enroll", secret: err.totp.secret, qrSvg: err.totp.qrSvg });
+        setStep({ kind: "enroll", secret: err.totp.secret, qrSvg: err.totp.qrSvg, key: err.totp.key });
       } else if (err.code === "action_required" && err.requiredActions.includes("UPDATE_PASSWORD")) {
         setStep({ kind: "new-password" });
       } else if (err.code === "action_required" && err.requiredActions.includes("VERIFY_EMAIL")) {
@@ -264,7 +264,7 @@ export function SignInForm() {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img alt="Authenticator setup QR code" width={180} height={180}
             src={`data:image/svg+xml;utf8,${encodeURIComponent(step.qrSvg)}`} />
-          <p className="break-all font-mono text-xs">Key: {step.secret}</p>
+          <p className="break-all font-mono text-xs">Key: {step.key}</p>
         </div>
       )}
       {(step.kind === "code" || step.kind === "enroll") && (

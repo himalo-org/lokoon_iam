@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { KeyRound, Trash2 } from "lucide-react";
-import { createPasskey } from "@himalo-org/auth-sdk";
+import { createPasskey, totpKey } from "@himalo-org/auth-sdk";
 import { useAccountAuth } from "@/components/providers";
 import { extractErrorMessage, formatDateTime } from "@/lib/utils";
 
@@ -207,7 +207,7 @@ function SignInMethods() {
   const queryClient = useQueryClient();
   const [current, setCurrent] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [setup, setSetup] = useState<{ secret: string; qr_svg: string } | null>(null);
+  const [setup, setSetup] = useState<{ secret: string; uri: string; qr_svg: string } | null>(null);
   const [code, setCode] = useState("");
   const [codes, setCodes] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -271,7 +271,7 @@ function SignInMethods() {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img alt="Authenticator setup QR code" width={180} height={180}
             src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qr_svg)}`} />
-          <p className="break-all font-mono text-xs">Key: {setup.secret}</p>
+          <p className="break-all font-mono text-xs">Key: {totpKey(setup.uri)}</p>
           <div className="flex items-end gap-2">
             <label className="block flex-1 font-medium text-slate-700">
               Code

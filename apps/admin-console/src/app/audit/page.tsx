@@ -5,13 +5,15 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { adminFetch } from "@/lib/api-client";
 
+/** As audit-service returns it (AuditLogResponse). */
 interface AuditLogItem {
   id: string;
-  event_type: string;
+  resource: string;
+  action: string;
   actor_id?: string | null;
-  target_type?: string | null;
   target_id?: string | null;
-  outcome?: string;
+  result: string;
+  source_ip?: string | null;
   created_at: string;
 }
 
@@ -124,16 +126,23 @@ export default function AuditPage() {
           <tbody className="divide-y divide-slate-100">
             {items.map((log) => (
               <tr key={log.id}>
-                <td className="px-4 py-3 font-mono text-xs text-slate-900">{log.event_type}</td>
+                <td className="px-4 py-3 font-mono text-xs text-slate-900">{log.resource}.{log.action}</td>
                 <td className="px-4 py-3 text-slate-600">{log.actor_id ?? "system"}</td>
                 <td className="px-4 py-3 text-slate-600">
-                  {log.target_type ? `${log.target_type}:${log.target_id ?? ""}` : "—"}
+                  {log.target_id ?? "—"}
                 </td>
-                <td className="px-4 py-3 text-slate-700">{log.outcome ?? "success"}</td>
+                <td className={`px-4 py-3 ${log.result === "success" ? "text-slate-700" : "font-medium text-rose-700"}`}>{log.result}</td>
                 <td className="px-4 py-3 text-xs text-slate-500">{log.created_at}</td>
               </tr>
             ))}
-            {!logsQuery.isLoading && items.length === 0 && (
+            {logsQuery.isError && (
+              <tr>
+                <td colSpan={5} role="alert" className="px-4 py-6 text-center text-rose-700">
+                  Couldn&apos;t load the audit log: {logsQuery.error.message}
+                </td>
+              </tr>
+            )}
+            {!logsQuery.isLoading && !logsQuery.isError && items.length === 0 && (
               <tr>
                 <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
                   No audit events recorded yet.

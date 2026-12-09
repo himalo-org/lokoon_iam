@@ -45,7 +45,9 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as LoginBody;
   const username = str(body.username);
   const password = str(body.password);
-  const clientIp = req.headers.get("x-real-ip") ?? undefined;
+  // Behind the Cloudflare tunnel the visitor's address is CF-Connecting-IP (Cloudflare sets it);
+  // behind our gateway it's X-Real-IP. Without either, auth-service would see this container's IP.
+  const clientIp = req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? undefined;
   const phone = str(body.phone);
   const phoneCode = str(body.phoneCode);
   if (body.requestPhoneCode && phone) {
@@ -106,7 +108,7 @@ export async function POST(req: NextRequest) {
           error: err.code,
           error_description: err.message,
           required_actions: err.requiredActions,
-          totp: err.totp ? { secret: err.totp.secret, qrSvg: err.totp.qrSvg } : undefined,
+          totp: err.totp ? { secret: err.totp.secret, qrSvg: err.totp.qrSvg, key: err.totp.key } : undefined,
           sms_available: err.smsAvailable || undefined,
           phone_hint: err.phoneHint,
         },
