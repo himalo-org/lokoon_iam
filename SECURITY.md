@@ -12,7 +12,7 @@ Lokoon IAM enforces defense-in-depth across identity issuance, API boundaries, i
 2. **PKCE Enforcement:** All public clients (`lokoon-places-web`, `lokoon-events-web`, `lokoon-mobile`, `lokoon-account-portal`) MUST use Authorization Code flow with **PKCE (`S256`)**. Implicit (`response_type=token`) and Resource Owner Password Credentials (`grant_type=password`) flows are **disabled** for user-facing clients.
 3. **Strict Redirect URIs:** Exact allowlisted redirect URIs only; wildcard (`*`) redirect URIs and open-redirect query parameters are prohibited.
 4. **Password Policy:**
-   - Minimum length >= 12 characters, breached-password screening (k-anonymity SHA-1 prefix range check, never sending full password or hash), Argon2id password hashing.
+   - Length 6 to 32 characters (`PASSWORD_MIN_LENGTH` sets the minimum), breached-password screening (k-anonymity SHA-1 prefix range check, never sending full password or hash), Argon2id password hashing.
    - Brute-force protection enabled in auth-service (progressive backoff and temporary lockout after repeated failures).
 5. **Multi-Factor Authentication (MFA) & Passkeys:**
    - WebAuthn / FIDO2 Passkeys (with user verification required and cloned authenticator counter checks) and RFC 6238 TOTP supported.

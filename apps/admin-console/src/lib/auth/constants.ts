@@ -30,7 +30,7 @@ export const MFA_ACR_VALUES = new Set<string>([
   "gold",
 ]);
 
-export const DEFAULT_STEP_UP_MAX_AGE_SECONDS = 300;
+export const DEFAULT_STEP_UP_MAX_AGE_SECONDS = 900;
 
 export const ROLE_PERMISSIONS_MAP: Record<string, readonly string[]> = {
   super_admin: ["*"],

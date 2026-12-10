@@ -148,6 +148,17 @@ async def test_unverified_email_never_takes_over_an_account(client):
     assert r.status_code == 400 and r.json()["error"] == "account_exists"
 
 
+async def test_unconfirmed_account_is_not_linked(client):
+    """Pre-hijacking: someone registered the victim's address with their own password. The real
+    owner's Google sign-in must not link to (and so hand over) that account."""
+    headers = await admin_token(client)
+    _, username = await create_user(client, headers, emailVerified=False)
+    resp, _, _ = await google(client, email=f"{username}@example.com")
+    assert resp.status_code == 400 and resp.json()["error"] == "account_exists", resp.text
+    # Still unconfirmed: the password alone doesn't get in until the email link is opened.
+    assert (await password_grant(client, username)).json()["error"] == "action_required"
+
+
 async def test_microsoft_personal_and_apple_hashed_nonce(client):
     nonce, state = await start(client)
     tok = id_token(f"https://login.microsoftonline.com/{MS_CONSUMER}/v2.0", "conf-ms", nonce,

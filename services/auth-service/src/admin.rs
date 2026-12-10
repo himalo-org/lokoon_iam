@@ -210,9 +210,9 @@ fn realm_rep(st: &AppState, r: &Realm) -> Value {
         "accessTokenLifespan": st.cfg.access_token_ttl, "ssoSessionIdleTimeout": st.cfg.sso_idle_ttl,
         "ssoSessionMaxLifespan": st.cfg.sso_max_ttl, "offlineSessionIdleTimeout": st.cfg.offline_idle_ttl,
         "bruteForceProtected": true, "failureFactor": st.cfg.login_max_failures,
-        "passwordPolicy": format!("length(12) and maxLength(128) and upperCase(1) and lowerCase(1) and digits(1) \
+        "passwordPolicy": format!("length({}) and maxLength(32) and upperCase(1) and lowerCase(1) and digits(1) \
             and specialChars(1) and notUsername(undefined) and notEmail(undefined) and passwordHistory({})",
-            st.cfg.password_history),
+            st.cfg.password_min_length, st.cfg.password_history),
     })
 }
 

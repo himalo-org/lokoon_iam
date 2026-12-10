@@ -19,6 +19,13 @@ interface PermissionRow {
   description?: string | null;
 }
 
+/** What the user's next access token carries (auth-service role mappings). */
+interface TokenRoles {
+  idp_user_id: string | null;
+  realm_roles: string[];
+  client_roles: Record<string, string[]>;
+}
+
 const field = "w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm";
 const labelCls = "block space-y-1 text-xs font-medium text-slate-600";
 
@@ -53,6 +60,13 @@ export default function RolesPage() {
       adminFetch<{ permissions: Array<{ key: string; effect: string }>; built_in?: string[] }>(
         `/iam/roles/${encodeURIComponent(openRoleId!)}/permissions`
       ),
+  });
+
+  const tokenRolesQuery = useQuery({
+    queryKey: ["admin", "token-roles", assignUserId],
+    enabled: Boolean(assignUserId),
+    queryFn: () =>
+      adminFetch<TokenRoles>(`/iam/users/${encodeURIComponent(assignUserId)}/token-roles`),
   });
 
   const createRoleMutation = useMutation({
@@ -90,7 +104,12 @@ export default function RolesPage() {
     onSuccess: () => {
       setAssignScopeId("");
       setError(null);
-      setMessage("Scoped role assignment created.");
+      setMessage(
+        assignScopeType === "organization"
+          ? "Role assigned in that organization. Organization roles stay out of tokens; apps check them through the IAM API."
+          : "Role assigned. It's in the user's token from their next sign-in or token refresh."
+      );
+      void queryClient.invalidateQueries({ queryKey: ["admin", "token-roles", assignUserId] });
     },
     onError: (err) => setError(err instanceof Error ? err.message : "Failed to assign role"),
   });
@@ -200,6 +219,34 @@ export default function RolesPage() {
             Assign Role
           </button>
         </form>
+
+        {assignUserId && (
+          <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+            <div className="font-medium text-slate-900">In this user&apos;s next token</div>
+            {tokenRolesQuery.isLoading ? (
+              "Loading…"
+            ) : tokenRolesQuery.isError ? (
+              "Couldn't load the user's token roles."
+            ) : !tokenRolesQuery.data?.idp_user_id ? (
+              "This user has no sign-in account, so no role can reach a token."
+            ) : (
+              <>
+                <div>
+                  <span className="text-slate-500">realm_access: </span>
+                  <span className="font-mono">
+                    {tokenRolesQuery.data.realm_roles.join(", ") || "none"}
+                  </span>
+                </div>
+                {Object.entries(tokenRolesQuery.data.client_roles).map(([client, names]) => (
+                  <div key={client}>
+                    <span className="text-slate-500">resource_access[{client}]: </span>
+                    <span className="font-mono">{names.join(", ")}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {message && (

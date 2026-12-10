@@ -71,7 +71,7 @@ async def test_forgot_password_link_is_single_use(client):
     _, username = await create_user(client, await admin_token(client))
     url = f"{BASE}/realms/lokoon/login-actions/forgot-password"
     assert (await client.post(url, json={"username": f"{username}@example.com"})).status_code == 202
-    link = await mail_link(f"{username}@example.com", "Reset password")
+    link = await mail_link(f"{username}@example.com", "Reset your password")
     assert (await client.get(link)).status_code == 200
     new = "Reset-Passw0rd-123!"
     done = await client.post(link, data={"password-new": new, "password-confirm": new})
@@ -86,7 +86,7 @@ async def test_verify_email_link(client):
     email = unique_email()
     made = await client.post(f"{BASE}/realms/lokoon/login-actions/register", json={"email": email, "password": PASSWORD})
     assert made.status_code == 201
-    link = await mail_link(email, "Verify email")
+    link = await mail_link(email, "Verify your email")
     page = await client.get(link)  # link scanners only GET: nothing happens yet
     assert page.status_code == 200 and 'id="confirm-form"' in page.text
     assert (await password_grant(client, email, client_id=APP)).json()["required_actions"] == ["VERIFY_EMAIL"]

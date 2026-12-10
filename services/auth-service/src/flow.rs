@@ -465,17 +465,17 @@ pub async fn social_login(
     headers: &HeaderMap,
     f: &Params,
 ) -> anyhow::Result<Result<(User, Vec<String>), Response>> {
-    let user = match crate::social::account(st, conn, realm, f).await? {
-        Ok(u) => u,
+    let (user, link) = match crate::social::account(st, conn, realm, f).await? {
+        Ok(found) => found,
         Err(resp) => return Ok(Err(resp)),
     };
     let done = password_login(st, conn, realm, client_id, headers, f, Some(user)).await?;
-    if done.is_ok() && !crate::social::use_state(conn, p(f, "social_state")).await? {
-        return Ok(Err(crate::oidc::oauth_error(
-            "invalid_grant",
-            "This sign-in expired. Try again.",
-            StatusCode::BAD_REQUEST,
-        )));
+    if done.is_ok() {
+        if let Err(resp) =
+            crate::social::finish(conn, &realm.name, p(f, "social_state"), link).await?
+        {
+            return Ok(Err(resp));
+        }
     }
     Ok(done)
 }
@@ -862,10 +862,19 @@ pub async fn send_verify_email(st: &AppState, user: &User) {
         }),
         st.cfg.action_token_ttl,
     );
-    let body = format!("Someone has created a Lokoon account with this email address. If this was you, \
-        click the link below to verify your email address.\n\n{link}\n\nThis link expires in {} hours.\n\
-        If you didn't create this account, just ignore this message.", st.cfg.action_token_ttl / 3600);
-    mail::send_quietly(&st.cfg, email, "Verify email", &body).await;
+    let note = format!(
+        "This link expires in {} hours. If you didn't create this account, you can ignore this email.",
+        st.cfg.action_token_ttl / 3600
+    );
+    let e = mail::Email {
+        subject: "Verify your email",
+        intro: "Someone created a Lokoon account with this email address. If this was you, \
+            confirm your address to finish setting up your account.",
+        button: "Verify email",
+        link: &link,
+        note: &note,
+    };
+    mail::send_quietly(&st.cfg, email, &e).await;
 }
 
 pub async fn send_actions_email(
@@ -886,11 +895,22 @@ pub async fn send_actions_email(
         }),
         ttl,
     );
-    let body = format!("Your administrator has requested that you update your Lokoon account by performing \
-        the following action(s): {}. Click the link below to start.\n\n{link}\n\nThis link expires in {} minutes.\n\
-        If you are unaware that your administrator has requested this, just ignore this message.",
-        actions.join(", "), ttl / 60);
-    mail::send(&st.cfg, email, "Update your account", &body).await
+    let intro = format!(
+        "Your administrator asked you to update your Lokoon account: {}.",
+        actions.join(", ")
+    );
+    let note = format!(
+        "This link expires in {} minutes. If you weren't expecting this, you can ignore this email.",
+        ttl / 60
+    );
+    let e = mail::Email {
+        subject: "Update your account",
+        intro: &intro,
+        button: "Update account",
+        link: &link,
+        note: &note,
+    };
+    mail::send(&st.cfg, email, &e).await
 }
 
 /// The page an email link opens. It finishes what it can there (verify the address, set a new
@@ -1074,10 +1094,16 @@ async fn send_reset_email(st: &AppState, realm: &str, user: &User, email: &str) 
         }),
         1800,
     );
-    let body = format!("Someone just requested to change your Lokoon account's credentials. If this was you, \
-            click the link below to reset them.\n\n{link}\n\nThis link expires in 30 minutes.\n\
-            If you don't want to reset your credentials, just ignore this message and nothing will be changed.");
-    mail::send_quietly(&st.cfg, email, "Reset password", &body).await;
+    let e = mail::Email {
+        subject: "Reset your password",
+        intro: "Someone asked to reset the password for your Lokoon account. If this was you, \
+            choose a new password below.",
+        button: "Reset password",
+        link: &link,
+        note: "This link expires in 30 minutes and works once. If you didn't ask for this, \
+            ignore this email and your password stays the same.",
+    };
+    mail::send_quietly(&st.cfg, email, &e).await;
 }
 
 /// "Forgot password?" from an app's own sign-in form. Same answer whether or not the account exists.

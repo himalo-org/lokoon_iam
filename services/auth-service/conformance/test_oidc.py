@@ -88,7 +88,7 @@ async def test_lockout_after_failures(client):
 
 async def test_registration_policy_and_duplicates(client):
     weak = await register(client, unique_email(), password="short")
-    assert weak.status_code == 400 and "12 to 128" in weak.text
+    assert weak.status_code == 400 and "6 to 32" in weak.text
     _, email = await signed_in(client)
     dup = await register(client, email.upper())
     assert dup.status_code == 409 and dup.json()["error"] == "account_exists"

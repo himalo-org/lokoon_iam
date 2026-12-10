@@ -39,7 +39,7 @@ const UPDATE_PASSWORD: &str = r#"{% extends "base.html" %}{% block body %}
 {% if errors %}<div class="err" role="alert"><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
 <form id="auth-passwd-update-form" method="post" action="{{ action }}">
 <label for="password-new">New password</label><input id="password-new" name="password-new" type="password" autocomplete="new-password" required autofocus>
-<small class="muted">12+ characters with upper and lower case, a digit and a symbol. Not one of your last 5.</small>
+<small class="muted">6 to 32 characters with upper and lower case, a digit and a symbol. Not one of your last 5.</small>
 <label for="password-confirm">Confirm new password</label><input id="password-confirm" name="password-confirm" type="password" autocomplete="new-password" required>
 <button type="submit">Save password</button></form>
 {% endblock %}"#;

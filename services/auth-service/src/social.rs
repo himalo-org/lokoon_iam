@@ -6,6 +6,9 @@
 //!    to the provider (GitHub: as `state`).
 //! 2. `grant_type=urn:lokoon:params:oauth:grant-type:social` with `provider`, `social_state` and
 //!    `id_token` (Google, Apple, Microsoft) or `code` + `redirect_uri` (GitHub's popup).
+//!    GitHub's code isn't bound to the nonce here: the app must check that the callback's `state`
+//!    is the one it sent before posting the code (the TypeScript SDK does), or a planted code
+//!    signs the user in to someone else's account.
 //!
 //! The ID token's signature (the provider's JWKS), audience (our client ids), issuer and nonce are
 //! checked; `social_state` works once. A known identity signs in its account; a new one with a
@@ -379,7 +382,7 @@ async fn open_state(
 
 /// Uses the state up when the sign-in succeeds; false if another request already did (a replay).
 /// Not before: a second factor or required action answers first, and the app sends it all again.
-pub async fn use_state(conn: &mut PgConnection, state: &str) -> Result<bool> {
+async fn use_state(conn: &mut PgConnection, state: &str) -> Result<bool> {
     let r = sqlx::query(
         "INSERT INTO used_action_tokens (jti, expires_at) VALUES ($1, now() + make_interval(secs => $2))
          ON CONFLICT DO NOTHING",
@@ -391,14 +394,63 @@ pub async fn use_state(conn: &mut PgConnection, state: &str) -> Result<bool> {
     Ok(r.rows_affected() == 1)
 }
 
-/// The account for a verified provider identity: linked before, or linked now by verified email,
-/// or created. Err: the answer for the app.
+/// A provider identity to link to an existing account once the sign-in has passed every check.
+pub struct PendingLink {
+    user_id: Uuid,
+    provider: String,
+    sub: String,
+    display: String,
+}
+
+/// Ends a successful social sign-in in one transaction: uses up the state (false: a replay) and
+/// links the identity to the existing account it matched. Nothing is linked before this point, so
+/// a sign-in stopped by MFA, a required action or a replay leaves no link behind.
+pub async fn finish(
+    conn: &mut PgConnection,
+    realm: &str,
+    state: &str,
+    link: Option<PendingLink>,
+) -> Result<std::result::Result<(), Response>> {
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
+    if !use_state(&mut tx, state).await? {
+        return Ok(Err(refused(
+            "invalid_grant",
+            "This sign-in expired. Try again.",
+        )));
+    }
+    if let Some(l) = link {
+        let added = sqlx::query(
+            "INSERT INTO federated_identities (user_id, realm, provider, provider_user_id, provider_username)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        )
+        .bind(l.user_id)
+        .bind(realm)
+        .bind(&l.provider)
+        .bind(&l.sub)
+        .bind(&l.display)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if added == 0 {
+            return Ok(Err(refused(
+                "account_exists",
+                "This account is linked to a different account at that provider.",
+            )));
+        }
+    }
+    tx.commit().await?;
+    Ok(Ok(()))
+}
+
+/// The account for a verified provider identity: linked before, matched now by verified email
+/// (linked by `finish`), or created. Err: the answer for the app.
 pub async fn account(
     st: &AppState,
     conn: &mut PgConnection,
     realm: &Realm,
     f: &Params,
-) -> Result<std::result::Result<User, Response>> {
+) -> Result<std::result::Result<(User, Option<PendingLink>), Response>> {
     let provider = p(f, "provider");
     let Some(nonce) = open_state(st, conn, &realm.name, p(f, "social_state")).await? else {
         return Ok(Err(refused(
@@ -436,7 +488,7 @@ async fn link_or_create(
     provider: &str,
     id: Identity,
     f: &Params,
-) -> Result<std::result::Result<User, Response>> {
+) -> Result<std::result::Result<(User, Option<PendingLink>), Response>> {
     let linked: Option<Uuid> = sqlx::query_scalar(
         "SELECT user_id FROM federated_identities WHERE realm = $1 AND provider = $2 AND provider_user_id = $3",
     )
@@ -447,7 +499,9 @@ async fn link_or_create(
     .await?;
     if let Some(uid) = linked {
         let user = store::get_user(conn, &realm.name, uid).await?;
-        return Ok(user.ok_or_else(|| refused("invalid_grant", "Account not found")));
+        return Ok(user
+            .map(|u| (u, None))
+            .ok_or_else(|| refused("invalid_grant", "Account not found")));
     }
     let existing: Option<Uuid> = match &id.email {
         Some(email) => {
@@ -468,30 +522,38 @@ async fn link_or_create(
                 "An account with this email already exists. Sign in with your password.",
             )));
         }
-        let added = sqlx::query(
-            "INSERT INTO federated_identities (user_id, realm, provider, provider_user_id, provider_username)
-             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        let Some(user) = store::get_user(conn, &realm.name, uid).await? else {
+            return Ok(Err(refused("invalid_grant", "Account not found")));
+        };
+        // Pre-hijacking: anyone can register someone else's address with a password of their own.
+        // Until the account has proved the address, it isn't the provider user's account.
+        if !user.email_verified {
+            return Ok(Err(refused(
+                "account_exists",
+                "An account with this email exists but hasn't confirmed it. Verify the email \
+                 (or reset the password) first, then sign in with this provider.",
+            )));
+        }
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM federated_identities WHERE user_id = $1 AND provider = $2)",
         )
         .bind(uid)
-        .bind(&realm.name)
         .bind(provider)
-        .bind(&id.sub)
-        .bind(&display)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-        if added == 0 {
+        .fetch_one(&mut *conn)
+        .await?;
+        if taken {
             return Ok(Err(refused(
                 "account_exists",
                 "This account is linked to a different account at that provider.",
             )));
         }
-        sqlx::query("UPDATE users SET email_verified = TRUE WHERE id = $1")
-            .bind(uid)
-            .execute(&mut *conn)
-            .await?;
-        let user = store::get_user(conn, &realm.name, uid).await?;
-        return Ok(user.ok_or_else(|| refused("invalid_grant", "Account not found")));
+        let link = PendingLink {
+            user_id: uid,
+            provider: provider.to_string(),
+            sub: id.sub,
+            display,
+        };
+        return Ok(Ok((user, Some(link))));
     }
     if !realm.registration_allowed {
         return Ok(Err(refused(
@@ -506,7 +568,11 @@ async fn link_or_create(
     };
     let first = pick(p(f, "first_name"), &id.first_name);
     let last = pick(p(f, "last_name"), &id.last_name);
-    create(conn, &realm.name, provider, &id, (&first, &last), &display).await
+    Ok(
+        create(conn, &realm.name, provider, &id, (&first, &last), &display)
+            .await?
+            .map(|u| (u, None)),
+    )
 }
 
 async fn create(

@@ -43,9 +43,9 @@ client URLs).
 | Variable | Default | |
 |---|---|---|
 | `LOGIN_MAX_FAILURES` / `LOGIN_LOCKOUT_SECONDS` | `5` / `900` | Temporary lockout. Emits `iam.security.alert` (`brute_force`) |
-| `PASSWORD_MIN_LENGTH` | `12` | Also needs upper, lower, digit, special; can't equal the username or email; max 128 |
+| `PASSWORD_MIN_LENGTH` | `6` | Also needs upper, lower, digit, special; can't equal the username or email; max 32 |
 | `PASSWORD_HISTORY` | `5` | The last N passwords can't be reused |
-| `PASSWORD_BREACH_CHECK` | `false` | Reject passwords found in Have I Been Pwned. k-anonymity: only 5 hex chars of the SHA-1 leave the service. Fails open |
+| `PASSWORD_BREACH_CHECK` | `false` (compose, k8s: `true`) | Reject passwords found in Have I Been Pwned. k-anonymity: only 5 hex chars of the SHA-1 leave the service. Fails open |
 | `MFA_REQUIRED_ROLES` | `mfa_required,super_admin,…` | Users with any of these realm roles must enrol and use MFA |
 | `RATE_LIMIT_INTERACTIVE_PER_MINUTE` | `30` | Per client IP: sign-up, reset and other `/login-actions/` POSTs. Sign-ins (password and passkey grants) count per account from each IP, with a per-IP cap of 10x, so a server-side app's users sharing one IP don't block each other. 0 = off. 429 + `Retry-After` |
 | `RATE_LIMIT_TOKEN_PER_MINUTE` | `600` | Per client IP: token, introspection and revocation endpoints |

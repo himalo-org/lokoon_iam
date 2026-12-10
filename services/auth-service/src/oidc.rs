@@ -764,17 +764,21 @@ async fn revoke(
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
-    let rt: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT family_id, client_id FROM refresh_tokens WHERE token_hash = $1")
-            .bind(sha256_hex(p(&f, "token")))
-            .fetch_optional(&mut *conn)
-            .await?;
-    if let Some((family, owner)) = rt {
+    let rt: Option<(Uuid, String, Uuid)> = sqlx::query_as(
+        "SELECT family_id, client_id, session_id FROM refresh_tokens WHERE token_hash = $1",
+    )
+    .bind(sha256_hex(p(&f, "token")))
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((family, owner, session)) = rt {
         if owner == client.client_id {
+            // Each sign-in has its own session, so ending it also stops this grant's access
+            // tokens (RFC 7009 §2.1) instead of leaving them valid until they expire.
             revoke_family(&mut conn, family).await?;
+            revoke_session(&mut conn, session).await?;
         }
     }
-    // Access tokens are short-lived JWTs; RFC 7009 says respond 200 either way.
+    // RFC 7009: respond 200 either way.
     Ok(no_store(StatusCode::OK.into_response()))
 }
 
