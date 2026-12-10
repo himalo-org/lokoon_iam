@@ -37,11 +37,11 @@ Direct inspection of the existing sibling repositories reveals two incompatible 
 ```mermaid
 flowchart TB
     subgraph Clients["Client Applications"]
-        PW["lokoon-places-web\n(Public + PKCE)"]
-        EW["lokoon-events-web\n(Public + PKCE)"]
-        MB["lokoon-mobile\n(Flutter, Public + PKCE)"]
-        AP["lokoon-account-portal\n(Next.js, Public + PKCE)"]
-        AD["lokoon-admin-web\n(Next.js BFF / PKCE + MFA)"]
+        PW["lokoon-places-web\n(Public, own sign-in form)"]
+        EW["lokoon-events-web\n(Public, own sign-in form)"]
+        MB["lokoon-mobile\n(Flutter, Public, own sign-in form)"]
+        AP["lokoon-account-portal\n(Next.js, Public, own sign-in form)"]
+        AD["lokoon-admin-web\n(Next.js, own sign-in form + MFA)"]
     end
 
     subgraph Edge["Edge & Identity Layer"]
@@ -73,7 +73,7 @@ flowchart TB
     end
 
     Clients -->|HTTPS| NGX
-    Clients -->|OIDC Auth Code + PKCE| IDP
+    Clients -->|password, passkey or social grant - no redirects| IDP
     NGX -->|/api/auth/*| IDP
     NGX -->|/api/users/*| US
     NGX -->|/api/iam/*, /api/admin/*| IAM
@@ -120,8 +120,8 @@ flowchart TB
 
 ## 5. Authentication & Token Architecture
 
-- **Public Web & Mobile Clients** (`lokoon-places-web`, `lokoon-events-web`, `lokoon-mobile`, `lokoon-account-portal`): OAuth 2.1 / OIDC **Authorization Code Flow + PKCE (`S256`)**. Refresh token rotation enabled (`revoke_refresh_token=true`, reuse detection revokes session family).
-- **Admin Web Portal** (`lokoon-admin-web`): Confidential BFF or strict PKCE client with **mandatory MFA (`otp` / `webauthn`)** enforced by the auth-service login flow and step-up verification for sensitive operations (role elevation, key rotation, account merge/purge).
+- **Public Web & Mobile Clients** (`lokoon-places-web`, `lokoon-events-web`, `lokoon-mobile`, `lokoon-account-portal`): Sign in from **their own form** with the password, passkey or social grant (ADR 0007: no authorization endpoint, no redirects, no PKCE). Refresh tokens rotate; reusing one revokes the whole session.
+- **Admin Web Portal** (`lokoon-admin-web`): Own sign-in form with **mandatory MFA (`otp` / `webauthn`)** enforced by the auth-service login flow and step-up verification for sensitive operations (role elevation, key rotation, account merge/purge).
 - **Backend APIs & M2M** (`lokoon-places-api`, `lokoon-events-api`, `lokoon-user-service`, `lokoon-iam-management-api`): Confidential OIDC clients using `client_credentials` for M2M gRPC calls and strict local JWT verification via JWKS (`RS256`/`ES256` only).
 - **Token Hygiene:**
   - Access token TTL: `300s` (5 min) to `900s` (15 min) max.

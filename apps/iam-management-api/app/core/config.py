@@ -57,7 +57,7 @@ class Settings(BaseSettings):
         alias="REDIS_URL",
     )
 
-    step_up_max_age_seconds: int = Field(default=300, alias="STEP_UP_MAX_AGE_SECONDS")
+    step_up_max_age_seconds: int = Field(default=900, alias="STEP_UP_MAX_AGE_SECONDS")
     impersonation_enabled: bool = Field(default=False, alias="IMPERSONATION_ENABLED")
 
     otel_enabled: bool = Field(default=False, alias="OTEL_ENABLED")

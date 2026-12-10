@@ -78,8 +78,8 @@ async def test_step_up_mfa_enforced_on_sensitive_endpoints(
     assert r1.status_code == 403
     assert r1.json()["error"] == "step_up_mfa_required"
 
-    # Stale auth_time (> 300s) -> 403 step_up_mfa_required
-    stale_mfa = token_factory(roles=["iam_admin"], amr=["totp"], auth_time_offset_seconds=-600)
+    # Stale auth_time (> 900s default) -> 403 step_up_mfa_required
+    stale_mfa = token_factory(roles=["iam_admin"], amr=["totp"], auth_time_offset_seconds=-1200)
     r2 = await api_client.post(
         "/api/v1/roles",
         json={"name": "custom_role_stale", "scope_type": "platform", "hierarchy_level": 20},

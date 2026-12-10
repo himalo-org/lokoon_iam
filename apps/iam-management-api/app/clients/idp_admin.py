@@ -45,6 +45,18 @@ class IdpAdminProtocol(Protocol):
     async def list_realm_roles(self) -> list[dict[str, Any]]: ...
     async def create_realm_role(self, name: str, description: str | None = None) -> dict[str, Any]: ...
 
+    # Role mappings: what auth-service puts in realm_access / resource_access.
+    async def find_user_by_global_id(self, global_user_id: str) -> str | None: ...
+    async def get_user_role_mappings(self, user_id: str) -> dict[str, Any]: ...
+    async def assign_realm_roles_to_user(self, user_id: str, roles: list[dict[str, Any]]) -> None: ...
+    async def revoke_realm_roles_from_user(self, user_id: str, roles: list[dict[str, Any]]) -> None: ...
+    async def assign_client_roles_to_user(
+        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
+    ) -> None: ...
+    async def revoke_client_roles_from_user(
+        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
+    ) -> None: ...
+
     async def get_realm(self, realm: str) -> dict[str, Any] | None: ...
     async def ensure_realm(
         self,
@@ -356,6 +368,52 @@ class IdpAdminClient:
         resp = await self._request("GET", f"{self._admin_prefix()}/roles/{name}")
         return dict(resp.json())
 
+    async def find_user_by_global_id(self, global_user_id: str) -> str | None:
+        """The sign-in account for an IAM (global) user ID: by its `global_user_id` attribute, or
+        an account whose own ID it is (users made before the attribute existed)."""
+        resp = await self._request(
+            "GET",
+            f"{self._admin_prefix()}/users",
+            params={"q": f"global_user_id:{global_user_id}", "max": 1},
+        )
+        found = resp.json()
+        if found:
+            return str(found[0]["id"])
+        resp = await self._request("GET", f"{self._admin_prefix()}/users/{global_user_id}", allow_404=True)
+        return None if resp.status_code == 404 else str(resp.json()["id"])
+
+    async def get_user_role_mappings(self, user_id: str) -> dict[str, Any]:
+        resp = await self._request("GET", f"{self._admin_prefix()}/users/{user_id}/role-mappings")
+        return dict(resp.json())
+
+    async def assign_realm_roles_to_user(self, user_id: str, roles: list[dict[str, Any]]) -> None:
+        await self._request(
+            "POST", f"{self._admin_prefix()}/users/{user_id}/role-mappings/realm", json_body=roles
+        )
+
+    async def revoke_realm_roles_from_user(self, user_id: str, roles: list[dict[str, Any]]) -> None:
+        await self._request(
+            "DELETE", f"{self._admin_prefix()}/users/{user_id}/role-mappings/realm", json_body=roles
+        )
+
+    async def assign_client_roles_to_user(
+        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
+    ) -> None:
+        await self._request(
+            "POST",
+            f"{self._admin_prefix()}/users/{user_id}/role-mappings/clients/{client_uuid}",
+            json_body=roles,
+        )
+
+    async def revoke_client_roles_from_user(
+        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
+    ) -> None:
+        await self._request(
+            "DELETE",
+            f"{self._admin_prefix()}/users/{user_id}/role-mappings/clients/{client_uuid}",
+            json_body=roles,
+        )
+
     async def list_clients(
         self, client_id: str | None = None, *, realm: str | None = None
     ) -> list[dict[str, Any]]:
@@ -553,6 +611,52 @@ class InMemoryIdpAdminClient:
         role = {"id": str(uuid.uuid4()), "name": name, "description": description or ""}
         self.realm_roles[name] = role
         return role
+
+    async def find_user_by_global_id(self, global_user_id: str) -> str | None:
+        for uid, u in self.users.items():
+            if global_user_id in (u.get("attributes") or {}).get("global_user_id", []):
+                return uid
+        return global_user_id if global_user_id in self.users else None
+
+    async def get_user_role_mappings(self, user_id: str) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "realmMappings": [{"name": n} for n in sorted(self.user_realm_roles.get(user_id, set()))]
+        }
+        clients: dict[str, Any] = {}
+        for (uid, client_uuid), names in self.user_client_roles.items():
+            if uid == user_id and names:
+                cid = self.clients.get(client_uuid, {}).get("clientId", client_uuid)
+                clients[cid] = {"id": client_uuid, "client": cid, "mappings": [{"name": n} for n in sorted(names)]}
+        if clients:
+            out["clientMappings"] = clients
+        return out
+
+    def _role_exists(self, client_uuid: str | None, name: str) -> None:
+        known = self.realm_roles if client_uuid is None else self.client_roles.get(client_uuid, {})
+        if name not in known:  # auth-service answers 404 for an unknown role
+            raise IdpSyncError(f"auth-service role {name} not found")
+
+    async def assign_realm_roles_to_user(self, user_id: str, roles: list[dict[str, Any]]) -> None:
+        for role in roles:
+            self._role_exists(None, role["name"])
+            self.user_realm_roles.setdefault(user_id, set()).add(role["name"])
+
+    async def revoke_realm_roles_from_user(self, user_id: str, roles: list[dict[str, Any]]) -> None:
+        for role in roles:
+            self.user_realm_roles.setdefault(user_id, set()).discard(role["name"])
+
+    async def assign_client_roles_to_user(
+        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
+    ) -> None:
+        for role in roles:
+            self._role_exists(client_uuid, role["name"])
+            self.user_client_roles.setdefault((user_id, client_uuid), set()).add(role["name"])
+
+    async def revoke_client_roles_from_user(
+        self, user_id: str, client_uuid: str, roles: list[dict[str, Any]]
+    ) -> None:
+        for role in roles:
+            self.user_client_roles.setdefault((user_id, client_uuid), set()).discard(role["name"])
 
     async def get_realm(self, realm: str) -> dict[str, Any] | None:
         existing = self.realms.get(realm)

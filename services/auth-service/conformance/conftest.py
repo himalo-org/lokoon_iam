@@ -113,7 +113,7 @@ async def register(c: httpx.AsyncClient, email: str, password: str = PASSWORD, *
         body["username"] = username
     resp = await c.post(f"{ISSUER}/login-actions/register", json=body)
     if verify and resp.status_code == 201 and resp.json().get("verify_email"):
-        await follow_mail_link(c, await mail_link(email, "Verify email"))
+        await follow_mail_link(c, await mail_link(email, "Verify your email"))
     return resp
 
 

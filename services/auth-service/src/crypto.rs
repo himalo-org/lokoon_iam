@@ -148,15 +148,15 @@ pub fn needs_rehash(stored: &str) -> bool {
     !stored.starts_with("$argon2id$v=19$m=19456,t=2,p=1$")
 }
 
-/// length(min..128), upper, lower, digit, special, not username/email.
+/// length(min..=32), upper, lower, digit, special, not username/email.
 pub fn policy_errors(password: &str, min: usize, username: &str, email: &str) -> Vec<&'static str> {
     // `min` is fixed per process (PASSWORD_MIN_LENGTH), so the message is built once.
     static LEN_MSG: OnceLock<String> = OnceLock::new();
-    let len_msg = LEN_MSG.get_or_init(|| format!("Use {min} to 128 characters."));
+    let len_msg = LEN_MSG.get_or_init(|| format!("Use {min} to 32 characters."));
     let len = password.chars().count();
     let lower = password.to_lowercase();
     [
-        ((min..=128).contains(&len), len_msg.as_str()),
+        ((min..=32).contains(&len), len_msg.as_str()),
         (
             password.chars().any(char::is_uppercase),
             "Add an uppercase letter.",
@@ -427,8 +427,13 @@ mod tests {
         assert!(!verify_password(Some(&h), "wrong"));
         assert!(!verify_password(None, "not-a-real-password-0000"));
         assert!(!needs_rehash(&h));
-        assert!(policy_errors("Correct-Horse-9-Battery", 12, "a", "b").is_empty());
-        assert_eq!(policy_errors("short", 12, "", "").len(), 4);
+        assert!(policy_errors("Correct-Horse-9-Battery", 6, "a", "b").is_empty());
+        assert_eq!(policy_errors("short", 6, "", "").len(), 4);
+        assert_eq!(policy_errors("Aa1-Aa1-", 6, "", "").len(), 0);
+        assert_eq!(
+            policy_errors(&format!("Aa1-{}", "x".repeat(29)), 6, "", "").len(),
+            1
+        );
     }
 
     #[test]

@@ -16,8 +16,9 @@ from lokoon_events import (
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.idp_admin import IdpAdminProtocol
 from app.core.database import get_db
-from app.core.deps import assert_expected_version
+from app.core.deps import assert_expected_version, get_idp_admin
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.security import (
     ROLE_PERMISSIONS_MAP,
@@ -41,6 +42,7 @@ from app.schemas.iam import (
     ScopedAssignmentCreate,
     ScopedAssignmentResponse,
 )
+from app.services import token_roles
 from app.services.outbox_service import enqueue_outbox_event
 from app.services.rbac_service import (
     calculate_effective_permissions,
@@ -353,6 +355,7 @@ async def assign_role_to_user(
     body: ScopedAssignmentCreate,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:roles:assign")),
     session: AsyncSession = Depends(get_db),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> ScopedAssignment:
     enforce_step_up_mfa(principal)
     role = (await session.execute(select(Role).where(Role.id == body.role_id))).scalar_one_or_none()
@@ -375,13 +378,10 @@ async def assign_role_to_user(
     )
     session.add(assignment)
     await session.flush()
+    # Into the user's tokens before this commits: if auth-service refuses, nothing is stored.
+    await token_roles.grant(session, idp, body.user_id, role, body.scope_type)
+    scope, client_id = await token_roles.event_scope(session, role, body.scope_type)
 
-    scope_map = {
-        "platform": "realm",
-        "application": "client",
-        "organization": "organization",
-        "resource": "client",
-    }
     await enqueue_outbox_event(
         session,
         event_type=IamEventType.ROLE_ASSIGNED,
@@ -392,8 +392,8 @@ async def assign_role_to_user(
             role_id=str(role.id),
             role_name=role.name,
             subject_id=str(body.user_id),
-            scope=scope_map[body.scope_type],
-            client_id=body.scope_id if body.scope_type == "application" else None,
+            scope=scope,
+            client_id=client_id,
             organization_id=body.scope_id if body.scope_type == "organization" else None,
             actor_id=str(caller_id),
         ),
@@ -408,6 +408,7 @@ async def revoke_role_assignment(
     assignment_id: uuid.UUID,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:roles:assign")),
     session: AsyncSession = Depends(get_db),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> None:
     enforce_step_up_mfa(principal)
     assignment = (
@@ -424,6 +425,8 @@ async def revoke_role_assignment(
     caller_id = get_caller_uuid(principal)
     assignment.revoked_at = datetime.now(UTC)
     await session.flush()
+    await token_roles.revoke(session, idp, assignment.user_id, role, assignment.scope_type)
+    scope, client_id = await token_roles.event_scope(session, role, assignment.scope_type)
 
     await enqueue_outbox_event(
         session,
@@ -435,7 +438,8 @@ async def revoke_role_assignment(
             role_id=str(role.id),
             role_name=role.name,
             subject_id=str(assignment.user_id),
-            scope="organization" if assignment.scope_type == "organization" else "realm",
+            scope=scope,
+            client_id=client_id,
             organization_id=assignment.scope_id if assignment.scope_type == "organization" else None,
             actor_id=str(caller_id),
         ),
@@ -466,3 +470,17 @@ async def get_user_effective_permissions(
         effective_permissions=result.effective_permissions,
         missing_dependencies=result.missing_dependencies,
     )
+
+
+@router.get("/users/{user_id}/token-roles")
+async def get_user_token_roles(
+    user_id: uuid.UUID,
+    principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:roles:read")),
+    session: AsyncSession = Depends(get_db),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
+) -> dict:
+    """What the user's next access token carries (auth-service's role mappings), next to the IAM
+    grants above: a role granted here but missing there never reaches apps. Tokens are global,
+    so platform admins only."""
+    await enforce_org_resource_access(principal, None, session, read_only=True)
+    return await token_roles.effective_token_roles(idp, user_id)

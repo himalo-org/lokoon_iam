@@ -178,7 +178,7 @@ async def test_forgot_password_from_the_app(client):
     evil = await client.options(url, headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
     assert "access-control-allow-origin" not in evil.headers
 
-    link = await mail_link(f"{username}@example.com", "Reset password")
+    link = await mail_link(f"{username}@example.com", "Reset your password")
     new = "Forgot-Then-Reset-77"
     done = await client.post(link, data={"password-new": new, "password-confirm": new})
     assert done.status_code == 200 and "password has been updated" in done.text
@@ -216,7 +216,7 @@ async def test_sign_up_from_the_app(client):
     # Until the mailed link is opened, signing in asks for it; afterwards it works.
     pending = (await password_grant(client, email)).json()
     assert pending["error"] == "action_required" and pending["required_actions"] == ["VERIFY_EMAIL"]
-    await follow_mail_link(client, await mail_link(email, "Verify email"))
+    await follow_mail_link(client, await mail_link(email, "Verify your email"))
     ok = await password_grant(client, email)
     assert ok.status_code == 200, ok.text
     assert claims_of(ok.json()["id_token"])["given_name"] == "Ada"

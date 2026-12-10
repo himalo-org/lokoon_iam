@@ -264,10 +264,11 @@ async def test_policy_simulation_abac_rebac_and_deny_override(
 
 
 async def test_separation_of_duties_access_request_approval(
-    api_client: AsyncClient, token_factory
+    api_client: AsyncClient, token_factory, idp_mock
 ) -> None:
     requester_id = str(uuid.uuid4())
     target_id = str(uuid.uuid4())
+    idp_mock.users[target_id] = {"id": target_id}  # approving puts the role in the target's tokens
     approver_id = str(uuid.uuid4())
 
     req_tok = token_factory(sub=requester_id, roles=["iam_admin"], amr=["webauthn"])

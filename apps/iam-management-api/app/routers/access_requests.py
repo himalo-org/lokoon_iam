@@ -11,7 +11,9 @@ from lokoon_events import IamEventType, RoleMembershipPayload
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.idp_admin import IdpAdminProtocol
 from app.core.database import get_db
+from app.core.deps import get_idp_admin
 from app.core.exceptions import ConflictError, NotFoundError, SeparationOfDutiesError
 from app.core.security import (
     enforce_scoped_role_assignment_boundary,
@@ -27,6 +29,7 @@ from app.schemas.iam import (
     AccessRequestDecision,
     AccessRequestResponse,
 )
+from app.services import token_roles
 from app.services.outbox_service import enqueue_outbox_event
 
 router = APIRouter(prefix="/api/v1/access-requests", tags=["access-requests"])
@@ -89,6 +92,7 @@ async def decide_access_request(
     body: AccessRequestDecision,
     principal: AuthenticatedPrincipal = Depends(require_iam_permissions("iam:access_requests:approve")),
     session: AsyncSession = Depends(get_db),
+    idp: IdpAdminProtocol = Depends(get_idp_admin),
 ) -> AccessRequest:
     enforce_step_up_mfa(principal)
     req = (
@@ -130,6 +134,9 @@ async def decide_access_request(
         )
         session.add(assignment)
         await session.flush()
+        # Into tokens now; the expiry sweep takes it out again at expires_at.
+        await token_roles.grant(session, idp, req.target_user_id, role, req.scope_type)
+        scope, client_id = await token_roles.event_scope(session, role, req.scope_type)
 
         await enqueue_outbox_event(
             session,
@@ -141,7 +148,8 @@ async def decide_access_request(
                 role_id=str(role.id),
                 role_name=role.name,
                 subject_id=str(req.target_user_id),
-                scope="organization" if req.scope_type == "organization" else "realm",
+                scope=scope,
+                client_id=client_id,
                 organization_id=req.scope_id if req.scope_type == "organization" else None,
                 actor_id=str(approver_id),
             ),

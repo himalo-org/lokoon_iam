@@ -213,7 +213,7 @@ impl Config {
             rate_limit_token: num("RATE_LIMIT_TOKEN_PER_MINUTE", 600),
             trusted_proxies: parse_cidrs(&var("TRUSTED_PROXIES", ""))?,
             db_max_connections: num("DB_MAX_CONNECTIONS", 20),
-            password_min_length: num("PASSWORD_MIN_LENGTH", 12),
+            password_min_length: num("PASSWORD_MIN_LENGTH", 6),
             password_breach_check: flag("PASSWORD_BREACH_CHECK", false),
             key_rotation_days: num("SIGNING_KEY_ROTATION_DAYS", 90),
             sms_providers: crate::phone::providers_from_env()?,

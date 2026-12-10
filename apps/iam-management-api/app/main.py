@@ -39,6 +39,7 @@ from app.routers import (
     service_accounts,
     users,
 )
+from app.services import token_roles
 from app.services.outbox_service import OutboxRelayWorker, create_rabbitmq_consumer
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,22 @@ def create_app(
         publisher: RabbitMQPublisher | None = None
         consumer = None
         consumer_task: asyncio.Task[None] | None = None
+        expiry_task: asyncio.Task[None] | None = None
+
+        if enable_background_workers:
+
+            async def _expire_assignments_forever() -> None:
+                # JIT grants end on time in tokens too, not only in the IAM database.
+                while True:
+                    try:
+                        async with get_session_factory()() as s:
+                            if await token_roles.expire_assignments(s, app_instance.state.idp_admin):
+                                continue  # a full batch: go again straight away
+                    except Exception as exc:
+                        logger.warning("Expiring role assignments failed: %s", exc)
+                    await asyncio.sleep(60)
+
+            expiry_task = asyncio.create_task(_expire_assignments_forever())
 
         if enable_background_workers and cfg.rabbitmq_enabled:
             session_factory = get_session_factory()
@@ -116,6 +133,9 @@ def create_app(
         try:
             yield
         finally:
+            if expiry_task is not None:
+                expiry_task.cancel()
+                await asyncio.gather(expiry_task, return_exceptions=True)
             if outbox_worker is not None:
                 await outbox_worker.stop()
             if publisher is not None:
