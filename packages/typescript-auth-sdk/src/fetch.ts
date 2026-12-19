@@ -87,8 +87,11 @@ export class LokoonApiClient {
     const url = /^https?:\/\//i.test(path) ? path : `${this.baseUrl}${path.startsWith("/") ? "" : "/"}${path}`;
     // The access token goes only to this API: an absolute URL (e.g. a "next" link from a response)
     // must be on the same origin as baseUrl.
-    if (new URL(url).origin !== new URL(this.baseUrl).origin) {
-      throw new ApiError(0, `Refusing to send the access token to ${new URL(url).origin}`, undefined, "foreign_origin");
+    // A relative baseUrl ("/api/proxy", an app's own backend) is on the page's origin, as fetch resolves it.
+    const page = globalThis.location?.href;
+    const target = new URL(url, page).origin;
+    if (target !== new URL(this.baseUrl, page).origin) {
+      throw new ApiError(0, `Refusing to send the access token to ${target}`, undefined, "foreign_origin");
     }
     const headers = new Headers(init?.headers);
     if (init?.body && !headers.has("Content-Type")) {
