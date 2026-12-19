@@ -487,6 +487,19 @@ describe("RBAC, UI helpers, route guards, and authenticated fetch", () => {
     await expect(api.get("https://evil.example/steal")).rejects.toMatchObject({ code: "foreign_origin" });
     await expect(api.get("https://api.lokoon.local/forbidden")).rejects.toMatchObject({ status: 403 });
     expect(apiCalls.length).toBe(before + 1); // the foreign URL was never fetched
+
+    // The account portal's base is a path on its own origin.
+    vi.stubGlobal("location", { href: "https://account.lokoon.local/security" });
+    try {
+      const portal = new LokoonApiClient("/api/proxy", client, { fetchFn: fetchMock });
+      await portal.post("/account-api/totp", {});
+      expect(String(fetchMock.mock.calls.at(-1)?.[0])).toBe("/api/proxy/account-api/totp");
+      const sent = fetchMock.mock.calls.length;
+      await expect(portal.get("https://evil.example/steal")).rejects.toMatchObject({ code: "foreign_origin" });
+      expect(fetchMock.mock.calls.length).toBe(sent);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("throws AuthSdkError when unauthenticated fetch is attempted", async () => {
